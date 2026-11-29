@@ -1291,10 +1291,10 @@
   .file-pane.active-pane .pane-heading-title strong { color: var(--accent); }
   .local-pane { border-right-color: var(--border-strong); }
   .pane-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; padding: 3px 8px; background: var(--surface); border-bottom: 1px solid var(--border); }
-  .pane-heading-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .pane-heading-title { display: flex; flex: 1 1 auto; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
   .pane-heading-title strong { color: var(--text); font-size: var(--ui-font-control); font-weight: 650; }
   .pane-heading-title span { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--ui-font-meta); text-overflow: ellipsis; white-space: nowrap; }
-  .pane-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; gap: 3px; min-width: 0; }
+  .pane-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex: 0 1 auto; flex-wrap: wrap; gap: 3px; min-width: 0; }
   .pane-heading-actions .tool-button { min-width: 0; height: 27px; padding: 0 6px; font-size: var(--ui-font-meta); }
   .pane-heading-actions .tool-button svg { width: 15px; height: 15px; }
   .local-root-select { max-width: 116px; height: 27px; padding: 0 5px; color: var(--text-secondary); background: var(--surface-deep); border: 1px solid var(--border); border-radius: 4px; font: inherit; font-size: var(--ui-font-meta); }
