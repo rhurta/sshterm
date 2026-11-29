@@ -1827,6 +1827,7 @@ async fn upload_file(
 async fn download_file(
     session: Arc<SftpClient>, item: &TransferItem, transfer_id: &str, index: usize,
     overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
+    last_emit: &Arc<Mutex<Instant>>,
 ) -> Result<(), TransferFailure> {
     let sftp = session.session();
     let mut source = sftp.open(item.source.clone()).await
@@ -1852,9 +1853,11 @@ async fn download_file(
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
         }
-        let mut state = progress.lock().await;
-        state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
-        emit_transfer(emitter, &state);
+        {
+            let mut state = progress.lock().await;
+            state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
+        }
+        emit_transfer_throttled(progress, emitter, last_emit, false).await;
     };
     if let Err(error) = result {
         drop(target);
@@ -2012,8 +2015,8 @@ async fn run_transfer(
                     }
                     emit_transfer_throttled(&worker_progress, worker_emitter.as_ref(), &worker_last_emit, true).await;
                     let result = match worker_direction.as_str() {
-                        "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
-                        "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
+                        "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                        "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
                         _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
                     };
                     (file_index, result)
@@ -2055,6 +2058,7 @@ pub async fn sftp_transfer_start(
         status: SftpTransferStatus::Running, current_file: String::new(), files_completed: 0,
         files_total, bytes_transferred: 0, bytes_total, error: None,
     }));
+    let last_emit = Arc::new(Mutex::new(Instant::now()));
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let (done_tx, done_rx) = watch::channel(false);
     state.transfers.lock().await.insert(transfer_id.clone(), SftpTransferControl {
@@ -2081,6 +2085,7 @@ pub async fn sftp_transfer_start(
             &mut cancel_rx,
             Arc::clone(&progress),
             Arc::clone(&emitter),
+            Arc::clone(&last_emit),
         ).await;
         {
             let mut state = progress.lock().await;
