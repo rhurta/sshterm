@@ -2309,7 +2309,7 @@ mod lifecycle_tests {
         ).await.expect("build recursive upload plan");
         assert!(upload_conflicts.is_empty(), "new remote tree must not have conflicts");
         let upload_id = new_session_id();
-        let upload_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &upload_id, "upload", &upload_items);
+        let upload_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &upload_id, "upload", &upload_items)));
         let (_upload_cancel, mut upload_cancel_rx) = watch::channel(false);
         let no_emit: Arc<TransferEmitter> = Arc::new(|_progress: &SftpTransferProgress| {});
         let last_emit = Arc::new(Mutex::new(Instant::now()));
@@ -2356,7 +2356,7 @@ mod lifecycle_tests {
         ).await.expect("build recursive download plan");
         assert!(download_conflicts.is_empty());
         let download_id = new_session_id();
-        let download_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &download_id, "download", &download_items);
+        let download_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &download_id, "download", &download_items)));
         let (_download_cancel, mut download_cancel_rx) = watch::channel(false);
         let (download_result, browse_result) = tokio::join!(
             run_transfer(
@@ -2382,7 +2382,7 @@ mod lifecycle_tests {
         ).await.expect("build overwrite plan");
         assert_eq!(replacement_conflicts, vec![remote_child(&remote_tree, "hello world.txt")]);
         let replacement_id = new_session_id();
-        let replacement_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &replacement_id, "upload", &replacement_items);
+        let replacement_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &replacement_id, "upload", &replacement_items)));
         let (_replacement_cancel, mut replacement_cancel_rx) = watch::channel(false);
         run_transfer(
             direct.session(), &replacement_items, "upload", &replacement_id, true,
@@ -2401,7 +2401,7 @@ mod lifecycle_tests {
             .await.expect("build batch-delete source plan");
         assert!(batch_conflicts.is_empty());
         let batch_id = new_session_id();
-        let batch_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &batch_id, "upload", &batch_items);
+        let batch_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &batch_id, "upload", &batch_items)));
         let (_batch_cancel, mut batch_cancel_rx) = watch::channel(false);
         run_transfer(
             direct.session(), &batch_items, "upload", &batch_id, false,
@@ -2431,7 +2431,7 @@ mod lifecycle_tests {
         ).await.expect("build cancellation plan");
         assert!(cancel_conflicts.is_empty());
         let cancel_id = new_session_id();
-        let cancel_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &cancel_id, "upload", &cancel_items);
+        let cancel_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &cancel_id, "upload", &cancel_items)));
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         let cancel_on_first_chunk: Arc<TransferEmitter> = Arc::new(move |update: &SftpTransferProgress| {
             if update.bytes_transferred > 0 { let _ = cancel_tx.send(true); }
@@ -2461,7 +2461,7 @@ mod lifecycle_tests {
         ).await.expect("build multi-hop upload plan");
         assert!(jump_conflicts.is_empty());
         let jump_id = new_session_id();
-        let jump_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &jump_id, "upload", &jump_items);
+        let jump_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &jump_id, "upload", &jump_items)));
         let (_jump_cancel, mut jump_cancel_rx) = watch::channel(false);
         run_transfer(
             through_jump.session(), &jump_items, "upload", &jump_id, false,
