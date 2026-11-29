@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
@@ -1489,6 +1489,27 @@ fn emit_transfer(emitter: &TransferEmitter, progress: &SftpTransferProgress) {
     emitter(progress);
 }
 
+async fn emit_transfer_throttled(
+    progress: &Arc<Mutex<SftpTransferProgress>>,
+    emitter: &TransferEmitter,
+    last_emit: &Arc<Mutex<Instant>>,
+    force: bool,
+) {
+    let should_emit = {
+        let mut last = last_emit.lock().await;
+        if force || last.elapsed() >= Duration::from_millis(100) {
+            *last = Instant::now();
+            true
+        } else {
+            false
+        }
+    };
+    if should_emit {
+        let state = progress.lock().await;
+        emit_transfer(emitter, &state);
+    }
+}
+
 fn local_name(path: &std::path::Path) -> Result<String, String> {
     let name = path.file_name().ok_or_else(|| "sftp_transfer_bad_local_path: Missing file name.".to_string())?;
     let name = name.to_str().ok_or_else(|| "sftp_transfer_bad_local_path: The local file name is not valid Unicode.".to_string())?.to_string();
@@ -1755,6 +1776,7 @@ async fn commit_local_file(temporary: &std::path::Path, destination: &std::path:
 async fn upload_file(
     session: Arc<SftpClient>, item: &TransferItem, transfer_id: &str, index: usize,
     overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
+    last_emit: &Arc<Mutex<Instant>>,
 ) -> Result<(), TransferFailure> {
     let sftp = session.session();
     let mut source = tokio::fs::File::open(&item.source).await
@@ -1780,9 +1802,11 @@ async fn upload_file(
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
         }
-        let mut state = progress.lock().await;
-        state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
-        emit_transfer(emitter, &state);
+        {
+            let mut state = progress.lock().await;
+            state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
+        }
+        emit_transfer_throttled(progress, emitter, last_emit, false).await;
     };
     if let Err(error) = result {
         let _ = target.close().await;
@@ -1865,6 +1889,7 @@ async fn download_file(
 async fn run_transfer(
     session: Arc<SftpClient>, items: &[TransferItem], direction: &str, transfer_id: &str, overwrite: bool,
     cancel: &mut watch::Receiver<bool>, progress: Arc<Mutex<SftpTransferProgress>>, emitter: Arc<TransferEmitter>,
+    last_emit: Arc<Mutex<Instant>>,
 ) -> Result<(), TransferFailure> {
     let sftp = session.session();
     let mut index = 0;
@@ -1891,6 +1916,10 @@ async fn run_transfer(
                 let mut state = progress.lock().await;
                 state.current_file = item.source.clone();
                 emit_transfer(emitter.as_ref(), &state);
+            }
+            {
+                let mut last = last_emit.lock().await;
+                *last = Instant::now();
             }
             index += 1;
             continue;
@@ -1920,6 +1949,7 @@ async fn run_transfer(
             let worker_direction = direction.to_string();
             let worker_progress = Arc::clone(&progress);
             let worker_emitter = Arc::clone(&emitter);
+            let worker_last_emit = Arc::clone(&last_emit);
             let mut worker_cancel = batch_cancel_rx.clone();
             let file_index = next;
             tasks.spawn(async move {
@@ -1928,9 +1958,10 @@ async fn run_transfer(
                     state.current_file = worker_item.source.clone();
                     emit_transfer(worker_emitter.as_ref(), &state);
                 }
+                emit_transfer_throttled(&worker_progress, worker_emitter.as_ref(), &worker_last_emit, true).await;
                 let result = match worker_direction.as_str() {
-                    "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
-                    "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
+                    "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                    "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
                     _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
                 };
                 (file_index, result)
@@ -1945,6 +1976,8 @@ async fn run_transfer(
                         let mut state = progress.lock().await;
                         state.files_completed += 1;
                         emit_transfer(emitter.as_ref(), &state);
+                        let mut last = last_emit.lock().await;
+                        *last = Instant::now();
                     }
                 }
                 Ok((_file_index, Err(error))) => {
@@ -1968,6 +2001,7 @@ async fn run_transfer(
                 let worker_direction = direction.to_string();
                 let worker_progress = Arc::clone(&progress);
                 let worker_emitter = Arc::clone(&emitter);
+                let worker_last_emit = Arc::clone(&last_emit);
                 let mut worker_cancel = batch_cancel_rx.clone();
                 let file_index = next;
                 tasks.spawn(async move {
@@ -1976,6 +2010,7 @@ async fn run_transfer(
                         state.current_file = worker_item.source.clone();
                         emit_transfer(worker_emitter.as_ref(), &state);
                     }
+                    emit_transfer_throttled(&worker_progress, worker_emitter.as_ref(), &worker_last_emit, true).await;
                     let result = match worker_direction.as_str() {
                         "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
                         "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
