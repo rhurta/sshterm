@@ -2005,34 +2005,50 @@ pub async fn sftp_transfer_start(
     let transfer_id = new_session_id();
     let files_total = items.iter().filter(|item| item.kind == TransferKind::File).count() as u64;
     let bytes_total = items.iter().filter(|item| item.kind == TransferKind::File).fold(0u64, |sum, item| sum.saturating_add(item.size));
-    let mut progress = SftpTransferProgress {
+    let progress = Arc::new(Mutex::new(SftpTransferProgress {
         transfer_id: transfer_id.clone(), session_id: session_id.clone(), direction: direction.clone(),
         status: SftpTransferStatus::Running, current_file: String::new(), files_completed: 0,
         files_total, bytes_transferred: 0, bytes_total, error: None,
-    };
+    }));
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let (done_tx, done_rx) = watch::channel(false);
     state.transfers.lock().await.insert(transfer_id.clone(), SftpTransferControl {
         session_id: session_id.clone(), cancel: cancel_tx, done: done_rx,
     });
     let event_app = app.clone();
-    let emitter = move |update: &SftpTransferProgress| {
+    let emitter: Arc<TransferEmitter> = Arc::new(move |update: &SftpTransferProgress| {
         let _ = event_app.emit("sftp:progress", update.clone());
-    };
-    emit_transfer(&emitter, &progress);
+    });
+    {
+        let state = progress.lock().await;
+        emit_transfer(emitter.as_ref(), &state);
+    }
     let transfer_registry = state.transfers.clone();
     let worker_session = session.clone();
     let worker_id = transfer_id.clone();
     tokio::spawn(async move {
-        let result = {
-            run_transfer(worker_session.session(), &items, &direction, &worker_id, overwrite, &mut cancel_rx, &mut progress, &emitter).await
-        };
-        match result {
-            Ok(()) => progress.status = SftpTransferStatus::Completed,
-            Err(TransferFailure::Cancelled) => progress.status = SftpTransferStatus::Cancelled,
-            Err(TransferFailure::Failed(error)) => { progress.status = SftpTransferStatus::Failed; progress.error = Some(error); }
+        let result = run_transfer(
+            worker_session,
+            &items,
+            &direction,
+            &worker_id,
+            overwrite,
+            &mut cancel_rx,
+            Arc::clone(&progress),
+            Arc::clone(&emitter),
+        ).await;
+        {
+            let mut state = progress.lock().await;
+            match result {
+                Ok(()) => state.status = SftpTransferStatus::Completed,
+                Err(TransferFailure::Cancelled) => state.status = SftpTransferStatus::Cancelled,
+                Err(TransferFailure::Failed(error)) => {
+                    state.status = SftpTransferStatus::Failed;
+                    state.error = Some(error);
+                }
+            }
+            emit_transfer(emitter.as_ref(), &state);
         }
-        emit_transfer(&emitter, &progress);
         let _ = done_tx.send(true);
         transfer_registry.lock().await.remove(&worker_id);
     });
