@@ -1753,9 +1753,10 @@ async fn commit_local_file(temporary: &std::path::Path, destination: &std::path:
 }
 
 async fn upload_file(
-    sftp: &SftpSession, item: &TransferItem, transfer_id: &str, index: usize,
-    overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &mut SftpTransferProgress, emitter: &TransferEmitter,
+    session: Arc<SftpClient>, item: &TransferItem, transfer_id: &str, index: usize,
+    overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
 ) -> Result<(), TransferFailure> {
+    let sftp = session.session();
     let mut source = tokio::fs::File::open(&item.source).await
         .map_err(|error| TransferFailure::failed("sftp_transfer_local_io", error))?;
     let temporary = remote_temp_sibling(&item.destination, transfer_id, index, "part")
@@ -1779,8 +1780,9 @@ async fn upload_file(
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
         }
-        progress.bytes_transferred = progress.bytes_transferred.saturating_add(count as u64);
-        emit_transfer(emitter, progress);
+        let mut state = progress.lock().await;
+        state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
+        emit_transfer(emitter, &state);
     };
     if let Err(error) = result {
         let _ = target.close().await;
@@ -1799,10 +1801,12 @@ async fn upload_file(
 }
 
 async fn download_file(
-    sftp: &SftpSession, item: &TransferItem, transfer_id: &str, index: usize,
-    overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &mut SftpTransferProgress, emitter: &TransferEmitter,
+    session: Arc<SftpClient>, item: &TransferItem, transfer_id: &str, index: usize,
+    overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
 ) -> Result<(), TransferFailure> {
-    let mut source = sftp.open(item.source.clone()).await.map_err(|error| TransferFailure::failed("sftp_transfer_remote_io", error))?;
+    let sftp = session.session();
+    let mut source = sftp.open(item.source.clone()).await
+        .map_err(|error| TransferFailure::failed("sftp_transfer_remote_io", error))?;
     let destination = std::path::PathBuf::from(&item.destination);
     let temporary = local_temp_sibling(&destination, transfer_id, index, "part").map_err(TransferFailure::Failed)?;
     let mut target = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&temporary).await
@@ -1824,8 +1828,9 @@ async fn download_file(
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
         }
-        progress.bytes_transferred = progress.bytes_transferred.saturating_add(count as u64);
-        emit_transfer(emitter, progress);
+        let mut state = progress.lock().await;
+        state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
+        emit_transfer(emitter, &state);
     };
     if let Err(error) = result {
         drop(target);
@@ -1856,8 +1861,6 @@ async fn download_file(
     }
     Ok(())
 }
-
-const FILE_TRANSFER_CONCURRENCY: usize = 4;
 
 async fn run_transfer(
     session: Arc<SftpClient>, items: &[TransferItem], direction: &str, transfer_id: &str, overwrite: bool,
