@@ -1857,33 +1857,128 @@ async fn download_file(
     Ok(())
 }
 
+const FILE_TRANSFER_CONCURRENCY: usize = 4;
+
 async fn run_transfer(
-    sftp: &SftpSession, items: &[TransferItem], direction: &str, transfer_id: &str, overwrite: bool,
-    cancel: &mut watch::Receiver<bool>, progress: &mut SftpTransferProgress, emitter: &TransferEmitter,
+    session: Arc<SftpClient>, items: &[TransferItem], direction: &str, transfer_id: &str, overwrite: bool,
+    cancel: &mut watch::Receiver<bool>, progress: Arc<Mutex<SftpTransferProgress>>, emitter: Arc<TransferEmitter>,
 ) -> Result<(), TransferFailure> {
-    for (index, item) in items.iter().enumerate() {
+    let sftp = session.session();
+    let mut index = 0;
+
+    while index < items.len() {
         if *cancel.borrow() { return Err(TransferFailure::Cancelled); }
-        progress.current_file = if direction == "upload" { item.source.clone() } else { item.source.clone() };
-        match (direction, item.kind) {
-            ("upload", TransferKind::Directory) => {
-                if !sftp.try_exists(item.destination.clone()).await.map_err(|error| TransferFailure::failed("sftp_transfer_remote_stat", error))? {
-                    sftp.create_dir(item.destination.clone()).await.map_err(|error| TransferFailure::failed("sftp_transfer_remote_mkdir", error))?;
+        let item = &items[index];
+        if item.kind == TransferKind::Directory {
+            match direction {
+                "upload" => {
+                    if !sftp.try_exists(item.destination.clone()).await
+                        .map_err(|error| TransferFailure::failed("sftp_transfer_remote_stat", error))? {
+                        sftp.create_dir(item.destination.clone()).await
+                            .map_err(|error| TransferFailure::failed("sftp_transfer_remote_mkdir", error))?;
+                    }
+                }
+                "download" => {
+                    tokio::fs::create_dir_all(&item.destination).await
+                        .map_err(|error| TransferFailure::failed("sftp_transfer_local_mkdir", error))?;
+                }
+                _ => return Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
+            }
+            {
+                let mut state = progress.lock().await;
+                state.current_file = item.source.clone();
+                emit_transfer(emitter.as_ref(), &state);
+            }
+            index += 1;
+            continue;
+        }
+
+        // Keep directory creation ordered, but run independent files in a bounded batch.
+        let batch_end = items[index..].iter().position(|entry| entry.kind == TransferKind::Directory)
+            .map_or(items.len(), |offset| index + offset);
+        let (batch_cancel_tx, batch_cancel_rx) = watch::channel(*cancel.borrow());
+        let mut external_cancel = cancel.clone();
+        let forward_cancel = batch_cancel_tx.clone();
+        let cancel_forwarder = tokio::spawn(async move {
+            if !*external_cancel.borrow() {
+                let _ = external_cancel.changed().await;
+            }
+            let _ = forward_cancel.send(true);
+        });
+
+        let mut tasks = JoinSet::new();
+        let mut next = index;
+        let mut first_failure = None;
+
+        while next < batch_end && tasks.len() < FILE_TRANSFER_CONCURRENCY {
+            let worker_session = Arc::clone(&session);
+            let worker_item = items[next].clone();
+            let worker_id = transfer_id.to_string();
+            let worker_direction = direction.to_string();
+            let worker_progress = Arc::clone(&progress);
+            let worker_emitter = Arc::clone(&emitter);
+            let mut worker_cancel = batch_cancel_rx.clone();
+            let file_index = next;
+            tasks.spawn(async move {
+                let result = match worker_direction.as_str() {
+                    "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
+                    "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
+                    _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
+                };
+                (file_index, result)
+            });
+            next += 1;
+        }
+
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok((_file_index, Ok(()))) => {
+                    if first_failure.is_none() {
+                        let mut state = progress.lock().await;
+                        state.files_completed += 1;
+                        emit_transfer(emitter.as_ref(), &state);
+                    }
+                }
+                Ok((_file_index, Err(error))) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(error);
+                        let _ = batch_cancel_tx.send(true);
+                    }
+                }
+                Err(error) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(TransferFailure::Failed(format!("sftp_transfer_worker: {error}")));
+                        let _ = batch_cancel_tx.send(true);
+                    }
                 }
             }
-            ("upload", TransferKind::File) => {
-                upload_file(sftp, item, transfer_id, index, overwrite, cancel, progress, emitter).await?;
-                progress.files_completed += 1;
+
+            if first_failure.is_none() && !*cancel.borrow() && next < batch_end {
+                let worker_session = Arc::clone(&session);
+                let worker_item = items[next].clone();
+                let worker_id = transfer_id.to_string();
+                let worker_direction = direction.to_string();
+                let worker_progress = Arc::clone(&progress);
+                let worker_emitter = Arc::clone(&emitter);
+                let mut worker_cancel = batch_cancel_rx.clone();
+                let file_index = next;
+                tasks.spawn(async move {
+                    let result = match worker_direction.as_str() {
+                        "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
+                        "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
+                        _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
+                    };
+                    (file_index, result)
+                });
+                next += 1;
             }
-            ("download", TransferKind::Directory) => {
-                tokio::fs::create_dir_all(&item.destination).await.map_err(|error| TransferFailure::failed("sftp_transfer_local_mkdir", error))?;
-            }
-            ("download", TransferKind::File) => {
-                download_file(sftp, item, transfer_id, index, overwrite, cancel, progress, emitter).await?;
-                progress.files_completed += 1;
-            }
-            _ => return Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
         }
-        emit_transfer(emitter, progress);
+
+        cancel_forwarder.abort();
+        let _ = cancel_forwarder.await;
+        if let Some(error) = first_failure { return Err(error); }
+        if *cancel.borrow() { return Err(TransferFailure::Cancelled); }
+        index = batch_end;
     }
     Ok(())
 }
