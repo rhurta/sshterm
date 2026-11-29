@@ -1814,20 +1814,31 @@ async fn upload_file(
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
             _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         }
-        {
+        let first_progress = {
             let mut state = progress.lock().await;
+            let first = state.bytes_transferred == 0;
             state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
-        }
-        emit_transfer_throttled(progress, emitter, last_emit, false).await;
+            first
+        };
+        emit_transfer_throttled(progress, emitter, last_emit, first_progress).await;
     };
     if let Err(error) = result {
         let _ = target.close().await;
         let _ = sftp.remove_file(temporary).await;
         return Err(error);
     }
+    if *cancel.borrow() || *batch_cancel.borrow() {
+        let _ = target.close().await;
+        let _ = sftp.remove_file(&temporary).await;
+        return Err(TransferFailure::Cancelled);
+    }
     if let Err(error) = target.close().await {
         let _ = sftp.remove_file(&temporary).await;
         return Err(TransferFailure::failed("sftp_transfer_remote_close", error));
+    }
+    if *cancel.borrow() || *batch_cancel.borrow() {
+        let _ = sftp.remove_file(&temporary).await;
+        return Err(TransferFailure::Cancelled);
     }
     if let Err(error) = commit_remote_file(sftp, &temporary, &item.destination, transfer_id, index, overwrite).await {
         let _ = sftp.remove_file(&temporary).await;
@@ -1867,11 +1878,13 @@ async fn download_file(
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
             _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         }
-        {
+        let first_progress = {
             let mut state = progress.lock().await;
+            let first = state.bytes_transferred == 0;
             state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
-        }
-        emit_transfer_throttled(progress, emitter, last_emit, false).await;
+            first
+        };
+        emit_transfer_throttled(progress, emitter, last_emit, first_progress).await;
     };
     if let Err(error) = result {
         drop(target);
