@@ -897,7 +897,7 @@
 <svelte:window onkeydown={onBrowserKeydown} />
 
 <div bind:this={root} class="sftp-backdrop" class:embedded class:hidden={!visible}>
-  <section bind:this={browserDialog} class="sftp-browser" role="dialog" aria-modal={embedded ? "false" : "true"} aria-labelledby="sftp-title" onpointerdown={() => onactivate?.(workspaceItemId)} onfocusin={() => onactivate?.(workspaceItemId)}>
+  <section bind:this={browserDialog} class="sftp-browser" role="dialog" aria-modal={embedded ? "false" : "true"} aria-label={t("sftp.title")} onpointerdown={() => onactivate?.(workspaceItemId)} onfocusin={() => onactivate?.(workspaceItemId)}>
     {#if activeSession?.agent_binding === "legacy_unbound"}
       <div class="sftp-warning" role="note">{t("sftp.agentUnboundWarning")}</div>
     {/if}
