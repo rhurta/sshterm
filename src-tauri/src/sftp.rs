@@ -1971,7 +1971,6 @@ async fn run_transfer(
                     state.current_file = worker_item.source.clone();
                     emit_transfer(worker_emitter.as_ref(), &state);
                 }
-                emit_transfer_throttled(&worker_progress, worker_emitter.as_ref(), &worker_last_emit, true).await;
                 let result = match worker_direction.as_str() {
                     "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
                     "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
@@ -2026,8 +2025,7 @@ async fn run_transfer(
                         state.current_file = worker_item.source.clone();
                         emit_transfer(worker_emitter.as_ref(), &state);
                     }
-                    emit_transfer_throttled(&worker_progress, worker_emitter.as_ref(), &worker_last_emit, true).await;
-                    let result = match worker_direction.as_str() {
+                        let result = match worker_direction.as_str() {
                         "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
                         "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
                         _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
