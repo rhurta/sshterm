@@ -1923,6 +1923,11 @@ async fn run_transfer(
             let mut worker_cancel = batch_cancel_rx.clone();
             let file_index = next;
             tasks.spawn(async move {
+                {
+                    let mut state = worker_progress.lock().await;
+                    state.current_file = worker_item.source.clone();
+                    emit_transfer(worker_emitter.as_ref(), &state);
+                }
                 let result = match worker_direction.as_str() {
                     "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
                     "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
@@ -1966,6 +1971,11 @@ async fn run_transfer(
                 let mut worker_cancel = batch_cancel_rx.clone();
                 let file_index = next;
                 tasks.spawn(async move {
+                    {
+                        let mut state = worker_progress.lock().await;
+                        state.current_file = worker_item.source.clone();
+                        emit_transfer(worker_emitter.as_ref(), &state);
+                    }
                     let result = match worker_direction.as_str() {
                         "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
                         "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref()).await,
