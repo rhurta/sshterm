@@ -223,6 +223,11 @@ impl client::Handler for SftpHostKeyHandler {
 fn client_config(keepalive_secs: u32) -> Arc<client::Config> {
     Arc::new(client::Config {
         nodelay: true,
+        // A larger receive window helps downloads sustain throughput on
+        // higher-latency links. Keep SSH packets within the protocol's
+        // practical 65535-byte ceiling.
+        window_size: 8 * 1024 * 1024,
+        maximum_packet_size: 65_535,
         keepalive_interval: (keepalive_secs > 0)
             .then_some(Duration::from_secs(u64::from(keepalive_secs))),
         keepalive_max: 3,
