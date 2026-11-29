@@ -361,6 +361,7 @@ fn agent_identity_error(bind_session: bool, error: &keys::Error) -> SftpError {
 }
 
 const AGENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const SFTP_REQUEST_TIMEOUT_SECS: u64 = 60;
 
 async fn authenticate_with_agent<S>(
     handle: &mut Handle<SftpHostKeyHandler>,
@@ -744,12 +745,17 @@ pub async fn connect(
     )
     .await
     .map_err(|error| SftpError::new("sftp_subsystem", error.to_string()))?;
+    // russh-sftp starts the response timer when a request is sent, including
+    // requests waiting behind the in-flight pipeline. A 10-second default can
+    // therefore reject valid transfers on slower links with a full 16-request window.
+    sftp.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
 
     // Directory requests get their own SSH/SFTP channel. A slow recursive file
     // transfer can then no longer queue ahead of READDIR responses.
     let listing_sftp = if let Ok(listing_channel) = target.channel_open_session().await {
         if listing_channel.request_subsystem(true, "sftp").await.is_ok() {
             let raw = RawSftpSession::new(listing_channel.into_stream());
+            raw.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
             match raw.init().await {
                 Ok(_) => Some(Arc::new(raw)),
                 Err(_) => {
