@@ -544,6 +544,13 @@
   }
 
   function onLocalRowKeydown(event: KeyboardEvent, index: number, entry: LocalDirectoryListing["entries"][number]) {
+    // Match the remote pane: any printable character starts/continues filtering.
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1) {
+      event.preventDefault();
+      localSearch += event.key;
+      localSearchInput?.focus();
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       focusLocalRow(index + 1);
@@ -761,6 +768,14 @@
   }
 
   function onRowKeydown(event: KeyboardEvent, index: number, entry: SftpEntry) {
+    // Typing while a file row is focused starts filtering instead of requiring
+    // the user to manually move focus to the footer search field.
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1) {
+      event.preventDefault();
+      search += event.key;
+      searchInput?.focus();
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       focusRow(index + 1);
