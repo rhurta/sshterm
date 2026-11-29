@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
@@ -17,12 +17,14 @@ use russh::keys::agent::{client::{AgentClient, AgentStream}, AgentIdentity};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use rand::{rngs::OsRng, RngCore};
 use russh_sftp::client::fs::Metadata;
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{error::Error as SftpClientError, Config as SftpConfig, RawSftpSession, SftpSession};
+use russh_sftp::protocol::StatusCode;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use sha1::Sha1;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{watch, Mutex, RwLock};
+use tokio::task::JoinSet;
 
 use crate::store;
 use crate::vault::{Auth, Connection};
@@ -221,6 +223,11 @@ impl client::Handler for SftpHostKeyHandler {
 fn client_config(keepalive_secs: u32) -> Arc<client::Config> {
     Arc::new(client::Config {
         nodelay: true,
+        // A larger receive window helps downloads sustain throughput on
+        // higher-latency links. Keep SSH packets within the protocol's
+        // practical 65535-byte ceiling.
+        window_size: 8 * 1024 * 1024,
+        maximum_packet_size: 65_535,
         keepalive_interval: (keepalive_secs > 0)
             .then_some(Duration::from_secs(u64::from(keepalive_secs))),
         keepalive_max: 3,
@@ -359,6 +366,7 @@ fn agent_identity_error(bind_session: bool, error: &keys::Error) -> SftpError {
 }
 
 const AGENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const SFTP_REQUEST_TIMEOUT_SECS: u64 = 60;
 
 async fn authenticate_with_agent<S>(
     handle: &mut Handle<SftpHostKeyHandler>,
@@ -624,6 +632,7 @@ async fn authenticate(
 /// are retained for as long as the target SFTP channel is alive.
 pub struct SftpClient {
     sftp: SftpSession,
+    listing_sftp: Option<Arc<RawSftpSession>>,
     sessions: Vec<Handle<SftpHostKeyHandler>>,
     start_dir: String,
     agent_binding: AgentBindingStatus,
@@ -632,6 +641,10 @@ pub struct SftpClient {
 impl SftpClient {
     pub fn session(&self) -> &SftpSession {
         &self.sftp
+    }
+
+    pub fn listing_session(&self) -> Option<Arc<RawSftpSession>> {
+        self.listing_sftp.clone()
     }
 
     pub async fn current_directory(&self) -> Result<String, SftpError> {
@@ -643,12 +656,14 @@ impl SftpClient {
     }
 
     pub async fn close(&self) -> Result<(), SftpError> {
-        let mut first_error = self
-            .sftp
-            .close()
-            .await
-            .err()
-            .map(|error| SftpError::new("sftp_close", error.to_string()));
+        let mut first_error = self.listing_sftp.as_ref()
+            .and_then(|listing| listing.close_session().err())
+            .map(|error| SftpError::new("sftp_listing_close", error.to_string()));
+        if let Err(error) = self.sftp.close().await {
+            if first_error.is_none() {
+                first_error = Some(SftpError::new("sftp_close", error.to_string()));
+            }
+        }
         for session in self.sessions.iter().rev() {
             if let Err(error) = session
                 .disconnect(russh::Disconnect::ByApplication, "SSH Term SFTP closed", "en")
@@ -721,9 +736,44 @@ pub async fn connect(
         .request_subsystem(true, "sftp")
         .await
         .map_err(SftpError::from)?;
-    let sftp = SftpSession::new(channel.into_stream())
-        .await
-        .map_err(|error| SftpError::new("sftp_subsystem", error.to_string()))?;
+    // Keep a bounded request window per file. The library pipelines writes and
+    // reads internally; opening many handles on top of that only multiplies
+    // outstanding requests and can starve directory operations on the same channel.
+    let sftp = SftpSession::new_with_config(
+        channel.into_stream(),
+        SftpConfig {
+            max_concurrent_reads: 16,
+            max_concurrent_writes: 16,
+            max_write_packet_len: 256 * 1024,
+            ..SftpConfig::default()
+        },
+    )
+    .await
+    .map_err(|error| SftpError::new("sftp_subsystem", error.to_string()))?;
+    // russh-sftp starts the response timer when a request is sent, including
+    // requests waiting behind the in-flight pipeline. A 10-second default can
+    // therefore reject valid transfers on slower links with a full 16-request window.
+    sftp.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
+
+    // Directory requests get their own SSH/SFTP channel. A slow recursive file
+    // transfer can then no longer queue ahead of READDIR responses.
+    let listing_sftp = if let Ok(listing_channel) = target.channel_open_session().await {
+        if listing_channel.request_subsystem(true, "sftp").await.is_ok() {
+            let raw = RawSftpSession::new(listing_channel.into_stream());
+            raw.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
+            match raw.init().await {
+                Ok(_) => Some(Arc::new(raw)),
+                Err(_) => {
+                    let _ = raw.close_session();
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     sessions.push(target);
 
     let start_dir = connection
@@ -733,7 +783,7 @@ pub async fn connect(
         .filter(|path| !path.is_empty())
         .unwrap_or_default();
 
-    Ok(SftpClient { sftp, sessions, start_dir, agent_binding })
+    Ok(SftpClient { sftp, listing_sftp, sessions, start_dir, agent_binding })
 }
 
 #[cfg(test)]
@@ -863,7 +913,7 @@ mod tests {
 #[derive(Default)]
 pub struct SftpState {
     gate: RwLock<()>,
-    sessions: Mutex<HashMap<String, Arc<Mutex<SftpClient>>>>,
+    sessions: Mutex<HashMap<String, Arc<SftpClient>>>,
     transfers: Arc<Mutex<HashMap<String, SftpTransferControl>>>,
 }
 
@@ -993,7 +1043,7 @@ impl SftpState {
         let sessions = std::mem::take(&mut *self.sessions.lock().await);
         let mut first_error = None;
         for (_, session) in sessions {
-            if let Err(error) = session.lock().await.close().await {
+            if let Err(error) = session.close().await {
                 if first_error.is_none() {
                     first_error = Some(format!("{}: {}", error.code, error.detail));
                 }
@@ -1037,7 +1087,7 @@ pub async fn sftp_open(
     let session_id = new_session_id();
     let port = connection.effective_sftp_port();
     let agent_binding = client.agent_binding;
-    state.sessions.lock().await.insert(session_id.clone(), Arc::new(Mutex::new(client)));
+    state.sessions.lock().await.insert(session_id.clone(), Arc::new(client));
 
     Ok(SftpSessionInfo {
         session_id,
@@ -1052,6 +1102,122 @@ pub async fn sftp_open(
     })
 }
 
+const DIRECTORY_READ_CONCURRENCY: usize = 4;
+
+async fn read_directory_sequential_raw(
+    session: &RawSftpSession,
+    path: String,
+) -> Result<Vec<(String, Metadata)>, String> {
+    let opened = session.opendir(path).await
+        .map_err(|error| format!("sftp_protocol: {error}"))?;
+    let handle = opened.handle;
+    let mut entries = Vec::new();
+
+    loop {
+        match session.readdir(handle.clone()).await {
+            Ok(page) => {
+                entries.extend(page.files.into_iter().filter_map(|entry| {
+                    let name = entry.filename.to_string();
+                    if name == "." || name == ".." {
+                        None
+                    } else {
+                        Some((name, entry.attrs))
+                    }
+                }));
+            }
+            Err(SftpClientError::Status(status)) if status.status_code == StatusCode::Eof => break,
+            Err(error) => {
+                let _ = session.close(handle).await;
+                return Err(format!("sftp_protocol: {error}"));
+            }
+        }
+    }
+
+    session.close(handle).await
+        .map_err(|error| format!("sftp_protocol: directory close failed: {error}"))?;
+    Ok(entries)
+}
+
+async fn read_directory_pipelined(
+    session: Arc<RawSftpSession>,
+    path: String,
+) -> Result<Vec<(String, Metadata)>, String> {
+    let opened = session.opendir(path.clone()).await
+        .map_err(|error| format!("sftp_protocol: {error}"))?;
+    let handle = opened.handle;
+    let mut tasks = JoinSet::new();
+
+    for _ in 0..DIRECTORY_READ_CONCURRENCY {
+        let session = Arc::clone(&session);
+        let handle = handle.clone();
+        tasks.spawn(async move { session.readdir(handle).await });
+    }
+
+    let mut entries = Vec::new();
+    let mut eof = false;
+    let mut failure = None;
+
+    while let Some(joined) = tasks.join_next().await {
+        let result = match joined {
+            Ok(result) => result,
+            Err(error) => {
+                failure = Some(format!("sftp_protocol: directory worker failed: {error}"));
+                break;
+            }
+        };
+        match result {
+            Ok(page) => {
+                entries.extend(page.files.into_iter().filter_map(|entry| {
+                    let name = entry.filename.to_string();
+                    if name == "." || name == ".." {
+                        None
+                    } else {
+                        Some((name, entry.attrs))
+                    }
+                }));
+                if !eof {
+                    let session = Arc::clone(&session);
+                    let handle = handle.clone();
+                    tasks.spawn(async move { session.readdir(handle).await });
+                }
+            }
+            Err(SftpClientError::Status(status)) if status.status_code == StatusCode::Eof => {
+                eof = true;
+            }
+            Err(error) => {
+                failure = Some(format!("sftp_protocol: {error}"));
+                break;
+            }
+        }
+    }
+
+    if failure.is_some() {
+        tasks.abort_all();
+    }
+    while tasks.join_next().await.is_some() {}
+
+    let close_result = session.close(handle).await
+        .map_err(|error| format!("sftp_protocol: directory close failed: {error}"));
+    if let Some(error) = failure {
+        let _ = close_result;
+        // Some servers support SFTP but reject concurrent READDIR requests
+        // against one handle. Retry on the same isolated channel sequentially.
+        return read_directory_sequential_raw(&session, path).await
+            .or(Err(error));
+    }
+    close_result?;
+    // Some servers may return the same page more than once when READDIR
+    // requests overlap on one handle. Keep the first occurrence of each name.
+    let mut seen_names = HashSet::with_capacity(entries.len());
+    entries.retain(|(name, _)| seen_names.insert(name.clone()));
+    Ok(entries)
+}
+
+fn is_normalized_absolute_remote_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.split('/').any(|component| matches!(component, "." | ".."))
+}
+
 #[tauri::command]
 pub async fn sftp_list(
     state: State<'_, SftpState>,
@@ -1061,22 +1227,32 @@ pub async fn sftp_list(
     let _lifecycle = state.gate.read().await;
     let session = state.sessions.lock().await.get(&session_id).cloned()
         .ok_or_else(|| "sftp_session_not_found".to_string())?;
-    let client = session.lock().await;
+    let client = session;
     let requested = remote_path.unwrap_or_else(|| ".".to_string());
     validate_remote_path(&requested)
         .map_err(|error| format!("{}: {}", error.code, error.detail))?;
-    let current_path = client.session().canonicalize(requested).await
-        .map_err(|error| format!("sftp_protocol: {error}"))?;
-    let directory = client.session().read_dir(current_path.clone()).await
-        .map_err(|error| format!("sftp_protocol: {error}"))?;
+    // Paths returned by this browser are already absolute and normalized.
+    // Avoid an extra REALPATH round trip on every directory double-click.
+    let current_path = if is_normalized_absolute_remote_path(&requested) {
+        requested
+    } else {
+        client.session().canonicalize(requested).await
+            .map_err(|error| format!("sftp_protocol: {error}"))?
+    };
+    let directory_entries = if let Some(listing_session) = client.listing_session() {
+        read_directory_pipelined(listing_session, current_path.clone()).await?
+    } else {
+        client.session().read_dir(current_path.clone()).await
+            .map_err(|error| format!("sftp_protocol: {error}"))?
+            .map(|entry| (entry.file_name().to_string(), entry.metadata()))
+            .collect()
+    };
 
     let mut entries = Vec::new();
-    for entry in directory {
-        let name = entry.file_name().to_string();
+    for (name, metadata) in directory_entries {
         if name == "." || name == ".." {
             continue;
         }
-        let metadata = entry.metadata();
         let kind = if metadata.is_dir() {
             "directory"
         } else if metadata.is_symlink() {
@@ -1120,7 +1296,7 @@ pub async fn sftp_mkdir(
     validate_remote_path(&remote_path).map_err(|error| format!("{}: {}", error.code, error.detail))?;
     let session = state.sessions.lock().await.get(&session_id).cloned()
         .ok_or_else(|| "sftp_session_not_found".to_string())?;
-    let client = session.lock().await;
+    let client = session;
     let parent = client.session().canonicalize(remote_path).await
         .map_err(|error| format!("sftp_protocol: {error}"))?;
     let target = remote_child(&parent, &name);
@@ -1144,7 +1320,7 @@ pub async fn sftp_rename(
     validate_remote_name(&new_name).map_err(|error| format!("{}: {}", error.code, error.detail))?;
     let session = state.sessions.lock().await.get(&session_id).cloned()
         .ok_or_else(|| "sftp_session_not_found".to_string())?;
-    let client = session.lock().await;
+    let client = session;
     let (parent, old_name) = canonical_sibling(client.session(), &remote_path).await
         .map_err(|error| format!("{}: {}", error.code, error.detail))?;
     if old_name == new_name {
@@ -1200,7 +1376,7 @@ pub async fn sftp_delete(
     let _lifecycle = state.gate.read().await;
     let session = state.sessions.lock().await.get(&session_id).cloned()
         .ok_or_else(|| "sftp_session_not_found".to_string())?;
-    let client = session.lock().await;
+    let client = session;
     delete_remote_entry(client.session(), &remote_path).await
 }
 
@@ -1231,7 +1407,7 @@ pub async fn sftp_delete_many(
     let _lifecycle = state.gate.read().await;
     let session = state.sessions.lock().await.get(&session_id).cloned()
         .ok_or_else(|| "sftp_session_not_found".to_string())?;
-    let client = session.lock().await;
+    let client = session;
     Ok(delete_remote_entries(client.session(), remote_paths).await)
 }
 
@@ -1251,7 +1427,7 @@ pub async fn sftp_close(
     wait_for_transfers(pending).await;
     let session = state.sessions.lock().await.remove(&session_id)
         .ok_or_else(|| "sftp_session_not_found".to_string())?;
-    session.lock().await.close().await
+    session.close().await
         .map_err(|error| format!("{}: {}", error.code, error.detail))
 }
 
@@ -1260,7 +1436,9 @@ pub async fn sftp_close_all(state: State<'_, SftpState>) -> Result<(), String> {
     state.close_all_inner().await
 }
 
-const TRANSFER_CHUNK_SIZE: usize = 256 * 1024;
+// Match russh-sftp's default maximum SFTP read/write request length (255 KiB).
+const TRANSFER_CHUNK_SIZE: usize = 255 * 1024;
+const FILE_TRANSFER_CONCURRENCY: usize = 4;
 const MAX_TRANSFER_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Clone, Serialize)]
@@ -1319,6 +1497,27 @@ type TransferEmitter = dyn Fn(&SftpTransferProgress) + Send + Sync;
 
 fn emit_transfer(emitter: &TransferEmitter, progress: &SftpTransferProgress) {
     emitter(progress);
+}
+
+async fn emit_transfer_throttled(
+    progress: &Arc<Mutex<SftpTransferProgress>>,
+    emitter: &TransferEmitter,
+    last_emit: &Arc<Mutex<Instant>>,
+    force: bool,
+) {
+    let should_emit = {
+        let mut last = last_emit.lock().await;
+        if force || last.elapsed() >= Duration::from_millis(100) {
+            *last = Instant::now();
+            true
+        } else {
+            false
+        }
+    };
+    if should_emit {
+        let state = progress.lock().await;
+        emit_transfer(emitter, &state);
+    }
 }
 
 fn local_name(path: &std::path::Path) -> Result<String, String> {
@@ -1461,6 +1660,7 @@ async fn build_upload_plan(
 
 async fn build_download_plan(
     sftp: &SftpSession,
+    listing_sftp: Option<Arc<RawSftpSession>>,
     remote_sources: &[String],
     local_destination: &str,
 ) -> Result<(Vec<TransferItem>, Vec<String>), String> {
@@ -1493,15 +1693,19 @@ async fn build_download_plan(
         }
     }
     while let Some((remote_directory, local_directory)) = stack.pop() {
-        let entries = sftp.read_dir(remote_directory.clone()).await
-            .map_err(|error| format!("sftp_protocol: {error}"))?;
-        for entry in entries {
-            let name = entry.file_name().to_string();
+        let entries = if let Some(listing_session) = &listing_sftp {
+            read_directory_pipelined(Arc::clone(listing_session), remote_directory.clone()).await?
+        } else {
+            sftp.read_dir(remote_directory.clone()).await
+                .map_err(|error| format!("sftp_protocol: {error}"))?
+                .map(|entry| (entry.file_name().to_string(), entry.metadata()))
+                .collect()
+        };
+        for (name, metadata) in entries {
             if name == "." || name == ".." { continue; }
             validate_remote_name(&name).map_err(|error| format!("{}: {}", error.code, error.detail))?;
             validate_local_component(&name)?;
             let remote_path = remote_child(&remote_directory, &name);
-            let metadata = entry.metadata();
             let local_path = local_directory.join(&name);
             if metadata.is_symlink() { return Err(format!("sftp_transfer_symlink_unsupported: Remote symbolic links are not followed: {remote_path}")); }
             if metadata.is_dir() {
@@ -1580,21 +1784,27 @@ async fn commit_local_file(temporary: &std::path::Path, destination: &std::path:
 }
 
 async fn upload_file(
-    sftp: &SftpSession, item: &TransferItem, transfer_id: &str, index: usize,
-    overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &mut SftpTransferProgress, emitter: &TransferEmitter,
+    session: Arc<SftpClient>, item: &TransferItem, transfer_id: &str, index: usize,
+    overwrite: bool, cancel: &mut watch::Receiver<bool>, batch_cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
+    last_emit: &Arc<Mutex<Instant>>,
 ) -> Result<(), TransferFailure> {
-    let mut source = tokio::fs::File::open(&item.source).await.map_err(|error| TransferFailure::failed("sftp_transfer_local_io", error))?;
-    let temporary = remote_temp_sibling(&item.destination, transfer_id, index, "part").map_err(|error| TransferFailure::Failed(error))?;
-    let mut target = sftp.create(temporary.clone()).await.map_err(|error| TransferFailure::failed("sftp_transfer_remote_io", error))?;
+    let sftp = session.session();
+    let mut source = tokio::fs::File::open(&item.source).await
+        .map_err(|error| TransferFailure::failed("sftp_transfer_local_io", error))?;
+    let temporary = remote_temp_sibling(&item.destination, transfer_id, index, "part")
+        .map_err(TransferFailure::Failed)?;
+    let mut target = sftp.create(temporary.clone()).await
+        .map_err(|error| TransferFailure::failed("sftp_transfer_remote_io", error))?;
     let mut buffer = vec![0u8; TRANSFER_CHUNK_SIZE];
     let result = loop {
-        if *cancel.borrow() { break Err(TransferFailure::Cancelled); }
+        if *cancel.borrow() || *batch_cancel.borrow() { break Err(TransferFailure::Cancelled); }
         let count = tokio::select! {
             result = source.read(&mut buffer) => match result {
                 Ok(count) => count,
                 Err(error) => break Err(TransferFailure::failed("sftp_transfer_local_io", error)),
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
+            _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         };
         if count == 0 { break Ok(()); }
         tokio::select! {
@@ -1602,18 +1812,33 @@ async fn upload_file(
                 break Err(TransferFailure::failed("sftp_transfer_remote_io", error));
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
+            _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         }
-        progress.bytes_transferred = progress.bytes_transferred.saturating_add(count as u64);
-        emit_transfer(emitter, progress);
+        let first_progress = {
+            let mut state = progress.lock().await;
+            let first = state.bytes_transferred == 0;
+            state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
+            first
+        };
+        emit_transfer_throttled(progress, emitter, last_emit, first_progress).await;
     };
     if let Err(error) = result {
         let _ = target.close().await;
         let _ = sftp.remove_file(temporary).await;
         return Err(error);
     }
+    if *cancel.borrow() || *batch_cancel.borrow() {
+        let _ = target.close().await;
+        let _ = sftp.remove_file(&temporary).await;
+        return Err(TransferFailure::Cancelled);
+    }
     if let Err(error) = target.close().await {
         let _ = sftp.remove_file(&temporary).await;
         return Err(TransferFailure::failed("sftp_transfer_remote_close", error));
+    }
+    if *cancel.borrow() || *batch_cancel.borrow() {
+        let _ = sftp.remove_file(&temporary).await;
+        return Err(TransferFailure::Cancelled);
     }
     if let Err(error) = commit_remote_file(sftp, &temporary, &item.destination, transfer_id, index, overwrite).await {
         let _ = sftp.remove_file(&temporary).await;
@@ -1623,23 +1848,27 @@ async fn upload_file(
 }
 
 async fn download_file(
-    sftp: &SftpSession, item: &TransferItem, transfer_id: &str, index: usize,
-    overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &mut SftpTransferProgress, emitter: &TransferEmitter,
+    session: Arc<SftpClient>, item: &TransferItem, transfer_id: &str, index: usize,
+    overwrite: bool, cancel: &mut watch::Receiver<bool>, batch_cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
+    last_emit: &Arc<Mutex<Instant>>,
 ) -> Result<(), TransferFailure> {
-    let mut source = sftp.open(item.source.clone()).await.map_err(|error| TransferFailure::failed("sftp_transfer_remote_io", error))?;
+    let sftp = session.session();
+    let mut source = sftp.open(item.source.clone()).await
+        .map_err(|error| TransferFailure::failed("sftp_transfer_remote_io", error))?;
     let destination = std::path::PathBuf::from(&item.destination);
     let temporary = local_temp_sibling(&destination, transfer_id, index, "part").map_err(TransferFailure::Failed)?;
     let mut target = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&temporary).await
         .map_err(|error| TransferFailure::failed("sftp_transfer_local_io", error))?;
     let mut buffer = vec![0u8; TRANSFER_CHUNK_SIZE];
     let result = loop {
-        if *cancel.borrow() { break Err(TransferFailure::Cancelled); }
+        if *cancel.borrow() || *batch_cancel.borrow() { break Err(TransferFailure::Cancelled); }
         let count = tokio::select! {
             result = source.read(&mut buffer) => match result {
                 Ok(count) => count,
                 Err(error) => break Err(TransferFailure::failed("sftp_transfer_remote_io", error)),
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
+            _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         };
         if count == 0 { break Ok(()); }
         tokio::select! {
@@ -1647,9 +1876,15 @@ async fn download_file(
                 break Err(TransferFailure::failed("sftp_transfer_local_io", error));
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
+            _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         }
-        progress.bytes_transferred = progress.bytes_transferred.saturating_add(count as u64);
-        emit_transfer(emitter, progress);
+        let first_progress = {
+            let mut state = progress.lock().await;
+            let first = state.bytes_transferred == 0;
+            state.bytes_transferred = state.bytes_transferred.saturating_add(count as u64);
+            first
+        };
+        emit_transfer_throttled(progress, emitter, last_emit, first_progress).await;
     };
     if let Err(error) = result {
         drop(target);
@@ -1682,32 +1917,138 @@ async fn download_file(
 }
 
 async fn run_transfer(
-    sftp: &SftpSession, items: &[TransferItem], direction: &str, transfer_id: &str, overwrite: bool,
-    cancel: &mut watch::Receiver<bool>, progress: &mut SftpTransferProgress, emitter: &TransferEmitter,
+    session: Arc<SftpClient>, items: &[TransferItem], direction: &str, transfer_id: &str, overwrite: bool,
+    cancel: &mut watch::Receiver<bool>, progress: Arc<Mutex<SftpTransferProgress>>, emitter: Arc<TransferEmitter>,
+    last_emit: Arc<Mutex<Instant>>,
 ) -> Result<(), TransferFailure> {
-    for (index, item) in items.iter().enumerate() {
+    let sftp = session.session();
+    let mut index = 0;
+
+    while index < items.len() {
         if *cancel.borrow() { return Err(TransferFailure::Cancelled); }
-        progress.current_file = if direction == "upload" { item.source.clone() } else { item.source.clone() };
-        match (direction, item.kind) {
-            ("upload", TransferKind::Directory) => {
-                if !sftp.try_exists(item.destination.clone()).await.map_err(|error| TransferFailure::failed("sftp_transfer_remote_stat", error))? {
-                    sftp.create_dir(item.destination.clone()).await.map_err(|error| TransferFailure::failed("sftp_transfer_remote_mkdir", error))?;
+        let item = &items[index];
+        if item.kind == TransferKind::Directory {
+            match direction {
+                "upload" => {
+                    if !sftp.try_exists(item.destination.clone()).await
+                        .map_err(|error| TransferFailure::failed("sftp_transfer_remote_stat", error))? {
+                        sftp.create_dir(item.destination.clone()).await
+                            .map_err(|error| TransferFailure::failed("sftp_transfer_remote_mkdir", error))?;
+                    }
+                }
+                "download" => {
+                    tokio::fs::create_dir_all(&item.destination).await
+                        .map_err(|error| TransferFailure::failed("sftp_transfer_local_mkdir", error))?;
+                }
+                _ => return Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
+            }
+            {
+                let mut state = progress.lock().await;
+                state.current_file = item.source.clone();
+                emit_transfer(emitter.as_ref(), &state);
+            }
+            {
+                let mut last = last_emit.lock().await;
+                *last = Instant::now();
+            }
+            index += 1;
+            continue;
+        }
+
+        // Keep directory creation ordered, but run independent files in a bounded batch.
+        let batch_end = items[index..].iter().position(|entry| entry.kind == TransferKind::Directory)
+            .map_or(items.len(), |offset| index + offset);
+        let (batch_cancel_tx, batch_cancel_rx) = watch::channel(*cancel.borrow());
+        let mut tasks = JoinSet::new();
+        let mut next = index;
+        let mut first_failure = None;
+
+        while next < batch_end && tasks.len() < FILE_TRANSFER_CONCURRENCY {
+            let worker_session = Arc::clone(&session);
+            let worker_item = items[next].clone();
+            let worker_id = transfer_id.to_string();
+            let worker_direction = direction.to_string();
+            let worker_progress = Arc::clone(&progress);
+            let worker_emitter = Arc::clone(&emitter);
+            let worker_last_emit = Arc::clone(&last_emit);
+            let mut worker_cancel = batch_cancel_rx.clone();
+            let mut worker_external_cancel = cancel.clone();
+            let file_index = next;
+            tasks.spawn(async move {
+                {
+                    let mut state = worker_progress.lock().await;
+                    state.current_file = worker_item.source.clone();
+                    emit_transfer(worker_emitter.as_ref(), &state);
+                }
+                let result = match worker_direction.as_str() {
+                    "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_external_cancel, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                    "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_external_cancel, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                    _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
+                };
+                (file_index, result)
+            });
+            next += 1;
+        }
+
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok((_file_index, Ok(()))) => {
+                    if first_failure.is_none() {
+                        {
+                            let mut state = progress.lock().await;
+                            state.files_completed += 1;
+                            emit_transfer(emitter.as_ref(), &state);
+                        }
+                        let mut last = last_emit.lock().await;
+                        *last = Instant::now();
+                    }
+                }
+                Ok((_file_index, Err(TransferFailure::Cancelled))) => {}
+                Ok((_file_index, Err(error))) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(error);
+                        let _ = batch_cancel_tx.send(true);
+                    }
+                }
+                Err(error) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(TransferFailure::Failed(format!("sftp_transfer_worker: {error}")));
+                        let _ = batch_cancel_tx.send(true);
+                    }
                 }
             }
-            ("upload", TransferKind::File) => {
-                upload_file(sftp, item, transfer_id, index, overwrite, cancel, progress, emitter).await?;
-                progress.files_completed += 1;
+
+            if first_failure.is_none() && !*cancel.borrow() && next < batch_end {
+                let worker_session = Arc::clone(&session);
+                let worker_item = items[next].clone();
+                let worker_id = transfer_id.to_string();
+                let worker_direction = direction.to_string();
+                let worker_progress = Arc::clone(&progress);
+                let worker_emitter = Arc::clone(&emitter);
+                let worker_last_emit = Arc::clone(&last_emit);
+                let mut worker_cancel = batch_cancel_rx.clone();
+                let mut worker_external_cancel = cancel.clone();
+                let file_index = next;
+                tasks.spawn(async move {
+                    {
+                        let mut state = worker_progress.lock().await;
+                        state.current_file = worker_item.source.clone();
+                        emit_transfer(worker_emitter.as_ref(), &state);
+                    }
+                        let result = match worker_direction.as_str() {
+                        "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_external_cancel, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                        "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_external_cancel, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                        _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
+                    };
+                    (file_index, result)
+                });
+                next += 1;
             }
-            ("download", TransferKind::Directory) => {
-                tokio::fs::create_dir_all(&item.destination).await.map_err(|error| TransferFailure::failed("sftp_transfer_local_mkdir", error))?;
-            }
-            ("download", TransferKind::File) => {
-                download_file(sftp, item, transfer_id, index, overwrite, cancel, progress, emitter).await?;
-                progress.files_completed += 1;
-            }
-            _ => return Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
         }
-        emit_transfer(emitter, progress);
+
+        if let Some(error) = first_failure { return Err(error); }
+        if *cancel.borrow() { return Err(TransferFailure::Cancelled); }
+        index = batch_end;
     }
     Ok(())
 }
@@ -1722,9 +2063,8 @@ pub async fn sftp_transfer_start(
         .ok_or_else(|| "sftp_session_not_found".to_string())?;
     if !matches!(direction.as_str(), "upload" | "download") { return Err("sftp_transfer_bad_direction: Expected upload or download.".into()); }
     let (items, conflicts) = {
-        let client = session.lock().await;
-        if direction == "upload" { build_upload_plan(client.session(), &sources, &destination).await? }
-        else { build_download_plan(client.session(), &sources, &destination).await? }
+        if direction == "upload" { build_upload_plan(session.session(), &sources, &destination).await? }
+        else { build_download_plan(session.session(), session.listing_session(), &sources, &destination).await? }
     };
     if !overwrite && !conflicts.is_empty() {
         return Ok(SftpTransferStartResult { transfer_id: None, conflicts });
@@ -1732,35 +2072,52 @@ pub async fn sftp_transfer_start(
     let transfer_id = new_session_id();
     let files_total = items.iter().filter(|item| item.kind == TransferKind::File).count() as u64;
     let bytes_total = items.iter().filter(|item| item.kind == TransferKind::File).fold(0u64, |sum, item| sum.saturating_add(item.size));
-    let mut progress = SftpTransferProgress {
+    let progress = Arc::new(Mutex::new(SftpTransferProgress {
         transfer_id: transfer_id.clone(), session_id: session_id.clone(), direction: direction.clone(),
         status: SftpTransferStatus::Running, current_file: String::new(), files_completed: 0,
         files_total, bytes_transferred: 0, bytes_total, error: None,
-    };
+    }));
+    let last_emit = Arc::new(Mutex::new(Instant::now()));
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let (done_tx, done_rx) = watch::channel(false);
     state.transfers.lock().await.insert(transfer_id.clone(), SftpTransferControl {
         session_id: session_id.clone(), cancel: cancel_tx, done: done_rx,
     });
     let event_app = app.clone();
-    let emitter = move |update: &SftpTransferProgress| {
+    let emitter: Arc<TransferEmitter> = Arc::new(move |update: &SftpTransferProgress| {
         let _ = event_app.emit("sftp:progress", update.clone());
-    };
-    emit_transfer(&emitter, &progress);
+    });
+    {
+        let state = progress.lock().await;
+        emit_transfer(emitter.as_ref(), &state);
+    }
     let transfer_registry = state.transfers.clone();
     let worker_session = session.clone();
     let worker_id = transfer_id.clone();
     tokio::spawn(async move {
-        let result = {
-            let client = worker_session.lock().await;
-            run_transfer(client.session(), &items, &direction, &worker_id, overwrite, &mut cancel_rx, &mut progress, &emitter).await
-        };
-        match result {
-            Ok(()) => progress.status = SftpTransferStatus::Completed,
-            Err(TransferFailure::Cancelled) => progress.status = SftpTransferStatus::Cancelled,
-            Err(TransferFailure::Failed(error)) => { progress.status = SftpTransferStatus::Failed; progress.error = Some(error); }
+        let result = run_transfer(
+            worker_session,
+            &items,
+            &direction,
+            &worker_id,
+            overwrite,
+            &mut cancel_rx,
+            Arc::clone(&progress),
+            Arc::clone(&emitter),
+            Arc::clone(&last_emit),
+        ).await;
+        {
+            let mut state = progress.lock().await;
+            match result {
+                Ok(()) => state.status = SftpTransferStatus::Completed,
+                Err(TransferFailure::Cancelled) => state.status = SftpTransferStatus::Cancelled,
+                Err(TransferFailure::Failed(error)) => {
+                    state.status = SftpTransferStatus::Failed;
+                    state.error = Some(error);
+                }
+            }
+            emit_transfer(emitter.as_ref(), &state);
         }
-        emit_transfer(&emitter, &progress);
         let _ = done_tx.send(true);
         transfer_registry.lock().await.remove(&worker_id);
     });
@@ -1938,7 +2295,7 @@ mod lifecycle_tests {
         let workspace = tempfile::tempdir().expect("create integration workspace");
         let known_hosts = workspace.path().join("known_hosts");
         let client = integration_connection("direct-target", &user, target_port, &key);
-        let direct = connect(&client, &[], &known_hosts).await.expect("connect direct SFTP");
+        let direct = Arc::new(connect(&client, &[], &known_hosts).await.expect("connect direct SFTP"));
 
         let remote_base = format!("/home/{user}/sshterm-m8-{}", new_session_id());
         direct.session().create_dir(remote_base.clone()).await.expect("create remote test directory");
@@ -1948,7 +2305,7 @@ mod lifecycle_tests {
         tokio::fs::write(local_source.join("empty.bin"), b"").await.expect("create empty file");
         tokio::fs::write(local_source.join("hello world.txt"), b"first upload").await.expect("create text file");
         tokio::fs::write(local_source.join("nested/deeper/資料 final.txt"), b"unicode path").await.expect("create unicode file");
-        let large_payload = (0..900_000).map(|index| (index % 251) as u8).collect::<Vec<_>>();
+        let large_payload = (0..8 * 1024 * 1024).map(|index| (index % 251) as u8).collect::<Vec<_>>();
         tokio::fs::write(local_source.join("nested/large.bin"), &large_payload).await.expect("create large file");
 
         let (upload_items, upload_conflicts) = build_upload_plan(
@@ -1958,14 +2315,23 @@ mod lifecycle_tests {
         ).await.expect("build recursive upload plan");
         assert!(upload_conflicts.is_empty(), "new remote tree must not have conflicts");
         let upload_id = new_session_id();
-        let mut upload_progress = transfer_progress(&client.id, &upload_id, "upload", &upload_items);
+        let upload_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &upload_id, "upload", &upload_items)));
         let (_upload_cancel, mut upload_cancel_rx) = watch::channel(false);
-        let no_emit = |_progress: &SftpTransferProgress| {};
-        run_transfer(
-            direct.session(), &upload_items, "upload", &upload_id, false,
-            &mut upload_cancel_rx, &mut upload_progress, &no_emit,
-        ).await.expect("upload files and folders");
-        assert_eq!(upload_progress.files_completed, 4);
+        let no_emit: Arc<TransferEmitter> = Arc::new(|_progress: &SftpTransferProgress| {});
+        let last_emit = Arc::new(Mutex::new(Instant::now()));
+        let (upload_result, upload_browse_result) = tokio::join!(
+            run_transfer(
+                Arc::clone(&direct), &upload_items, "upload", &upload_id, false,
+                &mut upload_cancel_rx, Arc::clone(&upload_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                direct.session().read_dir(remote_base.clone()).await
+            },
+        );
+        upload_result.expect("upload files and folders");
+        upload_browse_result.expect("browse remote directory while upload is running");
+        assert_eq!(upload_progress.lock().await.files_completed, 4);
 
         let remote_tree = remote_child(&remote_base, "upload-tree");
         assert_eq!(read_remote_file(direct.session(), &remote_child(&remote_tree, "empty.bin")).await, Vec::<u8>::new());
@@ -1973,19 +2339,43 @@ mod lifecycle_tests {
         assert_eq!(read_remote_file(direct.session(), &remote_child(&remote_tree, "nested/deeper/資料 final.txt")).await, b"unicode path");
         assert_eq!(read_remote_file(direct.session(), &remote_child(&remote_tree, "nested/large.bin")).await, large_payload);
 
+        // Exercise pipelined READDIR across several pages and verify that
+        // concurrent requests neither lose nor duplicate directory entries.
+        let paging_dir = remote_child(&remote_base, "listing-pages");
+        direct.session().create_dir(paging_dir.clone()).await.expect("create large listing directory");
+        for index in 0..300 {
+            let path = remote_child(&paging_dir, &format!("entry-{index:03}.txt"));
+            let file = direct.session().create(path).await.expect("create listing test file");
+            file.close().await.expect("close listing test file");
+        }
+        let listing_session = direct.listing_session().expect("dedicated listing SFTP channel");
+        let listed = read_directory_pipelined(listing_session, paging_dir)
+            .await.expect("read all pages through pipelined READDIR");
+        assert_eq!(listed.len(), 300, "all directory entries must be returned");
+        let distinct_names = listed.into_iter().map(|(name, _)| name).collect::<HashSet<_>>();
+        assert_eq!(distinct_names.len(), 300, "pipelined READDIR must not duplicate entries");
+
         let download_root = workspace.path().join("download");
         tokio::fs::create_dir_all(&download_root).await.expect("create local download folder");
         let (download_items, download_conflicts) = build_download_plan(
-            direct.session(), &[remote_tree.clone()], &download_root.to_string_lossy(),
+            direct.session(), direct.listing_session(), &[remote_tree.clone()], &download_root.to_string_lossy(),
         ).await.expect("build recursive download plan");
         assert!(download_conflicts.is_empty());
         let download_id = new_session_id();
-        let mut download_progress = transfer_progress(&client.id, &download_id, "download", &download_items);
+        let download_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &download_id, "download", &download_items)));
         let (_download_cancel, mut download_cancel_rx) = watch::channel(false);
-        run_transfer(
-            direct.session(), &download_items, "download", &download_id, false,
-            &mut download_cancel_rx, &mut download_progress, &no_emit,
-        ).await.expect("download files and folders");
+        let (download_result, browse_result) = tokio::join!(
+            run_transfer(
+                Arc::clone(&direct), &download_items, "download", &download_id, false,
+                &mut download_cancel_rx, Arc::clone(&download_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                direct.session().read_dir(remote_tree.clone()).await
+            },
+        );
+        download_result.expect("download files and folders");
+        browse_result.expect("browse remote directory while download is running");
         assert_eq!(tokio::fs::read(download_root.join("upload-tree/nested/large.bin")).await.unwrap(), large_payload);
         assert_eq!(tokio::fs::read(download_root.join("upload-tree/nested/deeper/資料 final.txt")).await.unwrap(), b"unicode path");
 
@@ -1998,11 +2388,11 @@ mod lifecycle_tests {
         ).await.expect("build overwrite plan");
         assert_eq!(replacement_conflicts, vec![remote_child(&remote_tree, "hello world.txt")]);
         let replacement_id = new_session_id();
-        let mut replacement_progress = transfer_progress(&client.id, &replacement_id, "upload", &replacement_items);
+        let replacement_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &replacement_id, "upload", &replacement_items)));
         let (_replacement_cancel, mut replacement_cancel_rx) = watch::channel(false);
         run_transfer(
-            direct.session(), &replacement_items, "upload", &replacement_id, true,
-            &mut replacement_cancel_rx, &mut replacement_progress, &no_emit,
+            Arc::clone(&direct), &replacement_items, "upload", &replacement_id, true,
+            &mut replacement_cancel_rx, Arc::clone(&replacement_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("commit confirmed overwrite");
         assert_eq!(read_remote_file(direct.session(), &remote_child(&remote_tree, "hello world.txt")).await, b"replacement bytes");
 
@@ -2017,11 +2407,11 @@ mod lifecycle_tests {
             .await.expect("build batch-delete source plan");
         assert!(batch_conflicts.is_empty());
         let batch_id = new_session_id();
-        let mut batch_progress = transfer_progress(&client.id, &batch_id, "upload", &batch_items);
+        let batch_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &batch_id, "upload", &batch_items)));
         let (_batch_cancel, mut batch_cancel_rx) = watch::channel(false);
         run_transfer(
-            direct.session(), &batch_items, "upload", &batch_id, false,
-            &mut batch_cancel_rx, &mut batch_progress, &no_emit,
+            Arc::clone(&direct), &batch_items, "upload", &batch_id, false,
+            &mut batch_cancel_rx, Arc::clone(&batch_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("upload batch-delete files");
         let empty_delete_dir = remote_child(&remote_base, "empty-delete-dir");
         direct.session().create_dir(empty_delete_dir.clone()).await.expect("create empty folder for batch delete");
@@ -2047,14 +2437,14 @@ mod lifecycle_tests {
         ).await.expect("build cancellation plan");
         assert!(cancel_conflicts.is_empty());
         let cancel_id = new_session_id();
-        let mut cancel_progress = transfer_progress(&client.id, &cancel_id, "upload", &cancel_items);
+        let cancel_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &cancel_id, "upload", &cancel_items)));
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        let cancel_on_first_chunk = move |update: &SftpTransferProgress| {
+        let cancel_on_first_chunk: Arc<TransferEmitter> = Arc::new(move |update: &SftpTransferProgress| {
             if update.bytes_transferred > 0 { let _ = cancel_tx.send(true); }
-        };
+        });
         let cancelled = run_transfer(
-            direct.session(), &cancel_items, "upload", &cancel_id, false,
-            &mut cancel_rx, &mut cancel_progress, &cancel_on_first_chunk,
+            Arc::clone(&direct), &cancel_items, "upload", &cancel_id, false,
+            &mut cancel_rx, Arc::clone(&cancel_progress), Arc::clone(&cancel_on_first_chunk), Arc::clone(&last_emit),
         ).await;
         assert!(matches!(cancelled, Err(TransferFailure::Cancelled)));
         assert!(remote_target_exists(direct.session(), &remote_child(&remote_base, "cancel.bin")).await.unwrap().is_none());
@@ -2069,7 +2459,7 @@ mod lifecycle_tests {
 
         // The same target and transfer logic must work through a direct-tcpip jump.
         let hop = integration_connection("jump-host", &user, hop_port, &key);
-        let through_jump = connect(&client, &[hop], &known_hosts).await.expect("connect through SFTP jump host");
+        let through_jump = Arc::new(connect(&client, &[hop], &known_hosts).await.expect("connect through SFTP jump host"));
         let jump_source = workspace.path().join("through-jump.txt");
         tokio::fs::write(&jump_source, b"multi-hop transfer").await.unwrap();
         let (jump_items, jump_conflicts) = build_upload_plan(
@@ -2077,16 +2467,26 @@ mod lifecycle_tests {
         ).await.expect("build multi-hop upload plan");
         assert!(jump_conflicts.is_empty());
         let jump_id = new_session_id();
-        let mut jump_progress = transfer_progress(&client.id, &jump_id, "upload", &jump_items);
+        let jump_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &jump_id, "upload", &jump_items)));
         let (_jump_cancel, mut jump_cancel_rx) = watch::channel(false);
         run_transfer(
-            through_jump.session(), &jump_items, "upload", &jump_id, false,
-            &mut jump_cancel_rx, &mut jump_progress, &no_emit,
+            Arc::clone(&through_jump), &jump_items, "upload", &jump_id, false,
+            &mut jump_cancel_rx, Arc::clone(&jump_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("upload through jump host");
         assert_eq!(read_remote_file(through_jump.session(), &remote_child(&remote_base, "through-jump.txt")).await, b"multi-hop transfer");
 
         through_jump.close().await.expect("close jump SFTP");
         direct.close().await.expect("close direct SFTP");
+    }
+
+    #[test]
+    fn normalized_absolute_remote_paths_skip_realpath() {
+        for path in ["/", "/home/user", "/srv/data/nested dir", "/tmp/file.txt"] {
+            assert!(is_normalized_absolute_remote_path(path), "{path}");
+        }
+        for path in ["", ".", "..", "relative/path", "/home/../etc", "/home/./user"] {
+            assert!(!is_normalized_absolute_remote_path(path), "{path}");
+        }
     }
 
     #[test]
