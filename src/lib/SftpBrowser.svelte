@@ -80,8 +80,8 @@
   let nameInput: HTMLInputElement | undefined = $state();
   let rowList: HTMLDivElement | undefined = $state();
   let remoteScrollTop = $state(0);
+  let remoteViewportHeight = $state(360);
   const REMOTE_ROW_HEIGHT = 30;
-  const REMOTE_WINDOW_ROWS = 120;
   const REMOTE_OVERSCAN_ROWS = 12;
   let localRowList: HTMLDivElement | undefined = $state();
   let browserDialog: HTMLElement | undefined = $state();
@@ -123,7 +123,8 @@
   const remoteVisibleWindow = $derived.by(() => {
     const entries = filteredEntries;
     const start = Math.max(0, Math.floor(remoteScrollTop / REMOTE_ROW_HEIGHT) - REMOTE_OVERSCAN_ROWS);
-    const end = Math.min(entries.length, start + REMOTE_WINDOW_ROWS);
+    const windowRows = Math.max(1, Math.ceil(remoteViewportHeight / REMOTE_ROW_HEIGHT) + REMOTE_OVERSCAN_ROWS * 2);
+    const end = Math.min(entries.length, start + windowRows);
     return {
       entries: entries.slice(start, end),
       start,
@@ -217,6 +218,10 @@
 
   function updateRemoteScroll(event: Event) {
     remoteScrollTop = (event.currentTarget as HTMLDivElement).scrollTop;
+  }
+
+  function updateRemoteViewport() {
+    if (rowList) remoteViewportHeight = rowList.clientHeight;
   }
 
   async function listDirectory(sessionId: string, path: string) {
@@ -911,6 +916,9 @@
   onMount(() => {
     let mounted = true;
     let stopProgress: (() => void) | undefined;
+    updateRemoteViewport();
+    const remoteResizeObserver = rowList ? new ResizeObserver(updateRemoteViewport) : undefined;
+    if (rowList && remoteResizeObserver) remoteResizeObserver.observe(rowList);
     void listen<TransferProgress>("sftp:progress", (event) => {
       if (mounted && sessions.some((session) => session.session_id === event.payload.session_id)) updateTransferProgress(event.payload);
     }).then((stop) => { if (mounted) stopProgress = stop; else stop(); })
@@ -918,6 +926,7 @@
     void initialize();
     return () => {
       mounted = false;
+      remoteResizeObserver?.disconnect();
       stopProgress?.();
       // This root may have been re-parented into a workspace pane. Detach it
       // explicitly so closing this tab cannot leave an orphaned SFTP overlay.
@@ -1107,7 +1116,7 @@
                 <div class="sftp-virtual-spacer" style:height={remoteVisibleWindow.top + "px"} aria-hidden="true"></div>
               {/if}
               {#each remoteVisibleWindow.entries as entry, index (entry.path)}
-                <div class="sftp-entry" class:selected={(selectedRemotePaths[activeId] ?? []).includes(entry.path)} class:focused={selectedPaths[activeId] === entry.path}>
+                <div class="sftp-entry" role="listitem" aria-setsize={filteredEntries.length} aria-posinset={remoteVisibleWindow.start + index + 1} class:selected={(selectedRemotePaths[activeId] ?? []).includes(entry.path)} class:focused={selectedPaths[activeId] === entry.path}>
                   <div class="entry-name-cell">
                     <input class="entry-select" type="checkbox" checked={(selectedRemotePaths[activeId] ?? []).includes(entry.path)} aria-label={t("sftp.selectEntry", { name: entry.name })} onchange={(event) => toggleRemoteSelection(entry.path, event.currentTarget.checked)} />
                     <button class="entry-name" data-entry-index={remoteVisibleWindow.start + index} class:directory-entry={entry.kind === "directory"} class:symlink-entry={entry.kind === "symlink"} tabindex={selectedPaths[activeId] === entry.path || (!remoteVisibleWindow.entries.some((visibleEntry) => visibleEntry.path === selectedPaths[activeId]) && index === 0) ? 0 : -1} draggable={entry.kind === "file" || entry.kind === "directory"} aria-label={entry.name + (entry.kind === "directory" ? ", " + t("sftp.directory") : "")} onclick={(event) => selectRemoteEntry(entry, event)} ondblclick={() => openEntry(entry)} onfocus={() => chooseEntry(entry)} onkeydown={(event) => onRowKeydown(event, remoteVisibleWindow.start + index, entry)} ondragstart={(event) => { event.dataTransfer?.setData("application/x-sshterm-remote-path", entry.path); if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy"; }}>
