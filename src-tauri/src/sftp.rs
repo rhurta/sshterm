@@ -1785,7 +1785,7 @@ async fn commit_local_file(temporary: &std::path::Path, destination: &std::path:
 
 async fn upload_file(
     session: Arc<SftpClient>, item: &TransferItem, transfer_id: &str, index: usize,
-    overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
+    overwrite: bool, cancel: &mut watch::Receiver<bool>, batch_cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
     last_emit: &Arc<Mutex<Instant>>,
 ) -> Result<(), TransferFailure> {
     let sftp = session.session();
@@ -1797,13 +1797,14 @@ async fn upload_file(
         .map_err(|error| TransferFailure::failed("sftp_transfer_remote_io", error))?;
     let mut buffer = vec![0u8; TRANSFER_CHUNK_SIZE];
     let result = loop {
-        if *cancel.borrow() { break Err(TransferFailure::Cancelled); }
+        if *cancel.borrow() || *batch_cancel.borrow() { break Err(TransferFailure::Cancelled); }
         let count = tokio::select! {
             result = source.read(&mut buffer) => match result {
                 Ok(count) => count,
                 Err(error) => break Err(TransferFailure::failed("sftp_transfer_local_io", error)),
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
+            _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         };
         if count == 0 { break Ok(()); }
         tokio::select! {
@@ -1811,6 +1812,7 @@ async fn upload_file(
                 break Err(TransferFailure::failed("sftp_transfer_remote_io", error));
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
+            _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         }
         {
             let mut state = progress.lock().await;
@@ -1836,7 +1838,7 @@ async fn upload_file(
 
 async fn download_file(
     session: Arc<SftpClient>, item: &TransferItem, transfer_id: &str, index: usize,
-    overwrite: bool, cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
+    overwrite: bool, cancel: &mut watch::Receiver<bool>, batch_cancel: &mut watch::Receiver<bool>, progress: &Arc<Mutex<SftpTransferProgress>>, emitter: &TransferEmitter,
     last_emit: &Arc<Mutex<Instant>>,
 ) -> Result<(), TransferFailure> {
     let sftp = session.session();
@@ -1848,13 +1850,14 @@ async fn download_file(
         .map_err(|error| TransferFailure::failed("sftp_transfer_local_io", error))?;
     let mut buffer = vec![0u8; TRANSFER_CHUNK_SIZE];
     let result = loop {
-        if *cancel.borrow() { break Err(TransferFailure::Cancelled); }
+        if *cancel.borrow() || *batch_cancel.borrow() { break Err(TransferFailure::Cancelled); }
         let count = tokio::select! {
             result = source.read(&mut buffer) => match result {
                 Ok(count) => count,
                 Err(error) => break Err(TransferFailure::failed("sftp_transfer_remote_io", error)),
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
+            _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         };
         if count == 0 { break Ok(()); }
         tokio::select! {
@@ -1862,6 +1865,7 @@ async fn download_file(
                 break Err(TransferFailure::failed("sftp_transfer_local_io", error));
             },
             _ = cancel.changed() => break Err(TransferFailure::Cancelled),
+            _ = batch_cancel.changed() => break Err(TransferFailure::Cancelled),
         }
         {
             let mut state = progress.lock().await;
@@ -1942,15 +1946,6 @@ async fn run_transfer(
         let batch_end = items[index..].iter().position(|entry| entry.kind == TransferKind::Directory)
             .map_or(items.len(), |offset| index + offset);
         let (batch_cancel_tx, batch_cancel_rx) = watch::channel(*cancel.borrow());
-        let mut external_cancel = cancel.clone();
-        let forward_cancel = batch_cancel_tx.clone();
-        let cancel_forwarder = tokio::spawn(async move {
-            if !*external_cancel.borrow() {
-                let _ = external_cancel.changed().await;
-            }
-            let _ = forward_cancel.send(true);
-        });
-
         let mut tasks = JoinSet::new();
         let mut next = index;
         let mut first_failure = None;
@@ -1964,6 +1959,7 @@ async fn run_transfer(
             let worker_emitter = Arc::clone(&emitter);
             let worker_last_emit = Arc::clone(&last_emit);
             let mut worker_cancel = batch_cancel_rx.clone();
+            let mut worker_external_cancel = cancel.clone();
             let file_index = next;
             tasks.spawn(async move {
                 {
@@ -1972,8 +1968,8 @@ async fn run_transfer(
                     emit_transfer(worker_emitter.as_ref(), &state);
                 }
                 let result = match worker_direction.as_str() {
-                    "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
-                    "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                    "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_external_cancel, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                    "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_external_cancel, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
                     _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
                 };
                 (file_index, result)
@@ -2018,6 +2014,7 @@ async fn run_transfer(
                 let worker_emitter = Arc::clone(&emitter);
                 let worker_last_emit = Arc::clone(&last_emit);
                 let mut worker_cancel = batch_cancel_rx.clone();
+                let mut worker_external_cancel = cancel.clone();
                 let file_index = next;
                 tasks.spawn(async move {
                     {
@@ -2026,8 +2023,8 @@ async fn run_transfer(
                         emit_transfer(worker_emitter.as_ref(), &state);
                     }
                         let result = match worker_direction.as_str() {
-                        "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
-                        "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                        "upload" => upload_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_external_cancel, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
+                        "download" => download_file(worker_session, &worker_item, &worker_id, file_index, overwrite, &mut worker_external_cancel, &mut worker_cancel, &worker_progress, worker_emitter.as_ref(), &worker_last_emit).await,
                         _ => Err(TransferFailure::Failed("sftp_transfer_bad_direction: Unsupported transfer direction.".into())),
                     };
                     (file_index, result)
@@ -2036,8 +2033,6 @@ async fn run_transfer(
             }
         }
 
-        cancel_forwarder.abort();
-        let _ = cancel_forwarder.await;
         if let Some(error) = first_failure { return Err(error); }
         if *cancel.borrow() { return Err(TransferFailure::Cancelled); }
         index = batch_end;
