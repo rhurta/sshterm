@@ -2315,7 +2315,7 @@ mod lifecycle_tests {
         let last_emit = Arc::new(Mutex::new(Instant::now()));
         let (upload_result, upload_browse_result) = tokio::join!(
             run_transfer(
-                direct.session(), &upload_items, "upload", &upload_id, false,
+                Arc::clone(&direct), &upload_items, "upload", &upload_id, false,
                 &mut upload_cancel_rx, Arc::clone(&upload_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
             ),
             async {
@@ -2360,7 +2360,7 @@ mod lifecycle_tests {
         let (_download_cancel, mut download_cancel_rx) = watch::channel(false);
         let (download_result, browse_result) = tokio::join!(
             run_transfer(
-                direct.session(), &download_items, "download", &download_id, false,
+                Arc::clone(&direct), &download_items, "download", &download_id, false,
                 &mut download_cancel_rx, Arc::clone(&download_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
             ),
             async {
@@ -2385,7 +2385,7 @@ mod lifecycle_tests {
         let replacement_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &replacement_id, "upload", &replacement_items)));
         let (_replacement_cancel, mut replacement_cancel_rx) = watch::channel(false);
         run_transfer(
-            direct.session(), &replacement_items, "upload", &replacement_id, true,
+            Arc::clone(&direct), &replacement_items, "upload", &replacement_id, true,
             &mut replacement_cancel_rx, Arc::clone(&replacement_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("commit confirmed overwrite");
         assert_eq!(read_remote_file(direct.session(), &remote_child(&remote_tree, "hello world.txt")).await, b"replacement bytes");
@@ -2404,7 +2404,7 @@ mod lifecycle_tests {
         let batch_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &batch_id, "upload", &batch_items)));
         let (_batch_cancel, mut batch_cancel_rx) = watch::channel(false);
         run_transfer(
-            direct.session(), &batch_items, "upload", &batch_id, false,
+            Arc::clone(&direct), &batch_items, "upload", &batch_id, false,
             &mut batch_cancel_rx, Arc::clone(&batch_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("upload batch-delete files");
         let empty_delete_dir = remote_child(&remote_base, "empty-delete-dir");
@@ -2437,7 +2437,7 @@ mod lifecycle_tests {
             if update.bytes_transferred > 0 { let _ = cancel_tx.send(true); }
         });
         let cancelled = run_transfer(
-            direct.session(), &cancel_items, "upload", &cancel_id, false,
+            Arc::clone(&direct), &cancel_items, "upload", &cancel_id, false,
             &mut cancel_rx, Arc::clone(&cancel_progress), Arc::clone(&cancel_on_first_chunk), Arc::clone(&last_emit),
         ).await;
         assert!(matches!(cancelled, Err(TransferFailure::Cancelled)));
@@ -2464,7 +2464,7 @@ mod lifecycle_tests {
         let jump_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &jump_id, "upload", &jump_items)));
         let (_jump_cancel, mut jump_cancel_rx) = watch::channel(false);
         run_transfer(
-            through_jump.session(), &jump_items, "upload", &jump_id, false,
+            Arc::clone(&through_jump), &jump_items, "upload", &jump_id, false,
             &mut jump_cancel_rx, Arc::clone(&jump_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("upload through jump host");
         assert_eq!(read_remote_file(through_jump.session(), &remote_child(&remote_base, "through-jump.txt")).await, b"multi-hop transfer");
