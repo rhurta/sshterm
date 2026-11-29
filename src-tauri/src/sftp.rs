@@ -1438,6 +1438,7 @@ pub async fn sftp_close_all(state: State<'_, SftpState>) -> Result<(), String> {
 
 // Match russh-sftp's default maximum SFTP read/write request length (255 KiB).
 const TRANSFER_CHUNK_SIZE: usize = 255 * 1024;
+const FILE_TRANSFER_CONCURRENCY: usize = 4;
 const MAX_TRANSFER_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Clone, Serialize)]
@@ -2288,7 +2289,7 @@ mod lifecycle_tests {
         let workspace = tempfile::tempdir().expect("create integration workspace");
         let known_hosts = workspace.path().join("known_hosts");
         let client = integration_connection("direct-target", &user, target_port, &key);
-        let direct = connect(&client, &[], &known_hosts).await.expect("connect direct SFTP");
+        let direct = Arc::new(connect(&client, &[], &known_hosts).await.expect("connect direct SFTP"));
 
         let remote_base = format!("/home/{user}/sshterm-m8-{}", new_session_id());
         direct.session().create_dir(remote_base.clone()).await.expect("create remote test directory");
@@ -2308,13 +2309,14 @@ mod lifecycle_tests {
         ).await.expect("build recursive upload plan");
         assert!(upload_conflicts.is_empty(), "new remote tree must not have conflicts");
         let upload_id = new_session_id();
-        let mut upload_progress = transfer_progress(&client.id, &upload_id, "upload", &upload_items);
+        let upload_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &upload_id, "upload", &upload_items);
         let (_upload_cancel, mut upload_cancel_rx) = watch::channel(false);
-        let no_emit = |_progress: &SftpTransferProgress| {};
+        let no_emit: Arc<TransferEmitter> = Arc::new(|_progress: &SftpTransferProgress| {});
+        let last_emit = Arc::new(Mutex::new(Instant::now()));
         let (upload_result, upload_browse_result) = tokio::join!(
             run_transfer(
                 direct.session(), &upload_items, "upload", &upload_id, false,
-                &mut upload_cancel_rx, &mut upload_progress, &no_emit,
+                &mut upload_cancel_rx, Arc::clone(&upload_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
             ),
             async {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -2323,7 +2325,7 @@ mod lifecycle_tests {
         );
         upload_result.expect("upload files and folders");
         upload_browse_result.expect("browse remote directory while upload is running");
-        assert_eq!(upload_progress.files_completed, 4);
+        assert_eq!(upload_progress.lock().await.files_completed, 4);
 
         let remote_tree = remote_child(&remote_base, "upload-tree");
         assert_eq!(read_remote_file(direct.session(), &remote_child(&remote_tree, "empty.bin")).await, Vec::<u8>::new());
@@ -2354,12 +2356,12 @@ mod lifecycle_tests {
         ).await.expect("build recursive download plan");
         assert!(download_conflicts.is_empty());
         let download_id = new_session_id();
-        let mut download_progress = transfer_progress(&client.id, &download_id, "download", &download_items);
+        let download_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &download_id, "download", &download_items);
         let (_download_cancel, mut download_cancel_rx) = watch::channel(false);
         let (download_result, browse_result) = tokio::join!(
             run_transfer(
                 direct.session(), &download_items, "download", &download_id, false,
-                &mut download_cancel_rx, &mut download_progress, &no_emit,
+                &mut download_cancel_rx, Arc::clone(&download_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
             ),
             async {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -2380,11 +2382,11 @@ mod lifecycle_tests {
         ).await.expect("build overwrite plan");
         assert_eq!(replacement_conflicts, vec![remote_child(&remote_tree, "hello world.txt")]);
         let replacement_id = new_session_id();
-        let mut replacement_progress = transfer_progress(&client.id, &replacement_id, "upload", &replacement_items);
+        let replacement_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &replacement_id, "upload", &replacement_items);
         let (_replacement_cancel, mut replacement_cancel_rx) = watch::channel(false);
         run_transfer(
             direct.session(), &replacement_items, "upload", &replacement_id, true,
-            &mut replacement_cancel_rx, &mut replacement_progress, &no_emit,
+            &mut replacement_cancel_rx, Arc::clone(&replacement_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("commit confirmed overwrite");
         assert_eq!(read_remote_file(direct.session(), &remote_child(&remote_tree, "hello world.txt")).await, b"replacement bytes");
 
@@ -2399,11 +2401,11 @@ mod lifecycle_tests {
             .await.expect("build batch-delete source plan");
         assert!(batch_conflicts.is_empty());
         let batch_id = new_session_id();
-        let mut batch_progress = transfer_progress(&client.id, &batch_id, "upload", &batch_items);
+        let batch_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &batch_id, "upload", &batch_items);
         let (_batch_cancel, mut batch_cancel_rx) = watch::channel(false);
         run_transfer(
             direct.session(), &batch_items, "upload", &batch_id, false,
-            &mut batch_cancel_rx, &mut batch_progress, &no_emit,
+            &mut batch_cancel_rx, Arc::clone(&batch_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("upload batch-delete files");
         let empty_delete_dir = remote_child(&remote_base, "empty-delete-dir");
         direct.session().create_dir(empty_delete_dir.clone()).await.expect("create empty folder for batch delete");
@@ -2429,14 +2431,14 @@ mod lifecycle_tests {
         ).await.expect("build cancellation plan");
         assert!(cancel_conflicts.is_empty());
         let cancel_id = new_session_id();
-        let mut cancel_progress = transfer_progress(&client.id, &cancel_id, "upload", &cancel_items);
+        let cancel_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &cancel_id, "upload", &cancel_items);
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        let cancel_on_first_chunk = move |update: &SftpTransferProgress| {
+        let cancel_on_first_chunk: Arc<TransferEmitter> = Arc::new(move |update: &SftpTransferProgress| {
             if update.bytes_transferred > 0 { let _ = cancel_tx.send(true); }
-        };
+        });
         let cancelled = run_transfer(
             direct.session(), &cancel_items, "upload", &cancel_id, false,
-            &mut cancel_rx, &mut cancel_progress, &cancel_on_first_chunk,
+            &mut cancel_rx, Arc::clone(&cancel_progress), Arc::clone(&cancel_on_first_chunk), Arc::clone(&last_emit),
         ).await;
         assert!(matches!(cancelled, Err(TransferFailure::Cancelled)));
         assert!(remote_target_exists(direct.session(), &remote_child(&remote_base, "cancel.bin")).await.unwrap().is_none());
@@ -2451,7 +2453,7 @@ mod lifecycle_tests {
 
         // The same target and transfer logic must work through a direct-tcpip jump.
         let hop = integration_connection("jump-host", &user, hop_port, &key);
-        let through_jump = connect(&client, &[hop], &known_hosts).await.expect("connect through SFTP jump host");
+        let through_jump = Arc::new(connect(&client, &[hop], &known_hosts).await.expect("connect through SFTP jump host"));
         let jump_source = workspace.path().join("through-jump.txt");
         tokio::fs::write(&jump_source, b"multi-hop transfer").await.unwrap();
         let (jump_items, jump_conflicts) = build_upload_plan(
@@ -2459,11 +2461,11 @@ mod lifecycle_tests {
         ).await.expect("build multi-hop upload plan");
         assert!(jump_conflicts.is_empty());
         let jump_id = new_session_id();
-        let mut jump_progress = transfer_progress(&client.id, &jump_id, "upload", &jump_items);
+        let jump_progress = Arc::new(Mutex::new(transfer_progress(&client.id, &jump_id, "upload", &jump_items);
         let (_jump_cancel, mut jump_cancel_rx) = watch::channel(false);
         run_transfer(
             through_jump.session(), &jump_items, "upload", &jump_id, false,
-            &mut jump_cancel_rx, &mut jump_progress, &no_emit,
+            &mut jump_cancel_rx, Arc::clone(&jump_progress), Arc::clone(&no_emit), Arc::clone(&last_emit),
         ).await.expect("upload through jump host");
         assert_eq!(read_remote_file(through_jump.session(), &remote_child(&remote_base, "through-jump.txt")).await, b"multi-hop transfer");
 
