@@ -898,27 +898,6 @@
 
 <div bind:this={root} class="sftp-backdrop" class:embedded class:hidden={!visible}>
   <section bind:this={browserDialog} class="sftp-browser" role="dialog" aria-modal={embedded ? "false" : "true"} aria-labelledby="sftp-title" onpointerdown={() => onactivate?.(workspaceItemId)} onfocusin={() => onactivate?.(workspaceItemId)}>
-    <header class="sftp-header">
-      <div class="sftp-heading">
-        <span class="sftp-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v9H4z"/><path d="M4 7V5h6l2 2"/></svg>
-        </span>
-        <div class="sftp-title-block">
-          <h2 id="sftp-title">{t("sftp.title")}</h2>
-          <span class="sftp-subtitle">
-            {#if activeSession}
-              {activeSession.user}@{activeSession.host}:{activeSession.port}
-              {#if activeSession.jump_names.length}
-                · {t("sftp.via")} {activeSession.jump_names.join(" → ")}
-              {/if}
-            {:else}
-              {t("sftp.selectConnection")}
-            {/if}
-          </span>
-        </div>
-      </div>
-    </header>
-
     {#if activeSession?.agent_binding === "legacy_unbound"}
       <div class="sftp-warning" role="note">{t("sftp.agentUnboundWarning")}</div>
     {/if}
@@ -938,11 +917,27 @@
               <strong>{t("sftp.localPane")}</strong>
               <span>{localDirectory ? t("sftp.itemCount", { count: localDirectory.entries.length }) : t("sftp.loading")}</span>
             </div>
-            <div class="pane-heading-actions">
-              <button class="tool-button" title={t("sftp.localParent")} aria-label={t("sftp.localParent")} onclick={openLocalParent} disabled={!localDirectory?.parent_path || localListing}>
-                <svg viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></svg>
+            <div class="pane-heading-actions" aria-label={t("sftp.localOperations")}>
+              <button class="tool-button text-tool" title={t("sftp.newFolder")} onclick={() => void showNameDialog("mkdir", "local")} disabled={!localDirectory || localListing || busy}>
+                <svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/><path d="M12 11v5m-2.5-2.5h5"/></svg><span>{t("sftp.newFolder")}</span>
               </button>
-              <button class="tool-button" title={t("sftp.localRefresh")} aria-label={t("sftp.localRefresh")} onclick={refreshLocalDirectory} disabled={!localDirectory || localListing}>
+              <button class="tool-button text-tool" title={t("sftp.rename")} onclick={() => void showNameDialog("rename", "local")} disabled={!selectedLocalEntry || busy || localListing}>
+                <svg viewBox="0 0 24 24"><path d="m4 16-.8 4 4-.8L19.5 7a2.1 2.1 0 0 0-3-3z"/><path d="m14.5 6.5 3 3"/></svg><span>{t("sftp.rename")}</span>
+              </button>
+              <button class="tool-button text-tool danger-tool" title={t("sftp.delete")} onclick={() => requestDelete("local")} disabled={!selectedLocalEntries.length || busy || localListing}>
+                <svg viewBox="0 0 24 24"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>{t("sftp.delete")}{selectedLocalEntries.length ? " (" + selectedLocalEntries.length + ")" : ""}</span>
+              </button>
+              <button class="tool-button text-tool" title={t("sftp.upload")} onclick={() => void startTransfer("upload")} disabled={!activeSession || !localSelectedPaths.length || !activeDirectory || busy}>
+                <svg viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M4 17v4h16v-4"/></svg><span>{t("sftp.upload")}{localSelectedPaths.length ? " (" + localSelectedPaths.length + ")" : ""}</span>
+              </button>
+            </div>
+          </header>
+          <form class="pane-path-form" onsubmit={(event) => { event.preventDefault(); void navigateLocalFromInput(); }}>
+            <div class="path-navigation">
+              <button type="button" class="tool-button" title={t("sftp.localParent")} aria-label={t("sftp.localParent")} onclick={openLocalParent} disabled={!localDirectory?.parent_path || localListing}>
+                <svg viewBox="0 0 24 24"><path d="M12 19V5m-7 7 7-7 7 7"/></svg>
+              </button>
+              <button type="button" class="tool-button" title={t("sftp.localRefresh")} aria-label={t("sftp.localRefresh")} onclick={refreshLocalDirectory} disabled={!localDirectory || localListing}>
                 <svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9a7 7 0 0 1 12-2L20 12M4 12l2.4 5a7 7 0 0 0 12-2"/></svg>
               </button>
               <select class="local-root-select" value={localRoot} aria-label={t("sftp.localDrives")} title={t("sftp.localDrives")} onchange={(event) => { const root = event.currentTarget.value; if (root) void loadLocalDirectory(root); }}>
@@ -950,22 +945,6 @@
                 {#each localDirectory?.roots ?? [] as root (root)}<option value={root}>{root}</option>{/each}
               </select>
             </div>
-          </header>
-          <div class="pane-actions" aria-label={t("sftp.localOperations")}>
-            <button class="tool-button text-tool" title={t("sftp.newFolder")} onclick={() => void showNameDialog("mkdir", "local")} disabled={!localDirectory || localListing || busy}>
-              <svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/><path d="M12 11v5m-2.5-2.5h5"/></svg><span>{t("sftp.newFolder")}</span>
-            </button>
-            <button class="tool-button text-tool" title={t("sftp.rename")} onclick={() => void showNameDialog("rename", "local")} disabled={!selectedLocalEntry || busy || localListing}>
-              <svg viewBox="0 0 24 24"><path d="m4 16-.8 4 4-.8L19.5 7a2.1 2.1 0 0 0-3-3z"/><path d="m14.5 6.5 3 3"/></svg><span>{t("sftp.rename")}</span>
-            </button>
-            <button class="tool-button text-tool danger-tool" title={t("sftp.delete")} onclick={() => requestDelete("local")} disabled={!selectedLocalEntries.length || busy || localListing}>
-              <svg viewBox="0 0 24 24"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>{t("sftp.delete")}{selectedLocalEntries.length ? " (" + selectedLocalEntries.length + ")" : ""}</span>
-            </button>
-            <button class="tool-button text-tool" title={t("sftp.upload")} onclick={() => void startTransfer("upload")} disabled={!activeSession || !localSelectedPaths.length || !activeDirectory || busy}>
-              <svg viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M4 17v4h16v-4"/></svg><span>{t("sftp.upload")}{localSelectedPaths.length ? " (" + localSelectedPaths.length + ")" : ""}</span>
-            </button>
-          </div>
-          <form class="pane-path-form" onsubmit={(event) => { event.preventDefault(); void navigateLocalFromInput(); }}>
             <input bind:this={localPathInput} bind:value={localPathValue} aria-label={t("sftp.localPath")} placeholder={t("sftp.localPathPlaceholder")} disabled={localListing} spellcheck="false" />
             <button type="submit" title={t("sftp.go")} aria-label={t("sftp.go")} disabled={localListing}>{t("sftp.go")}</button>
           </form>
@@ -1021,30 +1000,30 @@
               <strong>{t("sftp.remotePane")}</strong>
               <span>{activeSession ? activeSession.user + "@" + activeSession.host + ":" + activeSession.port : t("sftp.selectConnection")}</span>
             </div>
-            <div class="pane-heading-actions">
-              <button class="tool-button" title={t("sftp.parent")} aria-label={t("sftp.parent")} onclick={openParent} disabled={!activeDirectory?.parent_path || busy || listing}>
-                <svg viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></svg>
+            <div class="pane-heading-actions" aria-label={t("sftp.remoteOperations")}>
+              <button class="tool-button text-tool" title={t("sftp.newFolder")} onclick={() => void showNameDialog("mkdir", "remote")} disabled={!activeSession || busy || listing}>
+                <svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/><path d="M12 11v5m-2.5-2.5h5"/></svg><span>{t("sftp.newFolder")}</span>
               </button>
-              <button class="tool-button" title={t("sftp.refresh")} aria-label={t("sftp.refresh")} onclick={() => void refreshDirectory()} disabled={!activeSession || busy || listing}>
-                <svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9a7 7 0 0 1 12-2L20 12M4 12l2.4 5a7 7 0 0 0 12-2"/></svg>
+              <button class="tool-button text-tool" title={t("sftp.rename")} onclick={() => void showNameDialog("rename", "remote")} disabled={selectedRemoteEntries.length !== 1 || busy || listing}>
+                <svg viewBox="0 0 24 24"><path d="m4 16-.8 4 4-.8L19.5 7a2.1 2.1 0 0 0-3-3z"/><path d="m14.5 6.5 3 3"/></svg><span>{t("sftp.rename")}</span>
+              </button>
+              <button class="tool-button text-tool danger-tool" title={t("sftp.delete")} onclick={() => requestDelete("remote")} disabled={!selectedRemoteEntries.length || busy || listing}>
+                <svg viewBox="0 0 24 24"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>{t("sftp.delete")}{selectedRemoteEntries.length ? " (" + selectedRemoteEntries.length + ")" : ""}</span>
+              </button>
+              <button class="tool-button text-tool" title={t("sftp.download")} onclick={() => void startTransfer("download")} disabled={!activeSession || !selectedRemoteEntries.length || !localDirectory || busy || localListing}>
+                <svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 17v4h16v-4"/></svg><span>{t("sftp.download")}{selectedRemoteEntries.length ? " (" + selectedRemoteEntries.length + ")" : ""}</span>
               </button>
             </div>
           </header>
-          <div class="pane-actions" aria-label={t("sftp.remoteOperations")}>
-            <button class="tool-button text-tool" title={t("sftp.newFolder")} onclick={() => void showNameDialog("mkdir", "remote")} disabled={!activeSession || busy || listing}>
-              <svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/><path d="M12 11v5m-2.5-2.5h5"/></svg><span>{t("sftp.newFolder")}</span>
-            </button>
-            <button class="tool-button text-tool" title={t("sftp.rename")} onclick={() => void showNameDialog("rename", "remote")} disabled={selectedRemoteEntries.length !== 1 || busy || listing}>
-              <svg viewBox="0 0 24 24"><path d="m4 16-.8 4 4-.8L19.5 7a2.1 2.1 0 0 0-3-3z"/><path d="m14.5 6.5 3 3"/></svg><span>{t("sftp.rename")}</span>
-            </button>
-            <button class="tool-button text-tool danger-tool" title={t("sftp.delete")} onclick={() => requestDelete("remote")} disabled={!selectedRemoteEntries.length || busy || listing}>
-              <svg viewBox="0 0 24 24"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>{t("sftp.delete")}{selectedRemoteEntries.length ? " (" + selectedRemoteEntries.length + ")" : ""}</span>
-            </button>
-            <button class="tool-button text-tool" title={t("sftp.download")} onclick={() => void startTransfer("download")} disabled={!activeSession || !selectedRemoteEntries.length || !localDirectory || busy || localListing}>
-              <svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 17v4h16v-4"/></svg><span>{t("sftp.download")}{selectedRemoteEntries.length ? " (" + selectedRemoteEntries.length + ")" : ""}</span>
-            </button>
-          </div>
           <form class="pane-path-form" onsubmit={(event) => { event.preventDefault(); void navigateFromInput(); }}>
+            <div class="path-navigation">
+              <button type="button" class="tool-button" title={t("sftp.parent")} aria-label={t("sftp.parent")} onclick={openParent} disabled={!activeDirectory?.parent_path || busy || listing}>
+                <svg viewBox="0 0 24 24"><path d="M12 19V5m-7 7 7-7 7 7"/></svg>
+              </button>
+              <button type="button" class="tool-button" title={t("sftp.refresh")} aria-label={t("sftp.refresh")} onclick={() => void refreshDirectory()} disabled={!activeSession || busy || listing}>
+                <svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9a7 7 0 0 1 12-2L20 12M4 12l2.4 5a7 7 0 0 0 12-2"/></svg>
+              </button>
+            </div>
             <input bind:this={pathInput} bind:value={pathValue} aria-label={t("sftp.path")} placeholder={t("sftp.pathPlaceholder")} disabled={!activeSession || busy} spellcheck="false" />
             <button type="submit" title={t("sftp.go")} aria-label={t("sftp.go")} disabled={!activeSession || busy}>{t("sftp.go")}</button>
           </form>
@@ -1315,14 +1294,16 @@
   .pane-heading-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
   .pane-heading-title strong { color: var(--text); font-size: var(--ui-font-control); font-weight: 650; }
   .pane-heading-title span { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--ui-font-meta); text-overflow: ellipsis; white-space: nowrap; }
-  .pane-heading-actions { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
-  .pane-actions { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; min-height: 36px; padding: 3px 7px; background: var(--surface-raised); border-bottom: 1px solid var(--border); }
-  .pane-actions .tool-button { min-width: 0; height: 27px; padding: 0 6px; font-size: var(--ui-font-meta); }
-  .pane-actions .tool-button svg { width: 15px; height: 15px; }
+  .pane-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; gap: 3px; min-width: 0; }
+  .pane-heading-actions .tool-button { min-width: 0; height: 27px; padding: 0 6px; font-size: var(--ui-font-meta); }
+  .pane-heading-actions .tool-button svg { width: 15px; height: 15px; }
   .local-root-select { max-width: 116px; height: 27px; padding: 0 5px; color: var(--text-secondary); background: var(--surface-deep); border: 1px solid var(--border); border-radius: 4px; font: inherit; font-size: var(--ui-font-meta); }
-  .pane-path-form { display: flex; flex: 0 0 auto; gap: 4px; min-width: 0; padding: 5px 8px; border-bottom: 1px solid var(--border); background: var(--surface-raised); }
+  .pane-path-form { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; min-width: 0; padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--surface-raised); }
+  .path-navigation { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; }
   .pane-path-form input, .picker-search, .sftp-filter input { min-width: 0; width: 100%; height: 28px; padding: 0 8px; color: var(--text); background: var(--surface-deep); border: 1px solid var(--border); border-radius: 4px; font: inherit; font-size: var(--ui-font-control); box-sizing: border-box; }
-  .pane-path-form button, .primary-button { min-width: 44px; height: 28px; padding: 0 10px; color: var(--accent-contrast); background: var(--accent); border: 1px solid var(--accent); border-radius: 4px; cursor: pointer; font: inherit; font-size: var(--ui-font-control); font-weight: 600; }
+  .pane-path-form > button[type="submit"], .primary-button { flex: 0 0 auto; min-width: 44px; height: 28px; padding: 0 10px; color: var(--accent-contrast); background: var(--accent); border: 1px solid var(--accent); border-radius: 4px; cursor: pointer; font: inherit; font-size: var(--ui-font-control); font-weight: 600; }
+  .pane-path-form .tool-button { min-width: 28px; height: 28px; padding: 0 5px; }
+  .pane-path-form .local-root-select { max-width: 116px; height: 28px; }
   .pane-path-form button:disabled, .primary-button:disabled { opacity: .45; cursor: not-allowed; }
   .sftp-list-head, .sftp-entry, .local-list-head, .local-entry { display: grid; align-items: center; gap: 5px; padding: 0 7px; }
   .sftp-list-head, .sftp-entry { grid-template-columns: minmax(100px, 1fr) 58px 100px 48px; }
