@@ -1206,6 +1206,10 @@ async fn read_directory_pipelined(
             .or(Err(error));
     }
     close_result?;
+    // Some servers may return the same page more than once when READDIR
+    // requests overlap on one handle. Keep the first occurrence of each name.
+    let mut seen_names = HashSet::with_capacity(entries.len());
+    entries.retain(|(name, _)| seen_names.insert(name.clone()));
     Ok(entries)
 }
 
