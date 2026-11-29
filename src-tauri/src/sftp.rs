@@ -1981,13 +1981,16 @@ async fn run_transfer(
             match joined {
                 Ok((_file_index, Ok(()))) => {
                     if first_failure.is_none() {
-                        let mut state = progress.lock().await;
-                        state.files_completed += 1;
-                        emit_transfer(emitter.as_ref(), &state);
+                        {
+                            let mut state = progress.lock().await;
+                            state.files_completed += 1;
+                            emit_transfer(emitter.as_ref(), &state);
+                        }
                         let mut last = last_emit.lock().await;
                         *last = Instant::now();
                     }
                 }
+                Ok((_file_index, Err(TransferFailure::Cancelled))) => {}
                 Ok((_file_index, Err(error))) => {
                     if first_failure.is_none() {
                         first_failure = Some(error);
