@@ -34,6 +34,7 @@ use crate::connection_dialog;
 use crate::connection_tree::{open_request, ConnectionTree};
 use crate::console::{ConsolePanel, ConsoleSession};
 use crate::lock_screen::{LockScreen, LockScreenEvent};
+use crate::settings_dialog;
 use crate::sftp_panel::SftpPanel;
 use crate::terminal_panel::{EmptyPanel, TerminalPanel};
 use crate::terminal_session::{pump, SessionIo};
@@ -151,6 +152,20 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+fn terminal_app_settings(config: &Config) -> AppSettings {
+    AppSettings {
+        copy_on_selection: config.terminal.copy_on_selection,
+        right_click_copy: config.terminal.right_click_copy,
+        middle_click_copy: config.terminal.middle_click_copy,
+        right_click_paste: config.terminal.right_click_paste,
+        middle_click_paste: config.terminal.middle_click_paste,
+        ctrl_c_copy: config.terminal.ctrl_c_copy,
+        confirm_multiline_paste: config.terminal.confirm_multiline_paste,
+        ..AppSettings::default()
+    }
+    .sanitized()
+}
+
 impl Workspace {
     pub fn new(
         window: &mut Window,
@@ -172,8 +187,8 @@ impl Workspace {
             scripts,
             sessions,
             sftp,
+            term_settings: terminal_app_settings(&config),
             config,
-            term_settings: AppSettings::default().sanitized(),
             focus_handle: cx.focus_handle(),
             lock_screen: Some(lock_screen.clone()),
             tree: None,
@@ -237,6 +252,48 @@ impl Workspace {
 
     fn save_config(&self) {
         let _ = self.config.save(&paths::config_path());
+    }
+
+    pub fn apply_config_without_window(
+        &mut self,
+        mut next: Config,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        next.appearance = next.appearance.normalized();
+        next.save(&paths::config_path()).map_err(|error| error.to_string())?;
+        self.term_settings = terminal_app_settings(&next);
+        self.config = next;
+        if let Some(console) = &self.console {
+            let confirm = self.config.terminal.confirm_multi_terminal_send;
+            console.update(cx, |console, _| console.set_confirm_multi(confirm));
+        }
+        Ok(())
+    }
+
+    pub fn apply_config(
+        &mut self,
+        next: Config,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let previous_theme = self.config.theme;
+        self.apply_config_without_window(next, cx)?;
+        if previous_theme != self.config.theme {
+            Theme::change(theme::ui_theme_mode(self.config.theme), None, cx);
+            theme::apply_ui_colors(cx, self.config.theme);
+        }
+        self.refresh_terminal_settings(window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    fn refresh_terminal_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.term_settings.clone();
+        let choice = terminal_theme(self.config.theme);
+        for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
+            let view = panel.read(cx).view().clone();
+            view.update(cx, |view, cx| view.apply_settings(&settings, choice, window, cx));
+        }
     }
 
     /// Live theme switch: chrome tokens, every open terminal and the persisted
@@ -532,7 +589,6 @@ impl Workspace {
 
         let view = panel.read(cx).view().clone();
         let weak_panel = panel.downgrade();
-        let keep = self.config.terminal.keep_disconnected_sessions;
         self._subscriptions.push(cx.subscribe(
             &view,
             move |this, _, _: &TerminalExited, cx| {
@@ -540,7 +596,7 @@ impl Workspace {
                     panel.update(cx, |panel, _| panel.mark_exited());
                 }
                 this.console_refresh(cx);
-                if !keep {
+                if !this.config.terminal.keep_disconnected_sessions {
                     if let Some(panel) = weak_panel.upgrade() {
                         this.pending_closes.push(panel);
                         cx.notify();
@@ -1015,6 +1071,19 @@ impl Render for Workspace {
         let theme = cx.theme();
         let current_theme = self.config.theme;
         let theme_workspace = cx.entity().downgrade();
+        let settings_workspace = cx.entity().downgrade();
+        let settings_button = Button::new("settings")
+            .ghost()
+            .small()
+            .icon(IconName::Settings)
+            .tooltip("Settings")
+            .on_click(move |_, window, cx| {
+                let workspace = settings_workspace.upgrade();
+                let config = workspace.map(|workspace| workspace.read(cx).config.clone());
+                if let Some(config) = config {
+                    settings_dialog::open(window, cx, settings_workspace.clone(), config);
+                }
+            });
         let root = v_flex()
             .id("workspace-root")
             .track_focus(&self.focus_handle)
@@ -1052,7 +1121,11 @@ impl Render for Workspace {
                             ),
                     )
                     .child(
-                        h_flex().items_center().px_2().child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .child(
                             Button::new("theme-selector")
                                 .ghost()
                                 .small()
@@ -1163,7 +1236,8 @@ impl Render for Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = console_workspace.update(cx, |ws, cx| ws.toggle_console(window, cx));
                     }),
-            );
+            )
+            .child(settings_button);
 
         let right: AnyElement = if let (Some(dock), Some(console)) = (&self.dock, &self.console) {
             let persist_workspace = cx.entity().downgrade();

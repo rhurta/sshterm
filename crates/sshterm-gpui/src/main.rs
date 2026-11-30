@@ -6,6 +6,7 @@ mod console;
 mod lock_screen;
 mod scripts_dialog;
 mod scripts_tree;
+mod settings_dialog;
 mod sftp_panel;
 mod terminal_panel;
 mod terminal_session;

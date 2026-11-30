@@ -343,6 +343,8 @@ impl Render for TerminalView {
             .focusable()
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::handle_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .child(content)
@@ -382,7 +384,7 @@ impl Render for TerminalView {
                             "menu.open_link",
                             None,
                             can_open,
-                            Box::new(move |_, cx| {
+                            Box::new(move |_, _, cx| {
                                 TerminalView::open_link(&link, cx);
                             }),
                         ))
@@ -390,7 +392,7 @@ impl Render for TerminalView {
                             "menu.copy_link",
                             None,
                             true,
-                            Box::new(move |_, cx| TerminalView::copy_link(&copied, cx)),
+                            Box::new(move |_, _, cx| TerminalView::copy_link(&copied, cx)),
                         ))
                         .separator();
                 }
@@ -398,7 +400,7 @@ impl Render for TerminalView {
                     "menu.copy",
                     Some("ctrl-shift-c"),
                     has_selection,
-                    Box::new(|view, cx| {
+                    Box::new(|view, _, cx| {
                         view.copy_selection_to_clipboard(cx);
                     }),
                 ))
@@ -406,15 +408,15 @@ impl Render for TerminalView {
                     "menu.paste",
                     Some("ctrl-shift-v"),
                     can_paste,
-                    Box::new(|view, cx| {
-                        view.paste_from_clipboard(cx);
+                    Box::new(|view, window, cx| {
+                        view.paste_from_clipboard(window, cx);
                     }),
                 ))
                 .item(entry(
                     "menu.select_all",
                     Some("ctrl-shift-a"),
                     true,
-                    Box::new(|view, cx| {
+                    Box::new(|view, _, cx| {
                         if view.select_all() {
                             cx.notify();
                         }
@@ -424,7 +426,7 @@ impl Render for TerminalView {
                     "menu.select_none",
                     Some("ctrl-shift-d"),
                     has_selection,
-                    Box::new(|view, cx| {
+                    Box::new(|view, _, cx| {
                         if view.clear_selection() {
                             cx.notify();
                         }
@@ -434,7 +436,7 @@ impl Render for TerminalView {
     }
 }
 
-type MenuAction = Box<dyn Fn(&mut TerminalView, &mut Context<TerminalView>)>;
+type MenuAction = Box<dyn Fn(&mut TerminalView, &mut Window, &mut Context<TerminalView>)>;
 
 /// A context menu entry: its translated label, its shortcut if any, and
 /// what it does to the terminal.
@@ -458,7 +460,7 @@ fn menu_entry(
                     .map(Kbd::new),
             )
     })
-    .on_click(move |_, _, cx| view.update(cx, |view, cx| action(view, cx)))
+    .on_click(move |_, window, cx| view.update(cx, |view, cx| action(view, window, cx)))
     .disabled(!enabled)
 }
 

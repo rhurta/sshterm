@@ -5,6 +5,7 @@ use alacritty_terminal::{
     selection::{Selection, SelectionRange, SelectionType},
     term::TermMode,
 };
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
@@ -55,6 +56,18 @@ impl TerminalView {
             }
         }
 
+        if mods.control
+            && !mods.shift
+            && !mods.alt
+            && keystroke.key.eq_ignore_ascii_case("c")
+            && self.settings.ctrl_c_copy
+            && self.has_selection()
+        {
+            self.copy_selection_to_clipboard(cx);
+            cx.stop_propagation();
+            return;
+        }
+
         if keystroke.modifiers.control && keystroke.modifiers.shift {
             let handled = match keystroke.key.to_ascii_lowercase().as_str() {
                 "c" => {
@@ -62,7 +75,7 @@ impl TerminalView {
                     true
                 }
                 "v" => {
-                    self.paste_from_clipboard(cx);
+                    self.paste_from_clipboard(window, cx);
                     true
                 }
                 "a" => {
@@ -106,6 +119,25 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(event.button, MouseButton::Right | MouseButton::Middle) {
+            window.focus(&self.focus_handle, cx);
+            let (copy, paste) = if event.button == MouseButton::Right {
+                (self.settings.right_click_copy, self.settings.right_click_paste)
+            } else {
+                (self.settings.middle_click_copy, self.settings.middle_click_paste)
+            };
+            let handled = if copy && self.has_selection() {
+                self.copy_selection_to_clipboard(cx)
+            } else if paste {
+                self.paste_from_clipboard(window, cx)
+            } else {
+                false
+            };
+            if handled {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if event.button != MouseButton::Left {
             return;
         }
@@ -176,6 +208,9 @@ impl TerminalView {
             cx.notify();
         }
         drop(term);
+        if self.settings.copy_on_selection && self.has_selection() {
+            self.copy_selection_to_clipboard(cx);
+        }
         cx.stop_propagation();
     }
 
@@ -188,18 +223,55 @@ impl TerminalView {
         false
     }
 
-    pub(crate) fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(item) = cx.read_from_clipboard() {
-            if let Some(text) = item.text() {
-                self.cursor_visible = true;
-                self.scroll_to_bottom_for_input(cx);
-                let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-                self.write_bytes(&paste_bytes(&text, bracketed));
-                return true;
-            }
+    pub(crate) fn paste_from_clipboard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return false;
+        };
+        if self.settings.confirm_multiline_paste && text.contains(['\r', '\n']) {
+            let lines = pasted_line_count(&text);
+            let view = cx.entity().downgrade();
+            let confirm_view = view.clone();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let confirm_view = confirm_view.clone();
+                let text = text.clone();
+                alert
+                    .title("Paste multiple lines?")
+                    .description(format!(
+                        "The clipboard contains {lines} lines. Pasting may execute commands on the remote shell."
+                    ))
+                    .ok_text("Paste")
+                    .cancel_text("Cancel")
+                    .show_cancel(true)
+                    .on_ok(move |_, _, cx| {
+                        let _ = confirm_view.update(cx, |view, cx| view.paste_text(&text, cx));
+                        true
+                    })
+                    .on_close({
+                        let view = view.clone();
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                window.focus(&view.focus_handle, cx);
+                            });
+                        }
+                    })
+            });
+            return true;
         }
+        self.paste_text(&text, cx);
+        true
+    }
 
-        false
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.clear_selection();
+        self.cursor_visible = true;
+        self.scroll_to_bottom_for_input(cx);
+        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        self.write_bytes(&paste_bytes(text, bracketed));
+        cx.notify();
     }
 
     /// The visible cell under `position` (row 0 = top of the screen), and which
@@ -320,6 +392,12 @@ fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// Lines a paste would send, counting the empty span after a trailing newline,
+/// like JavaScript's `text.split(/\r\n|\r|\n/).length` in the Tauri frontend.
+fn pasted_line_count(text: &str) -> usize {
+    text.replace("\r\n", "\n").replace('\r', "\n").split('\n').count()
+}
+
 fn keystroke_to_bytes(
     keystroke: &Keystroke,
     app_cursor: bool,
@@ -427,7 +505,7 @@ fn special_key_bytes(key: &str, modifier: u8, app_cursor: bool) -> Option<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::super::{SimpleDimensions, TerminalEventProxy};
-    use super::{keystroke_to_bytes, paste_bytes, selection_columns};
+    use super::{keystroke_to_bytes, pasted_line_count, paste_bytes, selection_columns};
     use alacritty_terminal::{
         index::{Column, Line, Point, Side},
         selection::{Selection, SelectionRange, SelectionType},
@@ -537,6 +615,15 @@ mod tests {
             paste_bytes("x\x1b[201~rm -rf ~\n", true),
             b"\x1b[200~xrm -rf ~\r\x1b[201~"
         );
+    }
+
+    #[test]
+    fn paste_confirmation_counts_each_clipboard_line() {
+        assert_eq!(pasted_line_count("ls -la"), 1);
+        assert_eq!(pasted_line_count("a\nb\r\nc"), 3);
+        assert_eq!(pasted_line_count("a\rb\nc"), 3);
+        // A trailing newline is its own line, as in the Tauri frontend.
+        assert_eq!(pasted_line_count("ls\n"), 2);
     }
 
     fn bytes(keys: &'static str, app_cursor: bool) -> Option<Vec<u8>> {

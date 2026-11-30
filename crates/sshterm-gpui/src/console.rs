@@ -235,6 +235,10 @@ impl ConsolePanel {
         self.editor.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    pub fn set_confirm_multi(&mut self, confirm: bool) {
+        self.confirm_multi = confirm;
+    }
+
     pub fn min_height(&self) -> f32 {
         110. + if self.favorites.is_empty() { 0. } else { FAVORITES_HEIGHT }
             + if self.pending.is_some() { 36. } else { 0. }

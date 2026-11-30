@@ -10,6 +10,10 @@ here lives in the Cargo workspace at the repo root.
   connections tree, drag & drop, tiling, identity colors, highlight,
   forwarding, jump hosts) — done and verified with scripted UI input +
   screenshots.
+- **Settings dialog** — ported with live search, theme and terminal preference
+  updates, appearance/config persistence, shortcut help, and behavior/diagnostic
+  controls. Background image rendering and window materials remain unavailable
+  in the GPUI shell; those appearance values are saved for future support.
 
 Run it:
 
@@ -85,7 +89,8 @@ run-extend comparison; when spans overlap, later rules win
 ### sshterm-gpui modules
 
 - `workspace.rs` — panes/split tree, tab strips, drag & drop, focus, opening
-  connections/local shells into the targeted pane.
+  connections/local shells into the targeted pane. Settings is at the bottom
+  of the vertical toolbar and is only rendered after the vault is unlocked.
 - `connection_tree.rs` — folders with counts, identity color dots, lock icons
   on protected rows, built-in **PowerShell** and **WSL** rows that cannot be
   deleted, context menu (Connect, Edit…, Duplicate, New connection…, New
@@ -99,6 +104,9 @@ run-extend comparison; when spans overlap, later rules win
 - `console.rs` — command console (send-to targeting, broadcast confirmation).
 - `sftp_panel.rs` — SFTP dual-pane browser (local + remote), opened from the
   tree's **Open SFTP** action. See the SFTP section below.
+- `settings_dialog.rs` — fixed-size searchable settings dialog. Theme and
+  terminal behavior apply live; settings that depend on GPUI shell features
+  not yet ported are identified in the dialog.
 - `lock_screen.rs` — vault unlock, themed from `config.toml` before unlock.
 - `theme.rs` — maps the 7 persisted `AppTheme` ids (dark, light, nord, mocha,
   macchiato, frappe, latte) to gpui-component theme mode + terminal
@@ -291,6 +299,7 @@ Local modifications to vendored code are listed in the
 ## Deferred / not yet ported
 
 - Scripts save/load/favorites; settings pane; WSL distro picker; highlight
-  rules tester UI; title-bar live tunnel status; independent tunnels.
+  rules tester UI; title-bar live tunnel status; independent tunnels; GPUI
+  background image rendering and window backdrop materials.
 - The old Svelte app's docs (`docs/*.md`, `.agents/skills/sshterm-ui-design`)
   describe the Tauri stack; this file is the reference for the GPUI port.

@@ -29,6 +29,13 @@ pub struct AppSettings {
     /// too close to it is made lighter or darker. Same measure and default as
     /// Zed's terminal.
     pub minimum_contrast: f32,
+    pub copy_on_selection: bool,
+    pub right_click_copy: bool,
+    pub middle_click_copy: bool,
+    pub right_click_paste: bool,
+    pub middle_click_paste: bool,
+    pub ctrl_c_copy: bool,
+    pub confirm_multiline_paste: bool,
 }
 
 impl Default for AppSettings {
@@ -46,6 +53,13 @@ impl Default for AppSettings {
             bell: BellMode::Sound,
             ignore_program_title: false,
             minimum_contrast: 45.0,
+            copy_on_selection: true,
+            right_click_copy: true,
+            middle_click_copy: true,
+            right_click_paste: true,
+            middle_click_paste: true,
+            ctrl_c_copy: true,
+            confirm_multiline_paste: true,
         }
     }
 }
