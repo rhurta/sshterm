@@ -4,6 +4,8 @@ mod connection_dialog;
 mod connection_tree;
 mod console;
 mod lock_screen;
+mod scripts_dialog;
+mod scripts_tree;
 mod sftp_panel;
 mod terminal_panel;
 mod terminal_session;

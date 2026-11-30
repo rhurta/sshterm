@@ -20,11 +20,16 @@ use gpui_kit::{
     KeyBinding, KeyDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
+use sshterm_core::script_store::{self, ScriptsState};
 use sshterm_core::session::SessionManager;
+use sshterm_core::vault::scripts::{FavoriteScript, ScriptDetail};
 
+use crate::scripts_dialog;
 use crate::workspace::Workspace;
 
 gpui_kit::actions!(console, [SendCurrentLine]);
+
+const FAVORITES_HEIGHT: f32 = 44.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TargetMode {
@@ -145,15 +150,35 @@ pub fn line_at(draft: &str, cursor: usize) -> &str {
     &draft[start..end]
 }
 
+/// The script the console draft came from, so Save updates it in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedScript {
+    pub id: String,
+    pub name: String,
+}
+
+/// How a loaded script joins the text already in the editor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoadHow {
+    Replace,
+    Append,
+}
+
 pub struct ConsolePanel {
     workspace: WeakEntity<Workspace>,
     sessions: Arc<SessionManager>,
+    scripts: Arc<ScriptsState>,
     editor: Entity<TextareaState>,
     mode: TargetMode,
     selected: HashSet<String>,
     include_protected: bool,
     confirm_multi: bool,
     pending: Option<PendingSend>,
+    /// A favorite or dialog pick waiting for the Replace/Append choice.
+    pending_load: Option<ScriptDetail>,
+    /// Favorites shown as quick-load buttons under the console.
+    favorites: Vec<FavoriteScript>,
+    loaded: Option<LoadedScript>,
     status: SharedString,
     status_error: bool,
     sending: bool,
@@ -166,6 +191,7 @@ impl ConsolePanel {
         cx: &mut Context<Self>,
         workspace: WeakEntity<Workspace>,
         sessions: Arc<SessionManager>,
+        scripts: Arc<ScriptsState>,
         confirm_multi: bool,
     ) -> Self {
         let editor = cx.new(|cx| {
@@ -179,15 +205,20 @@ impl ConsolePanel {
             SendCurrentLine,
             Some("CommandConsole > Input"),
         )]);
+        let favorites = script_store::favorites(&scripts).unwrap_or_default();
         let mut this = Self {
             workspace,
             sessions,
+            scripts,
             editor: editor.clone(),
             mode: TargetMode::default(),
             selected: HashSet::new(),
             include_protected: false,
             confirm_multi,
             pending: None,
+            pending_load: None,
+            favorites,
+            loaded: None,
             status: SharedString::default(),
             status_error: false,
             sending: false,
@@ -202,6 +233,16 @@ impl ConsolePanel {
 
     pub fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    pub fn min_height(&self) -> f32 {
+        110. + if self.favorites.is_empty() { 0. } else { FAVORITES_HEIGHT }
+            + if self.pending.is_some() { 36. } else { 0. }
+            + if self.pending_load.is_some() { 36. } else { 0. }
+    }
+
+    fn refresh_layout(&self, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, |_, cx| cx.notify());
     }
 
     fn on_input_event(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
@@ -226,6 +267,7 @@ impl ConsolePanel {
 
     fn confirm_pending(&mut self, cx: &mut Context<Self>) {
         if let Some(pending) = self.pending.take() {
+            self.refresh_layout(cx);
             self.send_now(pending.text, pending.targets, cx);
         }
     }
@@ -234,6 +276,7 @@ impl ConsolePanel {
         if self.pending.take().is_some() {
             self.status_error = false;
             self.status = "Send cancelled.".into();
+            self.refresh_layout(cx);
             cx.notify();
         }
     }
@@ -295,6 +338,7 @@ impl ConsolePanel {
                 format!("Confirm {} lines.", lines).into()
             };
             self.pending = Some(PendingSend { text, targets: resolution.targets });
+            self.refresh_layout(cx);
             cx.notify();
         } else {
             self.send_now(text, resolution.targets, cx);
@@ -343,6 +387,120 @@ impl ConsolePanel {
             });
         })
         .detach();
+    }
+
+    /// The library may have changed elsewhere; reload the quick-access row.
+    pub fn refresh_favorites(&mut self, cx: &mut Context<Self>) {
+        let was_empty = self.favorites.is_empty();
+        self.favorites = script_store::favorites(&self.scripts).unwrap_or_default();
+        if was_empty != self.favorites.is_empty() {
+            self.refresh_layout(cx);
+        }
+    }
+
+    pub fn set_loaded(&mut self, loaded: LoadedScript) {
+        self.loaded = Some(loaded);
+    }
+
+    pub fn set_status(&mut self, message: impl Into<SharedString>, error: bool) {
+        self.status = message.into();
+        self.status_error = error;
+    }
+
+    /// Entry point for the scripts dialog and the favorites row: applies the
+    /// script at once when the editor is empty, otherwise asks Replace/Append.
+    pub fn load_script(
+        &mut self,
+        detail: ScriptDetail,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.read(cx).value().trim().is_empty() {
+            self.apply_loaded(detail, LoadHow::Replace, window, cx);
+        } else {
+            self.pending_load = Some(detail);
+            self.status_error = false;
+            self.status = "The editor already has text.".into();
+            self.refresh_layout(cx);
+            cx.notify();
+        }
+    }
+
+    fn apply_loaded(
+        &mut self,
+        detail: ScriptDetail,
+        how: LoadHow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ScriptDetail { id, name, body, .. } = detail;
+        self.editor.update(cx, |editor, cx| {
+            let current = editor.value().to_string();
+            let text = if how == LoadHow::Append && !current.is_empty() {
+                format!("{current}{}{body}", if current.ends_with('\n') { "" } else { "\n" })
+            } else {
+                body
+            };
+            editor.set_value(text, window, cx);
+        });
+        // Appending mixes sources, so it keeps the previous link when there was one.
+        if how == LoadHow::Replace || self.loaded.is_none() {
+            self.loaded = Some(LoadedScript { id, name: name.clone() });
+        }
+        self.pending_load = None;
+        self.pending = None;
+        self.status_error = false;
+        self.status = format!("Script: {name}").into();
+        self.refresh_layout(cx);
+        cx.notify();
+    }
+
+    fn cancel_pending_load(&mut self, cx: &mut Context<Self>) {
+        if self.pending_load.take().is_some() {
+            self.status_error = false;
+            self.status = SharedString::default();
+            self.refresh_layout(cx);
+            cx.notify();
+        }
+    }
+
+    fn use_favorite(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        match script_store::get(&self.scripts, &id) {
+            Ok(detail) => self.load_script(detail, window, cx),
+            // It was deleted, or the library closed: drop the stale button.
+            Err(_) => {
+                self.refresh_favorites(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn clear_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| editor.set_value("", window, cx));
+        self.loaded = None;
+        if self.pending_load.take().is_some() {
+            self.refresh_layout(cx);
+        }
+        self.status = SharedString::default();
+        self.status_error = false;
+        cx.notify();
+    }
+
+    fn open_save_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.editor.read(cx).value().to_string();
+        if body.trim().is_empty() {
+            return;
+        }
+        let console = cx.entity().downgrade();
+        let loaded = self.loaded.clone();
+        let scripts = Arc::clone(&self.scripts);
+        scripts_dialog::open_save(window, cx, scripts, console, body, loaded);
+    }
+
+    fn open_load_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let console = cx.entity().downgrade();
+        let scripts = Arc::clone(&self.scripts);
+        scripts_dialog::open_load(window, cx, scripts, console);
     }
 }
 
@@ -527,6 +685,7 @@ impl Render for ConsolePanel {
         let mut right = v_flex()
             .flex_1()
             .h_full()
+            .min_h_0()
             .min_w_0()
             .child(
                 v_flex().flex_1().min_h_0().px_2().pt_1().child(
@@ -537,12 +696,18 @@ impl Render for ConsolePanel {
                         .aria_label("Command input"),
                 ),
             )
-            .child(
-                h_flex()
+            .child({
+                let draft_empty = self.editor.read(cx).value().trim().is_empty();
+                let hints = if self.pending.is_some() || self.pending_load.is_some() {
+                    "Esc cancel"
+                } else {
+                    "Ctrl+Enter send · Shift+Enter send line"
+                };
+                let mut actions = h_flex()
                     .items_center()
-                    .gap_2()
-                    .h(px(24.))
-                    .px_3()
+                    .gap_1()
+                    .h(px(28.))
+                    .px_2()
                     .text_size(px(11.))
                     .child(
                         div()
@@ -554,17 +719,49 @@ impl Render for ConsolePanel {
                                 theme.muted_foreground
                             })
                             .child(self.status.clone()),
+                    );
+                if let Some(loaded) = &self.loaded {
+                    actions = actions.child(
+                        div()
+                            .max_w(px(150.))
+                            .truncate()
+                            .text_color(theme.accent)
+                            .child(format!("Script: {}", loaded.name)),
+                    );
+                }
+                actions
+                    .child(
+                        Button::new("console-clear")
+                            .ghost()
+                            .xsmall()
+                            .label("Clear")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.clear_draft(window, cx);
+                            })),
                     )
                     .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(if self.pending.is_some() {
-                                "Ctrl+Enter / Shift+Enter confirm · Esc cancel"
-                            } else {
-                                "Ctrl+Enter send · Shift+Enter send line"
-                            }),
-                    ),
-            );
+                        Button::new("console-save-script")
+                            .ghost()
+                            .xsmall()
+                            .icon(gpui_kit::assets::IconName::SquarePen)
+                            .label("Save script…")
+                            .disabled(draft_empty)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_save_dialog(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("console-load-script")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::FolderOpen)
+                            .label("Load script…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_load_dialog(window, cx);
+                            })),
+                    )
+                    .child(div().text_color(theme.muted_foreground).child(hints))
+            });
 
         if let Some(pending) = &self.pending {
             let lines = pending.text.trim_end_matches(['\n', '\r']).split('\n').count();
@@ -617,6 +814,61 @@ impl Render for ConsolePanel {
                 );
         }
 
+        if let Some(pending) = &self.pending_load {
+            let name = pending.name.clone();
+            right = right.child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(theme.accent.opacity(0.12))
+                    .border_t_1()
+                    .border_color(theme.accent)
+                    .child(Icon::new(IconName::FileText).size_3().text_color(theme.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme.foreground)
+                            .child(format!("Load “{name}” into the editor?")),
+                    )
+                    .child(
+                        Button::new("console-load-replace")
+                            .primary()
+                            .small()
+                            .label("Replace the text")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(detail) = this.pending_load.take() {
+                                    this.apply_loaded(detail, LoadHow::Replace, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("console-load-append")
+                            .ghost()
+                            .small()
+                            .label("Append to the text")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(detail) = this.pending_load.take() {
+                                    this.apply_loaded(detail, LoadHow::Append, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("console-load-cancel")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_pending_load(cx);
+                            })),
+                    ),
+            );
+        }
+
         v_flex()
             .id("console-root")
             .key_context("CommandConsole")
@@ -626,8 +878,14 @@ impl Render for ConsolePanel {
                 this.on_send_current_line(cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.pending.is_some() {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                if this.pending.is_some() {
                     this.cancel_pending(cx);
+                    cx.stop_propagation();
+                } else if this.pending_load.is_some() {
+                    this.cancel_pending_load(cx);
                     cx.stop_propagation();
                 }
             }))
@@ -640,6 +898,39 @@ impl Render for ConsolePanel {
                     .child(list)
                     .child(right),
             )
+            .children((!self.favorites.is_empty()).then(|| {
+                let mut row = h_flex()
+                    .w_full()
+                    .h(px(FAVORITES_HEIGHT))
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .pb(px(16.))
+                    .overflow_x_scrollbar()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().text_size(px(11.)).text_color(theme.warning).child("★"));
+                for (ix, favorite) in self.favorites.iter().enumerate() {
+                    let id = favorite.id.clone();
+                    let tip = if favorite.folder_path.is_empty() {
+                        favorite.name.clone()
+                    } else {
+                        format!("{} / {}", favorite.folder_path, favorite.name)
+                    };
+                    row = row.child(
+                        Button::new(("console-favorite", ix))
+                            .ghost()
+                            .xsmall()
+                            .label(favorite.name.clone())
+                            .tooltip(tip)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.use_favorite(id.clone(), window, cx);
+                            })),
+                    );
+                }
+                row
+            }))
             .into_any_element()
     }
 }

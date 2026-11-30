@@ -130,7 +130,6 @@ enum DockTab {
 pub struct Workspace {
     rt: Handle,
     vault: Arc<VaultState>,
-    #[allow(dead_code)] // scripts UI lands with the command console milestone
     scripts: Arc<ScriptsState>,
     sessions: Arc<SessionManager>,
     sftp: Arc<SftpManager>,
@@ -443,8 +442,9 @@ impl Workspace {
         }));
         let sessions = Arc::clone(&self.sessions);
         let confirm_multi = self.config.terminal.confirm_multi_terminal_send;
+        let scripts = Arc::clone(&self.scripts);
         let console = cx.new(|cx| {
-            ConsolePanel::new(window, cx, workspace.clone(), sessions, confirm_multi)
+            ConsolePanel::new(window, cx, workspace.clone(), sessions, scripts, confirm_multi)
         });
         self.tree = Some(tree);
         self.dock = Some(dock);
@@ -1176,7 +1176,7 @@ impl Render for Workspace {
                         // clipping the terminal's last rows.
                         .flex_none()
                         .size(px(console_height))
-                        .size_range(px(110.)..px(400.))
+                        .size_range(px(console.read(cx).min_height())..px(400.))
                         .visible(console_visible)
                         .child(console.clone()),
                 )
