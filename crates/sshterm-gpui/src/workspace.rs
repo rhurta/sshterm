@@ -1171,6 +1171,10 @@ impl Render for Workspace {
                 .child(resizable_panel().child(dock.clone()))
                 .child(
                     resizable_panel()
+                        // Fixed-size slot: without flex_none the column can
+                        // over-commit and let the dock slide under the console,
+                        // clipping the terminal's last rows.
+                        .flex_none()
                         .size(px(console_height))
                         .size_range(px(110.)..px(400.))
                         .visible(console_visible)
