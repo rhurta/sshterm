@@ -15,13 +15,18 @@ Run it:
 
 ```sh
 cargo run -p sshterm-gpui            # debug (UI deps are opt-level 3, see below)
-cargo test -p sshterm-core -p sshterm-terminal
-cargo test -p sshterm-gpui --bin sshterm-gpui   # binary crate: needs --bin
+cargo test --workspace --locked
+cargo build --workspace --locked
 ```
 
 `Cargo.toml` forces `opt-level = 3` for `gpui-pre`, `gpui-component`,
 `alacritty_terminal`, `rustybuzz`, `taffy`, `ttf-parser` in dev builds —
 without this, debug GPUI is unusably slow.
+
+The Windows CI GPUI job runs the workspace test and build commands above and
+publishes `sshterm-gpui-debug-windows-x64` with the debug executable. Tests
+marked as ignored, such as those requiring local SSH servers or an interactive
+console, are not run by this job.
 
 ## Workspace layout
 
