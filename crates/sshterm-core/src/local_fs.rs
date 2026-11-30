@@ -31,6 +31,24 @@ pub async fn local_list_directory(path: Option<String>) -> Result<LocalDirectory
         .map_err(|error| format!("local_list_join: {error}"))?
 }
 
+/// Mounted drive roots ("C:", "D:", …) for the local-pane drive picker.
+/// Uses the Win32 logical-drive bitmask so empty card readers never block.
+pub fn local_drives() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+        (0..26)
+            .filter_map(|bit| {
+                (mask & (1 << bit) != 0).then(|| format!("{}:", (b'A' + bit as u8) as char))
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalDeleteFailure {

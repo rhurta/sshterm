@@ -267,7 +267,10 @@ pub fn apply_ui_colors(cx: &mut App, theme: AppTheme) {
 
         c.tab = transparent;
         c.tab_foreground = p.muted;
-        c.tab_active = p.raised;
+        // Dark raised surfaces sit only a few percent above the tab bar, so
+        // the active tab gets an extra lift to stay unmistakable; light
+        // themes already peak at white.
+        c.tab_active = if dark { shade(p.raised, 0.07) } else { p.raised };
         c.tab_active_foreground = p.text;
         c.tab_bar = p.surface;
         c.tab_bar_segmented = p.surface;

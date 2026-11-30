@@ -2,14 +2,14 @@
 
 Status of the Rust + GPUI port of SSH Terminal Manager (the Tauri 2 + Svelte 5
 app remains in `src/`, `src-tauri/` and is untouched). Everything described
-here lives in the Cargo workspace at the repo root and is **uncommitted**.
+here lives in the Cargo workspace at the repo root.
 
 - **M1** (workspace shell, vault lock screen, local terminals, tabs, themes,
   command console) — done, verified interactively.
-- **M2** (core SFTP / local-fs port, GPUI command console, connections tree,
-  drag & drop, tiling, identity colors, highlight, forwarding, jump hosts) —
-  done and verified with scripted UI input + screenshots, except the SFTP
-  dual-pane UI which is deferred.
+- **M2** (core SFTP / local-fs port, SFTP dual-pane UI, GPUI command console,
+  connections tree, drag & drop, tiling, identity colors, highlight,
+  forwarding, jump hosts) — done and verified with scripted UI input +
+  screenshots.
 
 Run it:
 
@@ -49,7 +49,8 @@ without this, debug GPUI is unusably slow.
   code**: in the GPUI app forwards ride the session's ssh command
   (`-L/-R/-D` + `ExitOnForwardFailure=yes`), there is no separate tunnel
   process or title-bar tunnel status yet.
-- `sftp.rs`, `local_fs.rs` — ported from the Tauri backend (M2), UI pending.
+- `sftp.rs`, `local_fs.rs` — ported from the Tauri backend (M2); drive the
+  GPUI SFTP dual-pane panel (`sftp_panel.rs`).
 - `highlight.rs` — TOML rule sets → compiled `Matcher` (regex cache). Limits:
   100 lines / 4096 bytes per line / 64 KiB sample / 32 sets / 500 matches per
   rule. Scopes: `prompt`, `command`, `output`, `any`; char-offset ranges.
@@ -91,6 +92,8 @@ run-extend comparison; when spans overlap, later rules win
   (snapshot-compare cache: re-matches only when the visible buffer changes)
   and hex-color parsing for rule colors.
 - `console.rs` — command console (send-to targeting, broadcast confirmation).
+- `sftp_panel.rs` — SFTP dual-pane browser (local + remote), opened from the
+  tree's **Open SFTP** action. See the SFTP section below.
 - `lock_screen.rs` — vault unlock, themed from `config.toml` before unlock.
 - `theme.rs` — maps the 7 persisted `AppTheme` ids (dark, light, nord, mocha,
   macchiato, frappe, latte) to gpui-component theme mode + terminal
@@ -107,6 +110,57 @@ run-extend comparison; when spans overlap, later rules win
 - Local shells get no rule sets; only their own ANSI colors render.
 - Verified live: prompt/command/output scopes, IP/error rules, span stability
   across scrollback paging and tab switches, no leakage between tabs.
+
+### SFTP
+
+- `sftp_panel.rs` is a center-dock tab ("SFTP · {name}") with two independent
+  panes: **Local** (`local_fs`) and **Remote** (a dedicated russh SFTP session
+  opened via `SftpManager::open_prepared`, separate from any terminal session).
+  Closing the tab closes the SFTP session.
+- Each pane, top to bottom: an action toolbar (new-folder / rename / delete,
+  then Upload / Download at the right); a path row (drive picker on **Local**,
+  up, refresh, an editable path input and a **Go** button); a name filter;
+  sortable Name / Size / Modified column headers; and a `uniform_list` of
+  entries (icon, name, size, modified) whose rows line up under those headers.
+- **GPUI gotcha:** `uniform_list` lays each item out as a root with a definite
+  width, so a width-auto row element shrink-wraps to its content and the
+  size / modified cells bunch up under the wrong headers. Give the row an
+  explicit `.w_full()`. (Same reason the list itself needs `.h_full()` inside
+  a sized flex container — `Auto` sizing has no intrinsic height.)
+- Selection: click, ctrl+click (toggle), shift+click (range), plus keyboard —
+  Up/Down move, Shift+Up/Down extend, Enter opens; typing jumps into the
+  filter, where Down selects and Enter opens the focused folder and clears
+  the filter. Upload / Download act on the source pane's selection and target
+  the other pane's current directory.
+- Delete removes files and symlinks; directories only when **empty** (matching
+  the Svelte app). Failures are reported in a dismissible panel-level notice
+  banner, not the per-pane error field — a pane refresh (which every delete
+  triggers) would wipe a per-pane error and make the failure invisible.
+- Transfers run in core (`transfer_start`) and report progress through an
+  emitter bridged to the panel; transfer rows render in a bottom strip with
+  per-item progress, cancel and **Clear finished**. The strip is a resizable
+  panel (80–400 px) that collapses while there are no transfers. On completion
+  the destination pane auto-refreshes (download also refreshes local),
+  mirroring the Svelte `SftpBrowser`.
+- Overwrite conflicts: `transfer_start` returns conflicting destination names
+  and no transfer id when `overwrite=false`; the panel then opens an
+  "Overwrite existing files?" dialog whose OK re-runs the transfer with
+  `overwrite=true`.
+- **GPUI gotcha:** a dialog opened from inside `Render::render` registers but
+  its entrance animation never advances (stuck at zero visibility — invisible
+  yet focusable). Open dialogs from event handlers, or defer out of the render
+  pass with `window.defer` (the conflict dialog is queued in `pending_conflicts`
+  by the async completion and opened via `defer`).
+- **GPUI gotcha:** `cx.subscribe` callbacks already receive `&mut Self` as
+  their first argument; calling `weak.update(cx, …)` on the same entity inside
+  the callback panics ("already being updated"). Use the first argument.
+- Verified live against a real server: connect (ssh-agent, legacy fallback
+  when session binding is rejected), browse both panes, mkdir/rename/delete on
+  both sides, double-click + typed-path navigation, filter and keyboard
+  navigation, multi-select (mouse and Shift+arrows), upload/download with
+  progress and auto-refresh, overwrite dialog, go-up, resizable transfers
+  strip, delete-failure notice, layout presets keep the tab, tab close drops
+  the session.
 
 ### Jump hosts
 
@@ -231,7 +285,6 @@ Local modifications to vendored code are listed in the
 
 ## Deferred / not yet ported
 
-- SFTP dual-pane UI (core is ported and tested).
 - Scripts save/load/favorites; settings pane; WSL distro picker; highlight
   rules tester UI; title-bar live tunnel status; independent tunnels.
 - The old Svelte app's docs (`docs/*.md`, `.agents/skills/sshterm-ui-design`)

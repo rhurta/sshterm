@@ -23,6 +23,7 @@ use gpui_kit::{
 use sshterm_core::config::{AppTheme, Config};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
 use sshterm_core::session::{self, SessionManager};
+use sshterm_core::sftp::{self, SftpManager};
 use sshterm_core::vault_service::{self, VaultState};
 use sshterm_core::{paths, store};
 use sshterm_terminal::{AppSettings, TerminalExited};
@@ -33,6 +34,7 @@ use crate::connection_dialog;
 use crate::connection_tree::{open_request, ConnectionTree};
 use crate::console::{ConsolePanel, ConsoleSession};
 use crate::lock_screen::{LockScreen, LockScreenEvent};
+use crate::sftp_panel::SftpPanel;
 use crate::terminal_panel::{EmptyPanel, TerminalPanel};
 use crate::terminal_session::{pump, SessionIo};
 use crate::theme::{self, terminal_theme};
@@ -93,10 +95,12 @@ pub enum OpenRequest {
     Local(LocalShell),
 }
 
-/// A connection tree row being dragged onto the dock. The id is the tree row
-/// id, so built-in shells and vault connections share one payload.
+/// A connection tree row being dragged onto the dock or another tree row.
+/// The id is the tree row id; `folder` marks folder rows so a pane drop opens
+/// only connections, while tree drops can move folders too.
 pub struct DragConnection {
     pub id: String,
+    pub folder: bool,
 }
 
 /// Tab indices per pane for a layout preset: round-robin so neighboring tabs
@@ -115,12 +119,21 @@ fn preset_groups(preset: u8, count: usize) -> Vec<Vec<usize>> {
     groups
 }
 
+/// A dock tab of either kind, so layout presets move terminals and SFTP
+/// browsers together without dropping sessions.
+#[derive(Clone)]
+enum DockTab {
+    Terminal(Entity<TerminalPanel>),
+    Sftp(Entity<SftpPanel>),
+}
+
 pub struct Workspace {
     rt: Handle,
     vault: Arc<VaultState>,
     #[allow(dead_code)] // scripts UI lands with the command console milestone
     scripts: Arc<ScriptsState>,
     sessions: Arc<SessionManager>,
+    sftp: Arc<SftpManager>,
     config: Config,
     term_settings: AppSettings,
     focus_handle: FocusHandle,
@@ -129,11 +142,13 @@ pub struct Workspace {
     dock: Option<Entity<DockArea>>,
     console: Option<Entity<ConsolePanel>>,
     panels: Vec<WeakEntity<TerminalPanel>>,
+    sftp_panels: Vec<WeakEntity<SftpPanel>>,
     empty_panel: Option<Entity<EmptyPanel>>,
     active_panel: Option<WeakEntity<TerminalPanel>>,
     layout_pending: bool,
     pending_closes: Vec<Entity<TerminalPanel>>,
     pending_drop: Option<(OpenRequest, DropTarget)>,
+    pin_welcome_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,6 +159,7 @@ impl Workspace {
         config: Config,
         rt: Handle,
         sessions: Arc<SessionManager>,
+        sftp: Arc<SftpManager>,
     ) -> Self {
         let vault = Arc::new(VaultState::default());
         let scripts = Arc::new(ScriptsState(std::sync::Mutex::new(ScriptsLibrary::Closed)));
@@ -156,6 +172,7 @@ impl Workspace {
             vault,
             scripts,
             sessions,
+            sftp,
             config,
             term_settings: AppSettings::default().sanitized(),
             focus_handle: cx.focus_handle(),
@@ -164,20 +181,50 @@ impl Workspace {
             dock: None,
             console: None,
             panels: Vec::new(),
+            sftp_panels: Vec::new(),
             empty_panel: None,
             active_panel: None,
             layout_pending: false,
             pending_closes: Vec::new(),
             pending_drop: None,
+            pin_welcome_pending: false,
             _subscriptions: Vec::new(),
         };
-        cx.bind_keys([
-            KeyBinding::new("ctrl-alt-k", ToggleConsole, None),
-            KeyBinding::new("ctrl-alt-1", LayoutSingle, None),
-            KeyBinding::new("ctrl-alt-2", LayoutColumns, None),
-            KeyBinding::new("ctrl-alt-3", LayoutRows, None),
-            KeyBinding::new("ctrl-alt-4", LayoutGrid, None),
-        ]);
+        cx.bind_keys([KeyBinding::new("ctrl-alt-k", ToggleConsole, None)]);
+        // Layout presets must not swallow AltGr characters: on Spanish and
+        // similar layouts AltGr+1..4 type | @ # ~ and arrive as ctrl+alt with
+        // a produced key_char. Intercept before the keymap and only claim the
+        // keystroke when it carries no typed character.
+        let weak = cx.entity().downgrade();
+        this._subscriptions.push(cx.intercept_keystrokes(
+            move |event, _window, cx| {
+                let keystroke = &event.keystroke;
+                let mods = &keystroke.modifiers;
+                if !mods.control || !mods.alt || mods.shift || mods.platform || mods.function {
+                    return;
+                }
+                if keystroke
+                    .key_char
+                    .as_deref()
+                    .is_some_and(|character| character != keystroke.key)
+                {
+                    return;
+                }
+                let preset = match keystroke.key.as_str() {
+                    "1" => 1,
+                    "2" => 2,
+                    "3" => 3,
+                    "4" => 4,
+                    _ => return,
+                };
+                if weak
+                    .update_in(cx, |this, window, cx| this.apply_layout(preset, window, cx))
+                    .is_ok()
+                {
+                    cx.stop_propagation();
+                }
+            },
+        ));
         this._subscriptions.push(cx.subscribe(
             &lock_screen,
             |this, _, _: &LockScreenEvent, cx| {
@@ -226,7 +273,8 @@ impl Workspace {
 
     /// Vault connection ids with a live session, for the tree's status dots.
     pub fn live_connection_ids(&self, cx: &App) -> std::collections::HashSet<String> {
-        self.panels
+        let mut ids: std::collections::HashSet<String> = self
+            .panels
             .iter()
             .filter_map(WeakEntity::upgrade)
             .filter_map(|panel| {
@@ -237,7 +285,15 @@ impl Workspace {
                     None
                 }
             })
-            .collect()
+            .collect();
+        ids.extend(
+            self.sftp_panels
+                .iter()
+                .filter_map(WeakEntity::upgrade)
+                .filter(|panel| panel.read(cx).is_connected())
+                .map(|panel| panel.read(cx).connection_id().to_string()),
+        );
+        ids
     }
 
     pub fn focus_tree(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -304,20 +360,36 @@ impl Workspace {
     }
 
     pub fn set_active_panel(&mut self, panel: WeakEntity<TerminalPanel>, cx: &mut Context<Self>) {
-        let current = self.active_panel.as_ref().and_then(WeakEntity::upgrade).map(|p| p.entity_id());
-        let next = panel.upgrade().map(|p| p.entity_id());
-        if next.is_some() && current != next {
-            self.active_panel = Some(panel);
-            self.console_refresh(cx);
-        }
+        self.apply_active(Some(panel), cx);
     }
 
     /// The Welcome pane holds focus: no terminal is the active target.
     pub fn clear_active_panel(&mut self, cx: &mut Context<Self>) {
-        if self.active_panel.is_some() {
-            self.active_panel = None;
-            self.console_refresh(cx);
+        self.apply_active(None, cx);
+    }
+
+    /// Single write path for the active pane: flips the border/bold-tab flag
+    /// on the old and new panels so exactly one pane is highlighted, and the
+    /// highlight persists while the console or tree holds focus.
+    fn apply_active(&mut self, next: Option<WeakEntity<TerminalPanel>>, cx: &mut Context<Self>) {
+        let current = self.active_panel.as_ref().and_then(WeakEntity::upgrade);
+        let next_entity = next.as_ref().and_then(WeakEntity::upgrade);
+        let same = match (&current, &next_entity) {
+            (Some(a), Some(b)) => a.entity_id() == b.entity_id(),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
         }
+        if let Some(old) = current {
+            old.update(cx, |panel, cx| panel.set_is_active(false, cx));
+        }
+        if let Some(new) = next_entity {
+            new.update(cx, |panel, cx| panel.set_is_active(true, cx));
+        }
+        self.active_panel = next;
+        self.console_refresh(cx);
     }
 
     pub fn console_refresh(&self, cx: &mut Context<Self>) {
@@ -355,8 +427,15 @@ impl Workspace {
                 DockEvent::LayoutChanged => cx.notify(),
                 DockEvent::DragDrop { item, target } => {
                     if let Some(conn) = item.value().downcast_ref::<DragConnection>() {
-                        ws.pending_drop =
-                            Some((open_request(conn.id.clone()), *target));
+                        if !conn.folder {
+                            ws.pending_drop =
+                                Some((open_request(conn.id.clone()), *target));
+                            cx.notify();
+                        }
+                    } else {
+                        // A tab drag may have reordered the "+" tab; re-pin
+                        // it once the dock has finished the move.
+                        ws.pin_welcome_pending = true;
                         cx.notify();
                     }
                 }
@@ -494,6 +573,7 @@ impl Workspace {
                 dock.move_panel(PanelId::from(panel.entity_id()), insert, window, cx);
             }
         });
+        self.pin_welcome(window, cx);
         // set_active no longer focuses (the dock syncs every group's displayed
         // tab each frame), so a newly opened tab claims focus itself.
         let new_view = panel.read(cx).view().clone();
@@ -501,9 +581,104 @@ impl Workspace {
             new_view.update(cx, |view, cx| view.focus_handle(cx).focus(window, cx));
         });
 
-        self.active_panel = Some(panel.downgrade());
-        self.console_refresh(cx);
+        self.apply_active(Some(panel.downgrade()), cx);
         self.start_open(panel, request, cx);
+    }
+
+    /// Opens an SFTP browser tab for a vault connection and connects it on the
+    /// tokio runtime. The tab shows the connection error in place if the
+    /// session cannot be established.
+    pub fn open_sftp(
+        &mut self,
+        connection_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dock) = self.dock.clone() else { return };
+        let (name, prepared) = {
+            let guard = vault_service::lock_state(&self.vault);
+            match guard.as_ref() {
+                Some(vault) => (
+                    store::find(vault, &connection_id)
+                        .map(|conn| conn.name.clone())
+                        .unwrap_or_else(|| "SSH".to_string()),
+                    Some(sftp::prepare(vault, &connection_id)),
+                ),
+                None => ("SSH".to_string(), None),
+            }
+        };
+        let workspace = cx.entity().downgrade();
+        let panel = cx.new(|cx| {
+            SftpPanel::new(
+                window,
+                cx,
+                Arc::clone(&self.sftp),
+                self.rt.clone(),
+                connection_id.clone(),
+                format!("SFTP · {name}").into(),
+                workspace,
+            )
+        });
+        self.sftp_panels.push(panel.downgrade());
+        dock.update(cx, |dock, cx| {
+            dock.add_panel_view(
+                panel_handle(panel.clone()),
+                DockPlacement::Center,
+                None,
+                window,
+                cx,
+            );
+        });
+        self.pin_welcome(window, cx);
+        let prepared = match prepared {
+            Some(Ok(prepared)) => prepared,
+            Some(Err(code)) => {
+                panel.update(cx, |panel, cx| {
+                    panel.set_error(format!("Could not open SFTP ({code})."), cx);
+                });
+                return;
+            }
+            None => {
+                panel.update(cx, |panel, cx| {
+                    panel.set_error("The vault is locked.".to_string(), cx);
+                });
+                return;
+            }
+        };
+        let manager = Arc::clone(&self.sftp);
+        let (tx, rx) = oneshot::channel();
+        self.rt.spawn(async move {
+            let result = manager.open_prepared(prepared, paths::known_hosts_path()).await;
+            let _ = tx.send(result);
+        });
+        let weak_panel = panel.downgrade();
+        let manager = Arc::clone(&self.sftp);
+        let rt = self.rt.clone();
+        cx.spawn(async move |_, cx| {
+            let Ok(result) = rx.await else { return };
+            let _ = cx.update(|cx| {
+                let Some(panel) = weak_panel.upgrade() else {
+                    // The tab was closed while connecting: drop the session.
+                    if let Ok(info) = result {
+                        let manager = Arc::clone(&manager);
+                        rt.spawn(async move {
+                            let _ = manager.close(&info.session_id).await;
+                        });
+                    }
+                    return;
+                };
+                match result {
+                    Ok(info) => panel.update(cx, |panel, cx| panel.set_session(info, cx)),
+                    Err(message) => panel.update(cx, |panel, cx| panel.set_error(message, cx)),
+                }
+            });
+        })
+        .detach();
+        let handle = panel.read(cx).focus_handle(cx);
+        window.defer(cx, move |window, cx| {
+            handle.focus(window, cx);
+        });
+        cx.notify();
     }
 
     fn start_open(
@@ -588,20 +763,27 @@ impl Workspace {
         .detach();
     }
 
-    /// Open terminal tabs in dock layout order (left-to-right, top-to-bottom,
-    /// tab order within each group).
-    fn ordered_terminals(&self, cx: &App) -> Vec<Entity<TerminalPanel>> {
+    /// Open terminal and SFTP tabs in dock layout order (left-to-right,
+    /// top-to-bottom, tab order within each group). Layout presets re-install
+    /// both kinds so no session is dropped by a preset switch.
+    fn ordered_tabs(&self, cx: &App) -> Vec<DockTab> {
         let Some(dock) = &self.dock else { return Vec::new() };
         let dock = dock.read(cx);
         let Some(tree) = dock.layout(DockPlacement::Center) else {
             return Vec::new();
         };
-        let by_id: std::collections::HashMap<PanelId, Entity<TerminalPanel>> = self
+        let mut by_id: std::collections::HashMap<PanelId, DockTab> = self
             .panels
             .iter()
             .filter_map(WeakEntity::upgrade)
-            .map(|panel| (PanelId::from(panel.entity_id()), panel))
+            .map(|panel| (PanelId::from(panel.entity_id()), DockTab::Terminal(panel)))
             .collect();
+        by_id.extend(
+            self.sftp_panels
+                .iter()
+                .filter_map(WeakEntity::upgrade)
+                .map(|panel| (PanelId::from(panel.entity_id()), DockTab::Sftp(panel))),
+        );
         let mut ordered = Vec::new();
         tree.root().walk(&mut |node| {
             if let PaneRef::Tabs { panels, .. } = node.kind() {
@@ -611,46 +793,79 @@ impl Workspace {
         ordered
     }
 
+    /// The "+" tab is pinned as the last tab of its group: opens append
+    /// before it and tab drags re-pin it, so it never drifts mid-strip.
+    fn pin_welcome(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dock) = self.dock.clone() else { return };
+        let Some(empty) = self.empty_panel.clone() else { return };
+        let empty_id = PanelId::from(empty.entity_id());
+        dock.update(cx, |dock, cx| {
+            let target = dock.layout(DockPlacement::Center).and_then(|tree| {
+                let node = tree.find_panel_node(empty_id)?;
+                let already_last = matches!(
+                    tree.find_node(node).map(|n| n.kind()),
+                    Some(PaneRef::Tabs { panels, .. }) if panels.last() == Some(&empty_id)
+                );
+                (!already_last).then_some(node)
+            });
+            if let Some(node) = target {
+                dock.move_panel(
+                    empty_id,
+                    gpui_kit::component::dock::InsertTarget::Tabs {
+                        node,
+                        ix: None,
+                        activate: false,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        });
+    }
+
     /// Layout presets: 1 = single group, 2 = left/right, 3 = top/bottom,
     /// 4 = 2x2 grid. The active tab lands first in the first group; the
-    /// Welcome tab rides last in that group so it is never the dock's only
-    /// panel. Panels are re-installed, not recreated, so sessions survive.
+    /// "+" tab rides last in the last group, so it never sits alone while
+    /// terminals exist and never jumps to the front. Panels are re-installed,
+    /// not recreated, so sessions survive.
     fn apply_layout(&mut self, preset: u8, window: &mut Window, cx: &mut Context<Self>) {
         if self.lock_screen.is_some() {
             return;
         }
         let Some(dock) = self.dock.clone() else { return };
-        let mut terminals = self.ordered_terminals(cx);
-        if terminals.is_empty() || (preset > 1 && terminals.len() < 2) {
+        let mut tabs = self.ordered_tabs(cx);
+        if tabs.is_empty() || (preset > 1 && tabs.len() < 2) {
             return;
         }
         if let Some(active) = self.active_panel.as_ref().and_then(WeakEntity::upgrade) {
-            if let Some(ix) = terminals
-                .iter()
-                .position(|panel| panel.entity_id() == active.entity_id())
-            {
-                let panel = terminals.remove(ix);
-                terminals.insert(0, panel);
+            if let Some(ix) = tabs.iter().position(|tab| {
+                matches!(tab, DockTab::Terminal(panel) if panel.entity_id() == active.entity_id())
+            }) {
+                let tab = tabs.remove(ix);
+                tabs.insert(0, tab);
             }
         }
-        let mut groups: Vec<Vec<Entity<TerminalPanel>>> = preset_groups(preset, terminals.len())
+        let mut groups: Vec<Vec<DockTab>> = preset_groups(preset, tabs.len())
             .into_iter()
-            .map(|group| group.into_iter().map(|ix| terminals[ix].clone()).collect())
+            .map(|group| group.into_iter().map(|ix| tabs[ix].clone()).collect())
             .collect();
         let panes = groups.len();
         let welcome = self.empty_panel.clone();
         let mut take = |ix: usize| -> DockLayout {
             let group = std::mem::take(&mut groups[ix]);
-            let mut tabs = DockLayout::tabs();
-            for panel in group {
-                tabs = tabs.panel_view(panel_handle(panel), cx);
+            let mut layout = DockLayout::tabs();
+            for tab in group {
+                layout = match tab {
+                    DockTab::Terminal(panel) => layout.panel_view(panel_handle(panel), cx),
+                    DockTab::Sftp(panel) => layout.panel_view(panel_handle(panel), cx),
+                };
             }
-            if ix == 0 {
+            if ix == panes - 1 {
                 if let Some(empty) = &welcome {
-                    tabs = tabs.panel_view(panel_handle(empty.clone()), cx);
+                    layout = layout.panel_view(panel_handle(empty.clone()), cx);
                 }
             }
-            tabs.active_index(0)
+            layout.active_index(0)
         };
         let layout = match preset {
             1 => take(0),
@@ -673,13 +888,22 @@ impl Workspace {
         // Groups activate their first tab on a deferred pass; re-assert the
         // intended active pane after it so the console target follows.
         let workspace = cx.entity().downgrade();
-        let first = terminals.first().cloned();
+        let first = tabs.first().cloned();
         window.defer(cx, move |window, cx| {
             let _ = workspace.update(cx, |ws, cx| {
                 let Some(first) = first else { return };
-                ws.active_panel = Some(first.downgrade());
-                let handle = first.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
+                match first {
+                    DockTab::Terminal(panel) => {
+                        ws.apply_active(Some(panel.downgrade()), cx);
+                        let handle = panel.read(cx).focus_handle(cx);
+                        handle.focus(window, cx);
+                    }
+                    DockTab::Sftp(panel) => {
+                        ws.apply_active(None, cx);
+                        let handle = panel.read(cx).focus_handle(cx);
+                        handle.focus(window, cx);
+                    }
+                }
                 ws.console_refresh(cx);
             });
         });
@@ -738,10 +962,9 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
             let _ = workspace.update(cx, |ws, cx| {
-                ws.active_panel = Some(panel.downgrade());
+                ws.apply_active(Some(panel.downgrade()), cx);
                 let handle = panel.read(cx).focus_handle(cx);
                 handle.focus(window, cx);
-                ws.console_refresh(cx);
             });
         });
         cx.notify();
@@ -749,6 +972,7 @@ impl Workspace {
 
     fn drain_closes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panels.retain(|panel| panel.upgrade().is_some());
+        self.sftp_panels.retain(|panel| panel.upgrade().is_some());
         if self.pending_closes.is_empty() {
             return;
         }
@@ -760,7 +984,7 @@ impl Workspace {
             dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
         }
         if self.active_panel.as_ref().is_some_and(|panel| panel.upgrade().is_none()) {
-            self.active_panel = None;
+            self.apply_active(None, cx);
         }
         self.console_refresh(cx);
     }
@@ -782,6 +1006,10 @@ impl Render for Workspace {
         // Drop events arrive without a Window; open the tab on the next frame.
         if let Some((request, target)) = self.pending_drop.take() {
             self.open_terminal_at(request, target, window, cx);
+        }
+        if self.pin_welcome_pending {
+            self.pin_welcome_pending = false;
+            self.pin_welcome(window, cx);
         }
 
         let theme = cx.theme();

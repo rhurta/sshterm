@@ -530,12 +530,40 @@ impl Focusable for ConnectionTree {
     }
 }
 
+/// Applies a tree drag-move: `parent` is the destination folder, or `None`
+/// to move the node out to the root level.
+fn drop_move(
+    vault: &Arc<VaultState>,
+    workspace: &WeakEntity<Workspace>,
+    conn_id: String,
+    parent: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let result = {
+        let mut guard = vault_service::lock_state(vault);
+        match guard.as_mut() {
+            Some(vault) => store::move_node(vault, &conn_id, parent, usize::MAX),
+            None => Err("locked".to_string()),
+        }
+    };
+    match result {
+        Ok(()) => {
+            let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
+        }
+        Err(code) => notify_error(window, cx, "Move", format!("Could not move ({code}).")),
+    }
+}
+
 impl Render for ConnectionTree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let workspace = self.workspace.clone();
         let menu_workspace = self.workspace.clone();
         let menu_vault = Arc::clone(&self.vault);
+        let drop_vault = Arc::clone(&self.vault);
+        let root_vault = Arc::clone(&self.vault);
+        let root_workspace = self.workspace.clone();
         let menu_meta = self.meta.clone();
         let button_workspace = self.workspace.clone();
         let click_gate = self.click_gate.clone();
@@ -582,18 +610,54 @@ impl Render for ConnectionTree {
                     .min_h_0()
                     .child(
                         div()
+                            .id("tree-root-drop")
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
+                            // Dropping on empty tree space (not a folder row,
+                            // which consumes the drag first) moves the node out
+                            // to the root level.
+                            .can_drop(|value, _, _| {
+                                value
+                                    .downcast_ref::<gpui_kit::component::dock::AnyDrag>()
+                                    .and_then(|drag| {
+                                        drag.value()
+                                            .downcast_ref::<crate::workspace::DragConnection>()
+                                    })
+                                    .is_some()
+                            })
+                            .drag_over::<gpui_kit::component::dock::AnyDrag>(|style, _, _, cx| {
+                                style.bg(cx.theme().drop_target.opacity(0.25))
+                            })
+                            .on_drop::<gpui_kit::component::dock::AnyDrag>(
+                                move |drag, window, cx| {
+                                    let Some(conn) = drag
+                                        .value()
+                                        .downcast_ref::<crate::workspace::DragConnection>()
+                                    else {
+                                        return;
+                                    };
+                                    drop_move(
+                                        &root_vault,
+                                        &root_workspace,
+                                        conn.id.clone(),
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )
                             .child(
                         Tree::new(&self.tree_state, move |ix, entry, _, _, cx| {
                             let id = entry.item().id.to_string();
                             let expanded = entry.is_expanded();
+                            let depth = entry.depth();
                             let label = entry.item().label.clone();
                             let row = meta.get(&id).cloned().unwrap_or_default();
                             let is_folder = row.folder;
                             let is_live = live.contains(&id);
                             let workspace = workspace.clone();
+                            let click_workspace = workspace.clone();
                             let open_id = id.clone();
                             let gate = click_gate.clone();
                             let icon = if is_folder {
@@ -628,29 +692,82 @@ impl Render for ConnectionTree {
                                         *gate = None;
                                         drop(gate);
                                         let id = open_id.clone();
-                                        let _ = workspace.update(cx, |ws, cx| {
+                                        let _ = click_workspace.update(cx, |ws, cx| {
                                             ws.open_terminal(open_request(id), window, cx);
                                         });
                                     } else {
                                         *gate = Some((open_id.clone(), now));
                                     }
                                 })
-                                .when(!is_folder, |item| {
-                                    let drag = gpui_kit::component::dock::AnyDrag::new(
-                                        crate::workspace::DragConnection { id: id.clone() },
-                                    );
-                                    let preview_label = label.clone();
-                                    item.on_drag(drag, move |_, _, _, cx| {
-                                        cx.new(|_| DragConnectionPreview {
-                                            label: preview_label.clone(),
-                                        })
+                                .on_drag(
+                                    gpui_kit::component::dock::AnyDrag::new(
+                                        crate::workspace::DragConnection {
+                                            id: id.clone(),
+                                            folder: is_folder,
+                                        },
+                                    ),
+                                    {
+                                        let preview_label = label.clone();
+                                        move |_, _, _, cx| {
+                                            cx.new(|_| DragConnectionPreview {
+                                                label: preview_label.clone(),
+                                            })
+                                        }
+                                    },
+                                )
+                                .when(is_folder, |item| {
+                                    let vault = drop_vault.clone();
+                                    let workspace = workspace.clone();
+                                    let target = id.clone();
+                                    item.can_drop(|value, _, _| {
+                                        value
+                                            .downcast_ref::<gpui_kit::component::dock::AnyDrag>()
+                                            .is_some_and(|drag| {
+                                                drag.value()
+                                                    .downcast_ref::<crate::workspace::DragConnection>()
+                                                    .is_some()
+                                            })
                                     })
+                                    .drag_over::<gpui_kit::component::dock::AnyDrag>(
+                                        |style, _, _, cx| style.bg(cx.theme().drop_target),
+                                    )
+                                    .on_drop::<gpui_kit::component::dock::AnyDrag>(
+                                        move |drag, window, cx| {
+                                            let Some(conn) = drag
+                                                .value()
+                                                .downcast_ref::<crate::workspace::DragConnection>()
+                                            else {
+                                                return;
+                                            };
+                                            drop_move(
+                                                &vault,
+                                                &workspace,
+                                                conn.id.clone(),
+                                                Some(target.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )
                                 })
                                 .child(
                                     h_flex()
                                         .items_center()
                                         .gap_2()
                                         .w_full()
+                                        .pl(px(depth as f32 * 14.))
+                                        .child(if is_folder {
+                                            Icon::new(if expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .size_3()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .into_any_element()
+                                        } else {
+                                            div().size_3().into_any_element()
+                                        })
                                         .child(Icon::new(icon).size_4().text_color(icon_color))
                                         .child(
                                             v_flex()
@@ -733,6 +850,16 @@ impl Render for ConnectionTree {
                                 let edit_id = id.clone();
                                 let edit_workspace = workspace.clone();
                                 let edit_vault = Arc::clone(&vault);
+                                let sftp_id = id.clone();
+                                let sftp_workspace = workspace.clone();
+                                menu = menu.item(PopupMenuItem::new("Open SFTP").on_click(
+                                    move |_, window, cx| {
+                                        let id = sftp_id.clone();
+                                        let _ = sftp_workspace.update(cx, |ws, cx| {
+                                            ws.open_sftp(id, window, cx);
+                                        });
+                                    },
+                                ));
                                 menu = menu.item(PopupMenuItem::new("Edit…").on_click(
                                     move |_, window, cx| {
                                         connection_dialog::edit(

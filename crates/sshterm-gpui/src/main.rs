@@ -4,6 +4,7 @@ mod connection_dialog;
 mod connection_tree;
 mod console;
 mod lock_screen;
+mod sftp_panel;
 mod terminal_panel;
 mod terminal_session;
 mod theme;
@@ -37,6 +38,8 @@ fn main() {
     let config = Config::load(&paths::config_path());
     let sessions = Arc::new(SessionManager::default());
     let shutdown_sessions = Arc::clone(&sessions);
+    let sftp = Arc::new(sshterm_core::sftp::SftpManager::default());
+    let shutdown_sftp = Arc::clone(&sftp);
     let rt_handle = rt.handle().clone();
 
     gpui_kit::application()
@@ -53,14 +56,16 @@ fn main() {
             options.window_min_size = Some(size(px(900.), px(560.)));
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
-                    Workspace::new(window, cx, config, rt_handle, sessions)
+                    Workspace::new(window, cx, config, rt_handle, sessions, sftp)
                 })
             })
             .expect("failed to open the main window");
         });
 
-    // The window is gone: stop every ssh/shell child before the runtime drops.
+    // The window is gone: stop every ssh/shell child and SFTP session before
+    // the runtime drops.
     rt.block_on(async {
         let _ = shutdown_sessions.close_all().await;
+        let _ = shutdown_sftp.close_all().await;
     });
 }

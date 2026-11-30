@@ -1359,8 +1359,9 @@ async fn delete_remote_entry(session: &SftpSession, remote_path: &str) -> Result
         session.remove_file(target).await
             .map_err(|error| format!("sftp_protocol: {error}"))
     } else if metadata.is_dir() {
-        session.remove_dir(target).await
-            .map_err(|error| format!("sftp_protocol: {error}"))
+        session.remove_dir(target).await.map_err(|error| {
+            format!("sftp_delete_dir: only empty folders can be deleted ({error})")
+        })
     } else {
         Err("sftp_delete_unsupported: This remote entry type cannot be deleted safely.".to_string())
     }
@@ -1445,7 +1446,7 @@ const TRANSFER_CHUNK_SIZE: usize = 255 * 1024;
 const FILE_TRANSFER_CONCURRENCY: usize = 4;
 const MAX_TRANSFER_ENTRIES: usize = 100_000;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SftpTransferStatus { Running, Completed, Cancelled, Failed }
 

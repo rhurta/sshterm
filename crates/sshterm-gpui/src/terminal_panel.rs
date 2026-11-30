@@ -37,6 +37,7 @@ pub struct TerminalPanel {
     protected: bool,
     connection_id: Option<String>,
     exited: bool,
+    is_active: bool,
     highlight: HighlightLayer,
     _focus_sub: gpui_kit::Subscription,
 }
@@ -55,14 +56,21 @@ impl TerminalPanel {
         let view = cx.new(|cx| {
             TerminalView::new(window, cx, settings, theme, None, name.to_string())
         });
-        // The dock tells every group's displayed tab it is active once per
-        // frame, so "the active pane" cannot follow set_active; it follows
-        // whichever terminal actually holds window focus.
+        // "The active pane" follows whichever terminal last held focus and
+        // persists while the console or tree is focused, so the workspace
+        // pushes it via set_is_active rather than live focus/blur.
         let handle = view.focus_handle(cx);
         let focus_workspace = workspace.clone();
         let weak = cx.entity().downgrade();
-        let focus_sub = cx.on_focus_in(&handle, window, move |_, _, cx| {
-            let _ = focus_workspace.update(cx, |ws, cx| ws.set_active_panel(weak.clone(), cx));
+        // Deferred: on_focus_in runs inside a TerminalPanel update, and
+        // set_active_panel updates that same panel, so a synchronous call
+        // would re-enter the entity and panic.
+        let focus_sub = cx.on_focus_in(&handle, window, move |_, window, cx| {
+            let ws = focus_workspace.clone();
+            let weak = weak.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = ws.update(cx, |ws, cx| ws.set_active_panel(weak.clone(), cx));
+            });
         });
         Self {
             view,
@@ -75,8 +83,18 @@ impl TerminalPanel {
             protected: false,
             connection_id: None,
             exited: false,
+            is_active: false,
             highlight: HighlightLayer { matcher: None, last: None },
             _focus_sub: focus_sub,
+        }
+    }
+
+    /// Marks this as the workspace's active pane (border + bold tab). Driven
+    /// by the workspace so it survives focusing the console or tree.
+    pub fn set_is_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.is_active != active {
+            self.is_active = active;
+            cx.notify();
         }
     }
 
@@ -169,7 +187,30 @@ impl BasePanel for TerminalPanel {
 
 impl Panel for TerminalPanel {
     fn tab_name(&self, _: &App) -> Option<SharedString> {
-        Some(self.name.clone())
+        None
+    }
+
+    /// Status dot + name; only the workspace's active pane reads bold and
+    /// full-contrast, so with several panes tiled exactly one tab stands out.
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let dot = if self.session_id.is_none() {
+            theme.muted_foreground
+        } else if self.exited {
+            theme.danger
+        } else {
+            theme.success
+        };
+        let (fg, weight) = if self.is_active {
+            (theme.foreground, gpui_kit::FontWeight::SEMIBOLD)
+        } else {
+            (theme.muted_foreground, gpui_kit::FontWeight::NORMAL)
+        };
+        gpui_kit::component::h_flex()
+            .items_center()
+            .gap_1p5()
+            .child(div().size(px(6.)).rounded_full().bg(dot))
+            .child(div().text_color(fg).font_weight(weight).child(self.name.clone()))
     }
 
     fn inner_padding(&self, _: &App) -> bool {
@@ -184,7 +225,12 @@ impl Panel for TerminalPanel {
 impl Render for TerminalPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.highlight.refresh(&self.view, cx);
-        div().size_full().child(self.view.clone())
+        let border = if self.is_active { cx.theme().accent } else { cx.theme().transparent };
+        div()
+            .size_full()
+            .border_1()
+            .border_color(border)
+            .child(self.view.clone())
     }
 }
 
@@ -280,7 +326,7 @@ impl BasePanel for EmptyPanel {
 
 impl Panel for EmptyPanel {
     fn tab_name(&self, _: &App) -> Option<SharedString> {
-        Some("Welcome".into())
+        Some("+".into())
     }
 
     fn title_bar(&self, _: &App) -> bool {
