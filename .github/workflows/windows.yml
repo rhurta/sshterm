@@ -107,12 +107,12 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Build Rust workspace
-        run: cargo build --workspace --locked
+        run: cargo build --workspace --locked --release
 
-      - name: Upload GPUI debug executable
+      - name: Upload GPUI release executable
         uses: actions/upload-artifact@v4
         with:
-          name: sshterm-gpui-debug-windows-x64
-          path: target/debug/sshterm-gpui.exe
+          name: sshterm-gpui-windows-x64
+          path: target/release/sshterm-gpui.exe
           if-no-files-found: error
           retention-days: 30

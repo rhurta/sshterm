@@ -152,7 +152,7 @@ The first `cargo fmt` command normalizes the Rust source before checking it. Thi
 
 The `.github/workflows/windows.yml` workflow runs on pushes to `main`, `gpui-rewrite`, `feature/**` and `fix/**`, on pull requests, and when manually dispatched. Its Tauri job validates the Svelte frontend, tests the Rust backend, and builds the portable Windows executable. A separate GPUI job tests and builds the root Rust workspace with its locked dependencies.
 
-Successful jobs publish `sshterm-windows-x64` (the Tauri `sshterm.exe`) and `sshterm-gpui-debug-windows-x64` (the GPUI debug `sshterm-gpui.exe`). Download them from the workflow run's **Artifacts** section on GitHub Actions. Artifacts are retained for 30 days.
+Successful jobs publish `sshterm-windows-x64` (the Tauri `sshterm.exe`) and `sshterm-gpui-windows-x64` (the GPUI release `sshterm-gpui.exe`). Download them from the workflow run's **Artifacts** section on GitHub Actions. Artifacts are retained for 30 days.
 
 ### Windows HTML drag-and-drop requirement
 
