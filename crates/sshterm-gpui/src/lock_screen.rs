@@ -1,0 +1,222 @@
+//! Full-window vault gate: unlock an existing vault or create the first one.
+//! No connection data is shown here. Argon2 runs on the tokio runtime so the
+//! window stays responsive; success emits `LockScreenEvent`.
+
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{v_flex, ActiveTheme, Icon, Sizable as _};
+use gpui_kit::{
+    div, px, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled,
+    Subscription, Window,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use sshterm_core::script_store::ScriptsState;
+use sshterm_core::vault_service::{self, VaultState};
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+
+pub struct LockScreenEvent;
+
+pub struct LockScreen {
+    vault: Arc<VaultState>,
+    scripts: Arc<ScriptsState>,
+    rt: Handle,
+    creating: bool,
+    password: Entity<InputState>,
+    confirm: Entity<InputState>,
+    busy: bool,
+    error: Option<SharedString>,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<LockScreenEvent> for LockScreen {}
+
+impl LockScreen {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        creating: bool,
+        vault: Arc<VaultState>,
+        scripts: Arc<ScriptsState>,
+        rt: Handle,
+    ) -> Self {
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Master password")
+                .masked(true)
+        });
+        let confirm = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Confirm password")
+                .masked(true)
+        });
+        let mut subscriptions = Vec::new();
+        for input in [&password, &confirm] {
+            subscriptions.push(cx.subscribe(input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit(cx);
+                }
+            }));
+        }
+        password.update(cx, |input, cx| input.focus(window, cx));
+        Self {
+            vault,
+            scripts,
+            rt,
+            creating,
+            password,
+            confirm,
+            busy: false,
+            error: None,
+            focus_handle: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let password = self.password.read(cx).value().to_string();
+        if password.is_empty() {
+            self.error = Some("Enter a master password.".into());
+            cx.notify();
+            return;
+        }
+        if self.creating && self.confirm.read(cx).value().as_ref() != password.as_str() {
+            self.error = Some("Passwords do not match.".into());
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+
+        let vault = Arc::clone(&self.vault);
+        let scripts = Arc::clone(&self.scripts);
+        let creating = self.creating;
+        let (tx, rx) = oneshot::channel();
+        self.rt.spawn(async move {
+            let result = if creating {
+                vault_service::create(&vault, &scripts, &password).await
+            } else {
+                vault_service::unlock(&vault, &scripts, &password).await
+            };
+            let _ = tx.send(result);
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.await else { return };
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.busy = false;
+                    match result {
+                        Ok(()) => cx.emit(LockScreenEvent),
+                        Err(code) => {
+                            this.error = Some(message(&code).into());
+                            cx.notify();
+                        }
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+}
+
+fn message(code: &str) -> &'static str {
+    match code {
+        "wrong_password" => "Wrong password.",
+        "empty_password" => "The password cannot be empty.",
+        "already_exists" => "A vault already exists next to the executable.",
+        "not_a_vault" => "The vault file is not a valid sshterm vault.",
+        "corrupted" => "The vault file is corrupted.",
+        "not_found" => "No vault file was found.",
+        _ => "Could not open the vault.",
+    }
+}
+
+impl Focusable for LockScreen {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for LockScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let error = self.error.clone();
+        let busy = self.busy;
+        let creating = self.creating;
+        let confirm = self.confirm.clone();
+        let weak = cx.entity().downgrade();
+
+        div()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.background)
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_4()
+                    .w(px(360.))
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::Lock)
+                            .size_8()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(28.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("SSHTerm"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme.muted_foreground)
+                            .text_center()
+                            .child(if creating {
+                                "Create a master password to protect your connections."
+                            } else {
+                                "Unlock your vault to continue."
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .w_full()
+                            .child(Input::new(&self.password).mask_toggle().large())
+                            .when(creating, |this| {
+                                this.child(Input::new(&confirm).mask_toggle().large())
+                            }),
+                    )
+                    .when_some(error, |this, error| {
+                        this.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.danger)
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        Button::new("unlock")
+                            .primary()
+                            .large()
+                            .loading(busy)
+                            .label(if creating { "Create vault" } else { "Unlock" })
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| this.submit(cx));
+                            }),
+                    ),
+            )
+    }
+}

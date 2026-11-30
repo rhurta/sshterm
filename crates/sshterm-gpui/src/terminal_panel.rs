@@ -1,0 +1,341 @@
+//! Dock panels: a live terminal tab and the empty-pane placeholder.
+//!
+//! The terminal entity is owned by the panel, never by the pane markup, so
+//! moving a tab between groups keeps the session and scrollback alive. The
+//! core session is closed when the panel entity is dropped (tab closed), not
+//! when it is merely moved.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_kit::component::{v_flex, ActiveTheme, Icon, IconName, Sizable as _};
+use gpui_kit::{
+    div, px, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled,
+    WeakEntity, Window,
+};
+use sshterm_core::highlight::Matcher;
+use sshterm_core::paths;
+use sshterm_core::session::SessionManager;
+use sshterm_terminal::{AppSettings, HighlightSpan, TerminalView, ThemeChoice};
+use tokio::runtime::Handle;
+
+use crate::console::ConsoleSession;
+use crate::terminal_session::SessionIo;
+use crate::workspace::Workspace;
+
+pub struct TerminalPanel {
+    view: Entity<TerminalView>,
+    session_id: Option<String>,
+    sessions: Arc<SessionManager>,
+    rt: Handle,
+    name: SharedString,
+    workspace: WeakEntity<Workspace>,
+    local: bool,
+    protected: bool,
+    connection_id: Option<String>,
+    exited: bool,
+    highlight: HighlightLayer,
+    _focus_sub: gpui_kit::Subscription,
+}
+
+impl TerminalPanel {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        name: SharedString,
+        settings: &AppSettings,
+        theme: ThemeChoice,
+        sessions: Arc<SessionManager>,
+        rt: Handle,
+        workspace: WeakEntity<Workspace>,
+    ) -> Self {
+        let view = cx.new(|cx| {
+            TerminalView::new(window, cx, settings, theme, None, name.to_string())
+        });
+        // The dock tells every group's displayed tab it is active once per
+        // frame, so "the active pane" cannot follow set_active; it follows
+        // whichever terminal actually holds window focus.
+        let handle = view.focus_handle(cx);
+        let focus_workspace = workspace.clone();
+        let weak = cx.entity().downgrade();
+        let focus_sub = cx.on_focus_in(&handle, window, move |_, _, cx| {
+            let _ = focus_workspace.update(cx, |ws, cx| ws.set_active_panel(weak.clone(), cx));
+        });
+        Self {
+            view,
+            session_id: None,
+            sessions,
+            rt,
+            name,
+            workspace,
+            local: false,
+            protected: false,
+            connection_id: None,
+            exited: false,
+            highlight: HighlightLayer { matcher: None, last: None },
+            _focus_sub: focus_sub,
+        }
+    }
+
+    pub fn view(&self) -> &Entity<TerminalView> {
+        &self.view
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub fn connection_id(&self) -> Option<&str> {
+        self.connection_id.as_deref()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.session_id.is_some() && !self.exited
+    }
+
+    /// Where the session came from, so the console can label it and apply
+    /// local-shell line endings.
+    pub fn set_origin(&mut self, local: bool, protected: bool, connection_id: Option<String>) {
+        self.local = local;
+        self.protected = protected;
+        self.connection_id = connection_id;
+    }
+
+    /// Rule sets are resolved once at open (folder inheritance included) and
+    /// compiled once; edits to rule files apply to newly opened tabs.
+    pub fn set_highlight_rules(&mut self, sets: &[String]) {
+        let matcher = Matcher::load(&paths::highlight_dir(), sets)
+            .ok()
+            .filter(|matcher| !matcher.is_empty());
+        self.highlight = HighlightLayer { matcher, last: None };
+    }
+
+    pub fn console_snapshot(&self) -> Option<ConsoleSession> {
+        let session_id = self.session_id.clone()?;
+        Some(ConsoleSession {
+            session_id,
+            name: self.name.to_string(),
+            connected: !self.exited,
+            protected: self.protected,
+            local: self.local,
+        })
+    }
+
+    pub fn mark_exited(&mut self) {
+        self.exited = true;
+    }
+
+    /// Called once the transport is open: wires input and resizes through.
+    pub fn set_session(&mut self, id: String, io: SessionIo, cx: &mut Context<Self>) {
+        self.session_id = Some(id);
+        self.exited = false;
+        self.view.update(cx, |view, _| view.attach_io(Arc::new(io)));
+        let workspace = self.workspace.clone();
+        let _ = workspace.update(cx, |ws, cx| ws.console_refresh(cx));
+    }
+
+    pub fn set_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.view.update(cx, |view, cx| view.set_error(Some(message), cx));
+    }
+}
+
+impl Drop for TerminalPanel {
+    fn drop(&mut self) {
+        if let Some(id) = self.session_id.take() {
+            let sessions = Arc::clone(&self.sessions);
+            self.rt.spawn(async move {
+                let _ = sessions.close(&id).await;
+            });
+        }
+    }
+}
+
+impl EventEmitter<PanelEvent> for TerminalPanel {}
+
+impl Focusable for TerminalPanel {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.view.focus_handle(cx)
+    }
+}
+
+impl BasePanel for TerminalPanel {
+    fn panel_name(&self) -> &'static str {
+        "Terminal"
+    }
+}
+
+impl Panel for TerminalPanel {
+    fn tab_name(&self, _: &App) -> Option<SharedString> {
+        Some(self.name.clone())
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+
+    fn title_bar(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl Render for TerminalPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.highlight.refresh(&self.view, cx);
+        div().size_full().child(self.view.clone())
+    }
+}
+
+/// Matches the visible viewport against the compiled rule sets, re-running
+/// only when the visible text or scroll position changed. Spans are keyed by
+/// stable grid line so they survive scrollback growth.
+struct HighlightLayer {
+    matcher: Option<Matcher>,
+    last: Option<(i32, Vec<String>)>,
+}
+
+impl HighlightLayer {
+    fn refresh(&mut self, view: &Entity<TerminalView>, cx: &mut App) {
+        let Some(matcher) = &self.matcher else { return };
+        let snapshot = view.read(cx).highlight_snapshot();
+        if self.last.as_ref() == Some(&snapshot) {
+            return;
+        }
+        self.last = Some(snapshot.clone());
+        let (first_line, lines) = snapshot;
+        let matches = matcher.match_lines(&lines).unwrap_or_default();
+        let mut spans: HashMap<i32, Vec<HighlightSpan>> = HashMap::new();
+        for found in matches {
+            spans
+                .entry(first_line + found.line as i32)
+                .or_default()
+                .push(HighlightSpan {
+                    start: found.start,
+                    end: found.end,
+                    fg: found.fg.as_deref().and_then(parse_hex_color),
+                    bg: found.bg.as_deref().and_then(parse_hex_color),
+                    bold: found.bold,
+                });
+        }
+        view.update(cx, |view, cx| view.set_highlight(spans, cx));
+    }
+}
+
+fn parse_hex_color(value: &str) -> Option<Rgba> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 })
+}
+
+/// The workspace's permanent Welcome tab: the drop target for the first
+/// connection and what remains after the last terminal tab is closed. Keeping
+/// it in the group also means a terminal tab is never the dock's last panel,
+/// so every terminal tab keeps its close button.
+pub struct EmptyPanel {
+    focus_handle: FocusHandle,
+    workspace: WeakEntity<Workspace>,
+    _focus_sub: gpui_kit::Subscription,
+}
+
+impl EmptyPanel {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, workspace: WeakEntity<Workspace>) -> Self {
+        let focus_handle = cx.focus_handle();
+        let weak = workspace.clone();
+        let handle = focus_handle.clone();
+        let focus_sub = cx.on_focus_in(&handle, window, move |_, _, cx| {
+            let _ = weak.update(cx, |ws, cx| ws.clear_active_panel(cx));
+        });
+        Self { focus_handle, workspace, _focus_sub: focus_sub }
+    }
+}
+
+impl EventEmitter<PanelEvent> for EmptyPanel {}
+
+impl Focusable for EmptyPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl BasePanel for EmptyPanel {
+    fn panel_name(&self) -> &'static str {
+        "EmptyPane"
+    }
+
+    fn closable(&self, _: &App) -> bool {
+        false
+    }
+
+    fn zoomable(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl Panel for EmptyPanel {
+    fn tab_name(&self, _: &App) -> Option<SharedString> {
+        Some("Welcome".into())
+    }
+
+    fn title_bar(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl Render for EmptyPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let tree_workspace = self.workspace.clone();
+
+        div()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        Icon::new(IconName::SquareTerminal)
+                            .size_8()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("No terminal open"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .text_center()
+                            .child(
+                                "Double-click a connection in the tree. PowerShell and WSL are listed there too.",
+                            ),
+                    )
+                    .child(
+                        Button::new("focus-tree")
+                            .primary()
+                            .small()
+                            .icon(IconName::Search)
+                            .label("Find a connection")
+                            .on_click(move |_, window, cx| {
+                                let _ = tree_workspace.update(cx, |ws, cx| {
+                                    ws.focus_tree(window, cx);
+                                });
+                            }),
+                    ),
+            )
+    }
+}

@@ -1,0 +1,859 @@
+//! Connection tree sidebar: sticky search, folder tree from the vault,
+//! double-click or context menu to connect. Folder expansion is persisted
+//! through the workspace into config.toml. Rows mirror the Svelte reference:
+//! folder child-count badges, identity-color tints (inherited from the nearest
+//! colored folder), a live dot per open session and a lock on built-in shells.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::tree::{Tree, TreeEvent, TreeItem, TreeState};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _, WindowExt};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+};
+use sshterm_core::store::{self, tree::SearchHit};
+use sshterm_core::vault::{Connection, TreeNode};
+use sshterm_core::vault_service::{self, VaultState};
+
+use crate::connection_dialog;
+use crate::workspace::{LocalShell, OpenRequest, Workspace};
+
+/// Floating label following a connection row dragged onto the dock.
+struct DragConnectionPreview {
+    label: SharedString,
+}
+
+impl Render for DragConnectionPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().tokens.tab_active)
+            .text_color(cx.theme().tab_foreground)
+            .opacity(0.85)
+            .child(self.label.clone())
+    }
+}
+
+#[derive(Clone, Default)]
+struct RowMeta {
+    color: Option<Hsla>,
+    count: Option<usize>,
+    detail: Option<String>,
+    local: bool,
+    // TreeItem::is_folder() only reports "has children", so empty folders
+    // would render and behave like connection leaves without this flag.
+    folder: bool,
+}
+
+fn parse_hex(color: &str) -> Option<Hsla> {
+    let hex = color.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok().map(|value| gpui_kit::rgb(value).into())
+}
+
+pub struct ConnectionTree {
+    vault: Arc<VaultState>,
+    workspace: WeakEntity<Workspace>,
+    search: Entity<InputState>,
+    tree_state: Entity<TreeState>,
+    expanded: BTreeMap<String, bool>,
+    meta: BTreeMap<String, RowMeta>,
+    query: String,
+    vault_empty: bool,
+    focus_handle: FocusHandle,
+    // GPUI resets its click counter when the tree re-renders on selection, so
+    // double-click is detected here from consecutive click timestamps instead.
+    click_gate: std::rc::Rc<std::cell::RefCell<Option<(String, std::time::Instant)>>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ConnectionTree {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        vault: Arc<VaultState>,
+        workspace: WeakEntity<Workspace>,
+        expanded: BTreeMap<String, bool>,
+    ) -> Self {
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
+        let tree_state = cx.new(|cx| TreeState::new(cx));
+        let mut this = Self {
+            vault,
+            workspace,
+            search,
+            tree_state,
+            expanded,
+            meta: BTreeMap::new(),
+            query: String::new(),
+            vault_empty: true,
+            focus_handle: cx.focus_handle(),
+            click_gate: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            _subscriptions: Vec::new(),
+        };
+        this._subscriptions.push(cx.subscribe(
+            &this.search,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.query = this.search.read(cx).value().to_string();
+                    this.rebuild(cx);
+                }
+            },
+        ));
+        let workspace = this.workspace.clone();
+        this._subscriptions.push(cx.subscribe(
+            &this.tree_state,
+            move |this, _, event: &TreeEvent, cx| {
+                let (id, expanded) = match event {
+                    TreeEvent::Expanded(id) => (id.to_string(), true),
+                    TreeEvent::Collapsed(id) => (id.to_string(), false),
+                };
+                this.expanded.insert(id.clone(), expanded);
+                let _ = workspace.update(cx, |ws, _| {
+                    ws.set_folder_expanded(id, expanded);
+                });
+            },
+        ));
+        this.rebuild(cx);
+        this
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let mut meta = BTreeMap::new();
+        let vault_items = {
+            let guard = vault_service::lock_state(&self.vault);
+            match guard.as_ref() {
+                Some(vault) if self.query.trim().is_empty() => build_items(
+                    &vault.data.tree,
+                    &vault.data.tree,
+                    &vault.data.connections,
+                    &self.expanded,
+                    &mut meta,
+                ),
+                Some(vault) => store::search(vault, &self.query)
+                    .into_iter()
+                    .map(|hit| {
+                        if let Some(conn) = vault.data.connections.get(&hit.id) {
+                            meta.insert(hit.id.clone(), connection_meta(vault, conn));
+                        }
+                        search_item(hit)
+                    })
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+        self.vault_empty = vault_items.is_empty();
+        // Built-in local shells lead the tree and are not part of the vault,
+        // so no rename/delete path can reach them.
+        let query = self.query.trim().to_lowercase();
+        let mut items: Vec<TreeItem> = LocalShell::ALL
+            .into_iter()
+            .filter(|shell| query.is_empty() || shell.tab_name().to_lowercase().contains(&query))
+            .map(|shell| {
+                meta.insert(
+                    shell.tree_id().to_string(),
+                    RowMeta { local: true, ..Default::default() },
+                );
+                TreeItem::new(shell.tree_id(), shell.tab_name())
+            })
+            .collect();
+        items.extend(vault_items);
+        self.meta = meta;
+        self.tree_state.update(cx, |state, cx| state.set_items(items, cx));
+    }
+}
+
+pub(crate) fn open_request(id: String) -> OpenRequest {
+    match LocalShell::from_tree_id(&id) {
+        Some(shell) => OpenRequest::Local(shell),
+        None => OpenRequest::Connection(id),
+    }
+}
+
+fn search_item(hit: SearchHit) -> TreeItem {
+    TreeItem::new(hit.id, format!("{}  ({}@{})", hit.name, hit.user, hit.host))
+}
+
+fn connection_meta(vault: &sshterm_core::vault::Vault, conn: &Connection) -> RowMeta {
+    RowMeta {
+        color: store::tree::resolve_identity_color(
+            &vault.data.tree,
+            &conn.id,
+            conn.identity_color.as_deref(),
+        )
+        .as_deref()
+        .and_then(parse_hex),
+        detail: Some(format!("{}@{}:{}", conn.user, conn.host, conn.port)),
+        ..Default::default()
+    }
+}
+
+fn build_items(
+    root: &[TreeNode],
+    nodes: &[TreeNode],
+    connections: &BTreeMap<String, Connection>,
+    expanded: &BTreeMap<String, bool>,
+    meta: &mut BTreeMap<String, RowMeta>,
+) -> Vec<TreeItem> {
+    nodes
+        .iter()
+        .filter_map(|node| match node {
+            TreeNode::Folder { id, name, children, color, .. } => {
+                meta.insert(
+                    id.clone(),
+                    RowMeta {
+                        color: color.as_deref().and_then(parse_hex),
+                        count: Some(children.len()),
+                        folder: true,
+                        ..Default::default()
+                    },
+                );
+                Some(
+                    TreeItem::new(id.clone(), name.clone())
+                        .children(build_items(root, children, connections, expanded, meta))
+                        .expanded(expanded.get(id).copied().unwrap_or(true)),
+                )
+            }
+            TreeNode::Connection { id } => connections.get(id).map(|conn| {
+                meta.insert(
+                    id.clone(),
+                    RowMeta {
+                        color: store::tree::resolve_identity_color(
+                            root,
+                            id,
+                            conn.identity_color.as_deref(),
+                        )
+                        .as_deref()
+                        .and_then(parse_hex),
+                        detail: Some(format!("{}@{}:{}", conn.user, conn.host, conn.port)),
+                        ..Default::default()
+                    },
+                );
+                TreeItem::new(id.clone(), conn.name.clone())
+            }),
+        })
+        .collect()
+}
+
+/// One-line prompt used for rename and new-folder.
+fn prompt_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    title: &'static str,
+    initial: String,
+    ok_label: &'static str,
+    on_ok: impl Fn(String, &mut Window, &mut App) -> bool + 'static,
+) {
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+    let focused_once = std::rc::Rc::new(std::cell::Cell::new(false));
+    let on_ok = std::rc::Rc::new(on_ok);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if !focused_once.get() {
+            focused_once.set(true);
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        let input = input.clone();
+        let on_ok = on_ok.clone();
+        dialog
+            .title(title)
+            .width(px(380.))
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                    .child(
+                        DialogAction::new()
+                            .child(Button::new("ok").label(ok_label).primary()),
+                    ),
+            )
+            .child(Input::new(&input))
+            .on_ok(move |_, window, cx| {
+                let value = input.read(cx).value().trim().to_string();
+                on_ok(value, window, cx)
+            })
+    });
+}
+
+fn confirm_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    title: &'static str,
+    message: String,
+    ok_label: &'static str,
+    on_ok: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) {
+    let on_ok = std::rc::Rc::new(on_ok);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let on_ok = on_ok.clone();
+        let message = message.clone();
+        dialog
+            .title(title)
+            .width(px(420.))
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                    .child(
+                        DialogAction::new()
+                            .child(Button::new("ok").label(ok_label).danger()),
+                    ),
+            )
+            .child(div().text_size(px(13.)).child(message))
+            .on_ok(move |_, window, cx| on_ok(window, cx))
+    });
+}
+
+fn notify_error(window: &mut Window, cx: &mut App, title: &'static str, message: String) {
+    window.push_notification(Notification::error(message).title(title), cx);
+}
+
+fn rename(
+    vault: &Arc<VaultState>,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+    id: String,
+    is_folder: bool,
+) {
+    let current = {
+        let guard = vault_service::lock_state(vault);
+        match guard.as_ref() {
+            Some(vault) if is_folder => store::tree_get(vault)
+                .into_iter()
+                .find_map(|node| folder_name(&node, &id))
+                .unwrap_or_default(),
+            Some(vault) => store::find(vault, &id).map(|conn| conn.name).unwrap_or_default(),
+            None => String::new(),
+        }
+    };
+    let vault = Arc::clone(vault);
+    let workspace = workspace.clone();
+    prompt_dialog(window, cx, "Rename", current, "Rename", move |name, window, cx| {
+        if name.is_empty() {
+            notify_error(window, cx, "Rename", "The name cannot be empty.".into());
+            return false;
+        }
+        let result = {
+            let mut guard = vault_service::lock_state(&vault);
+            match guard.as_mut() {
+                Some(vault) if is_folder => {
+                    store::folder_upsert(vault, Some(id.clone()), None, name)
+                        .map(|_| ())
+                }
+                Some(vault) => match store::find(vault, &id) {
+                    Some(mut conn) => {
+                        conn.name = name;
+                        store::conn_upsert(vault, conn, None)
+                    }
+                    None => Err("connection_not_found".into()),
+                },
+                None => Err("locked".into()),
+            }
+        };
+        match result {
+            Ok(()) => {
+                let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
+                true
+            }
+            Err(code) => {
+                notify_error(window, cx, "Rename", format!("Could not rename ({code})."));
+                false
+            }
+        }
+    });
+}
+
+fn delete(
+    vault: &Arc<VaultState>,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+    id: String,
+    is_folder: bool,
+) {
+    let (name, count) = {
+        let guard = vault_service::lock_state(vault);
+        match guard.as_ref() {
+            Some(vault) if is_folder => (
+                store::tree_get(vault)
+                    .into_iter()
+                    .find_map(|node| folder_name(&node, &id))
+                    .unwrap_or_default(),
+                store::tree::folder_connection_count(&vault.data.tree, &id).unwrap_or(0),
+            ),
+            Some(vault) => (
+                store::find(vault, &id).map(|conn| conn.name).unwrap_or_default(),
+                0,
+            ),
+            None => (String::new(), 0),
+        }
+    };
+    let message = if is_folder {
+        format!(
+            "Delete folder \"{name}\" and the {count} connection(s) inside it? This cannot be undone."
+        )
+    } else {
+        format!("Delete connection \"{name}\"? This cannot be undone.")
+    };
+    let vault = Arc::clone(vault);
+    let workspace = workspace.clone();
+    confirm_dialog(window, cx, "Delete", message, "Delete", move |window, cx| {
+        let result = {
+            let mut guard = vault_service::lock_state(&vault);
+            match guard.as_mut() {
+                Some(vault) if is_folder => store::folder_delete(vault, &id, true),
+                Some(vault) => store::conn_delete(vault, &id),
+                None => Err("locked".into()),
+            }
+        };
+        match result {
+            Ok(()) => {
+                let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
+                true
+            }
+            Err(code) => {
+                notify_error(window, cx, "Delete", format!("Could not delete ({code})."));
+                false
+            }
+        }
+    });
+}
+
+fn duplicate(
+    vault: &Arc<VaultState>,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+    id: String,
+) {
+    let result = {
+        let mut guard = vault_service::lock_state(vault);
+        match guard.as_mut() {
+            Some(vault) => duplicate_connection(vault, &id),
+            None => Err("locked".into()),
+        }
+    };
+    match result {
+        Ok(()) => {
+            let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
+        }
+        Err(code) => {
+            notify_error(window, cx, "Duplicate", format!("Could not duplicate ({code})."));
+        }
+    }
+}
+
+fn new_folder(
+    vault: &Arc<VaultState>,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+    parent: Option<String>,
+) {
+    let vault = Arc::clone(vault);
+    let workspace = workspace.clone();
+    prompt_dialog(window, cx, "New folder", String::new(), "Create", move |name, window, cx| {
+        if name.is_empty() {
+            notify_error(window, cx, "New folder", "The name cannot be empty.".into());
+            return false;
+        }
+        let result = {
+            let mut guard = vault_service::lock_state(&vault);
+            match guard.as_mut() {
+                Some(vault) => store::folder_upsert(vault, None, parent.clone(), name).map(|_| ()),
+                None => Err("locked".into()),
+            }
+        };
+        match result {
+            Ok(()) => {
+                let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
+                true
+            }
+            Err(code) => {
+                notify_error(window, cx, "New folder", format!("Could not create ({code})."));
+                false
+            }
+        }
+    });
+}
+
+fn folder_name(node: &TreeNode, id: &str) -> Option<String> {
+    match node {
+        TreeNode::Folder { id: found, name, children, .. } => {
+            if found == id {
+                Some(name.clone())
+            } else {
+                children.iter().find_map(|child| folder_name(child, id))
+            }
+        }
+        TreeNode::Connection { .. } => None,
+    }
+}
+
+/// Copies a connection next to the original, including root-level ones.
+fn duplicate_connection(vault: &mut sshterm_core::vault::Vault, id: &str) -> Result<(), String> {
+    let mut conn = store::find(vault, id).ok_or("connection_not_found")?;
+    let parent = store::tree::parent_of(&vault.data.tree, id).ok_or("connection_not_in_tree")?;
+    conn.id = store::tree::new_id("c");
+    conn.name = format!("{} (copy)", conn.name);
+    let new_id = conn.id.clone();
+    store::conn_upsert(vault, conn, parent.clone())?;
+    if parent.is_none() {
+        // conn_upsert parks parentless connections in the default folder;
+        // a root-level original must keep its copy at the root too.
+        store::move_node(vault, &new_id, None, usize::MAX)?;
+    }
+    Ok(())
+}
+
+impl Focusable for ConnectionTree {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for ConnectionTree {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let workspace = self.workspace.clone();
+        let menu_workspace = self.workspace.clone();
+        let menu_vault = Arc::clone(&self.vault);
+        let menu_meta = self.meta.clone();
+        let button_workspace = self.workspace.clone();
+        let click_gate = self.click_gate.clone();
+        let meta = self.meta.clone();
+        let live = self
+            .workspace
+            .upgrade()
+            .map(|ws| ws.read(cx).live_connection_ids(cx))
+            .unwrap_or_default();
+        let empty = self.tree_state.read(cx).entry(0).is_none();
+        let searching = !self.query.trim().is_empty();
+
+        v_flex()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(theme.secondary)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div().p_2().child(
+                    Input::new(&self.search)
+                        .prefix(Icon::new(IconName::Search).size_4())
+                        .cleanable(true),
+                ),
+            )
+            .child(if empty {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_4()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .text_center()
+                            .child("No connections match the search."),
+                    )
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(
+                        Tree::new(&self.tree_state, move |ix, entry, _, _, cx| {
+                            let id = entry.item().id.to_string();
+                            let expanded = entry.is_expanded();
+                            let label = entry.item().label.clone();
+                            let row = meta.get(&id).cloned().unwrap_or_default();
+                            let is_folder = row.folder;
+                            let is_live = live.contains(&id);
+                            let workspace = workspace.clone();
+                            let open_id = id.clone();
+                            let gate = click_gate.clone();
+                            let icon = if is_folder {
+                                if expanded { IconName::FolderOpen } else { IconName::Folder }
+                            } else {
+                                IconName::SquareTerminal
+                            };
+                            let icon_color = row.color.unwrap_or(cx.theme().muted_foreground);
+                            // Distinct from the Tree row wrapper's `.id(ix)`:
+                            // sharing an element id would let the wrapper's
+                            // selection handler overwrite this click handler.
+                            ListItem::new(("conn-row", ix))
+                                // uniform_list pitches every row at the first
+                                // row's height; two-line connection rows need
+                                // the same fixed height or they overlap.
+                                .h(px(40.))
+                                .when_some(row.color, |item, color| item.bg(color.opacity(0.14)))
+                                .on_click(move |_, window, cx| {
+                                    if is_folder {
+                                        return;
+                                    }
+                                    let now = std::time::Instant::now();
+                                    let mut gate = gate.borrow_mut();
+                                    let is_double = gate
+                                        .as_ref()
+                                        .is_some_and(|(prev_id, at)| {
+                                            *prev_id == open_id
+                                                && now.duration_since(*at)
+                                                    < std::time::Duration::from_millis(500)
+                                        });
+                                    if is_double {
+                                        *gate = None;
+                                        drop(gate);
+                                        let id = open_id.clone();
+                                        let _ = workspace.update(cx, |ws, cx| {
+                                            ws.open_terminal(open_request(id), window, cx);
+                                        });
+                                    } else {
+                                        *gate = Some((open_id.clone(), now));
+                                    }
+                                })
+                                .when(!is_folder, |item| {
+                                    let drag = gpui_kit::component::dock::AnyDrag::new(
+                                        crate::workspace::DragConnection { id: id.clone() },
+                                    );
+                                    let preview_label = label.clone();
+                                    item.on_drag(drag, move |_, _, _, cx| {
+                                        cx.new(|_| DragConnectionPreview {
+                                            label: preview_label.clone(),
+                                        })
+                                    })
+                                })
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .w_full()
+                                        .child(Icon::new(icon).size_4().text_color(icon_color))
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.))
+                                                                .truncate()
+                                                                .child(label),
+                                                        )
+                                                        .when(is_live, |this| {
+                                                            this.child(
+                                                                div()
+                                                                    .size_2()
+                                                                    .rounded_full()
+                                                                    .bg(cx.theme().success),
+                                                            )
+                                                        }),
+                                                )
+                                                .when_some(row.detail, |this, detail| {
+                                                    this.child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .truncate()
+                                                            .child(detail),
+                                                    )
+                                                }),
+                                        )
+                                        .when_some(row.count, |this, count| {
+                                            this.child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(count.to_string()),
+                                            )
+                                        })
+                                        .when(row.local, |this| {
+                                            this.child(
+                                                Icon::new(gpui_kit::assets::IconName::Lock)
+                                                    .size_3()
+                                                    .text_color(cx.theme().muted_foreground),
+                                            )
+                                        }),
+                                )
+                        })
+                        .context_menu(move |_, entry, menu, _, _| {
+                            let id = entry.item().id.to_string();
+                            let is_folder = menu_meta.get(&id).is_some_and(|row| row.folder);
+                            let workspace = menu_workspace.clone();
+                            let vault = Arc::clone(&menu_vault);
+                            let mut menu = menu;
+                            if LocalShell::from_tree_id(&id).is_some() {
+                                let open_id = id.clone();
+                                return menu.item(PopupMenuItem::new("Connect").on_click(
+                                    move |_, window, cx| {
+                                        let id = open_id.clone();
+                                        let _ = workspace.update(cx, |ws, cx| {
+                                            ws.open_terminal(open_request(id), window, cx);
+                                        });
+                                    },
+                                ));
+                            }
+                            if !is_folder {
+                                let open_id = id.clone();
+                                let connect_workspace = workspace.clone();
+                                menu = menu.item(PopupMenuItem::new("Connect").on_click(
+                                    move |_, window, cx| {
+                                        let id = open_id.clone();
+                                        let _ = connect_workspace.update(cx, |ws, cx| {
+                                            ws.open_terminal(open_request(id), window, cx);
+                                        });
+                                    },
+                                ));
+                                let edit_id = id.clone();
+                                let edit_workspace = workspace.clone();
+                                let edit_vault = Arc::clone(&vault);
+                                menu = menu.item(PopupMenuItem::new("Edit…").on_click(
+                                    move |_, window, cx| {
+                                        connection_dialog::edit(
+                                            window,
+                                            cx,
+                                            Arc::clone(&edit_vault),
+                                            edit_workspace.clone(),
+                                            edit_id.clone(),
+                                        );
+                                    },
+                                ));
+                                let dup_id = id.clone();
+                                let dup_workspace = workspace.clone();
+                                let dup_vault = Arc::clone(&vault);
+                                menu = menu.item(PopupMenuItem::new("Duplicate").on_click(
+                                    move |_, window, cx| {
+                                        duplicate(
+                                            &dup_vault,
+                                            &dup_workspace,
+                                            window,
+                                            cx,
+                                            dup_id.clone(),
+                                        );
+                                    },
+                                ));
+                            }
+                            let new_conn_parent = if is_folder {
+                                Some(id.clone())
+                            } else {
+                                let guard = vault_service::lock_state(&vault);
+                                guard
+                                    .as_ref()
+                                    .and_then(|v| store::tree::parent_of(&v.data.tree, &id))
+                                    .flatten()
+                            };
+                            let conn_workspace = workspace.clone();
+                            let conn_vault = Arc::clone(&vault);
+                            menu = menu.item(PopupMenuItem::new("New connection…").on_click(
+                                move |_, window, cx| {
+                                    connection_dialog::open_in_folder(
+                                        window,
+                                        cx,
+                                        Arc::clone(&conn_vault),
+                                        conn_workspace.clone(),
+                                        new_conn_parent.clone(),
+                                    );
+                                },
+                            ));
+                            let folder_workspace = workspace.clone();
+                            let folder_vault = Arc::clone(&vault);
+                            let folder_parent = if is_folder { Some(id.clone()) } else { None };
+                            menu = menu.item(PopupMenuItem::new("New folder…").on_click(
+                                move |_, window, cx| {
+                                    new_folder(
+                                        &folder_vault,
+                                        &folder_workspace,
+                                        window,
+                                        cx,
+                                        folder_parent.clone(),
+                                    );
+                                },
+                            ));
+                            let rename_id = id.clone();
+                            let rename_workspace = workspace.clone();
+                            let rename_vault = Arc::clone(&vault);
+                            menu = menu.item(PopupMenuItem::new("Rename…").on_click(
+                                move |_, window, cx| {
+                                    rename(
+                                        &rename_vault,
+                                        &rename_workspace,
+                                        window,
+                                        cx,
+                                        rename_id.clone(),
+                                        is_folder,
+                                    );
+                                },
+                            ));
+                            let delete_id = id.clone();
+                            let delete_workspace = workspace.clone();
+                            let delete_vault = Arc::clone(&vault);
+                            menu = menu.item(PopupMenuItem::new("Delete…").on_click(
+                                move |_, window, cx| {
+                                    delete(
+                                        &delete_vault,
+                                        &delete_workspace,
+                                        window,
+                                        cx,
+                                        delete_id.clone(),
+                                        is_folder,
+                                    );
+                                },
+                            ));
+                            menu
+                        }),
+                            ),
+                    )
+                    .when(self.vault_empty && !searching, |this| {
+                        this.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_size(px(12.))
+                                .text_color(theme.muted_foreground)
+                                .child("No connections yet. Create one to get started."),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .child(
+                div().p_2().border_t_1().border_color(theme.border).child(
+                    Button::new("new-connection")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("New connection")
+                        .on_click(move |_, window, cx| {
+                            let _ = button_workspace.update(cx, |ws, cx| {
+                                ws.open_connection_dialog(window, cx);
+                            });
+                        }),
+                ),
+            )
+    }
+}

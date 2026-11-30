@@ -1,0 +1,1010 @@
+//! Root view: title bar, vault lock screen, then the activity bar, connection
+//! tree and terminal dock. Sessions open through sshterm-core on the tokio
+//! runtime; the UI thread only renders and routes input.
+
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::dock::{
+    panel_handle, DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, DropTarget, PaneRef,
+    PanelId, PanelStyle,
+};
+use gpui_kit::component::{
+    h_flex, h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme, Icon, IconName,
+    Placement, Sizable as _, Theme, TitleBar,
+};
+use gpui_kit::component::Selectable as _;
+use gpui_kit::{
+    div, px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    Styled, Subscription, WeakEntity, Window,
+};
+use sshterm_core::config::{AppTheme, Config};
+use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
+use sshterm_core::session::{self, SessionManager};
+use sshterm_core::vault_service::{self, VaultState};
+use sshterm_core::{paths, store};
+use sshterm_terminal::{AppSettings, TerminalExited};
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+
+use crate::connection_dialog;
+use crate::connection_tree::{open_request, ConnectionTree};
+use crate::console::{ConsolePanel, ConsoleSession};
+use crate::lock_screen::{LockScreen, LockScreenEvent};
+use crate::terminal_panel::{EmptyPanel, TerminalPanel};
+use crate::terminal_session::{pump, SessionIo};
+use crate::theme::{self, terminal_theme};
+
+gpui_kit::actions!(
+    sshterm,
+    [
+        ToggleConsole,
+        LayoutSingle,
+        LayoutColumns,
+        LayoutRows,
+        LayoutGrid,
+        SplitRight,
+        SplitDown
+    ]
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalShell {
+    PowerShell,
+    Wsl,
+}
+
+impl LocalShell {
+    pub const ALL: [LocalShell; 2] = [LocalShell::PowerShell, LocalShell::Wsl];
+
+    fn core_name(self) -> &'static str {
+        match self {
+            LocalShell::PowerShell => "powershell",
+            LocalShell::Wsl => "wsl",
+        }
+    }
+
+    pub fn tab_name(self) -> &'static str {
+        match self {
+            LocalShell::PowerShell => "PowerShell",
+            LocalShell::Wsl => "WSL",
+        }
+    }
+
+    /// Tree ids are namespaced so they can never collide with a vault
+    /// connection id, and the vault never sees them: they cannot be edited,
+    /// renamed or deleted.
+    pub fn tree_id(self) -> &'static str {
+        match self {
+            LocalShell::PowerShell => "local:powershell",
+            LocalShell::Wsl => "local:wsl",
+        }
+    }
+
+    pub fn from_tree_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|shell| shell.tree_id() == id)
+    }
+}
+
+pub enum OpenRequest {
+    Connection(String),
+    Local(LocalShell),
+}
+
+/// A connection tree row being dragged onto the dock. The id is the tree row
+/// id, so built-in shells and vault connections share one payload.
+pub struct DragConnection {
+    pub id: String,
+}
+
+/// Tab indices per pane for a layout preset: round-robin so neighboring tabs
+/// land in different panes, with the active tab (index 0) always in the first.
+fn preset_groups(preset: u8, count: usize) -> Vec<Vec<usize>> {
+    let panes = match preset {
+        1 => 1,
+        2 | 3 => 2,
+        _ => 4,
+    }
+    .min(count);
+    let mut groups: Vec<Vec<usize>> = (0..panes).map(|_| Vec::new()).collect();
+    for ix in 0..count {
+        groups[ix % panes].push(ix);
+    }
+    groups
+}
+
+pub struct Workspace {
+    rt: Handle,
+    vault: Arc<VaultState>,
+    #[allow(dead_code)] // scripts UI lands with the command console milestone
+    scripts: Arc<ScriptsState>,
+    sessions: Arc<SessionManager>,
+    config: Config,
+    term_settings: AppSettings,
+    focus_handle: FocusHandle,
+    lock_screen: Option<Entity<LockScreen>>,
+    tree: Option<Entity<ConnectionTree>>,
+    dock: Option<Entity<DockArea>>,
+    console: Option<Entity<ConsolePanel>>,
+    panels: Vec<WeakEntity<TerminalPanel>>,
+    empty_panel: Option<Entity<EmptyPanel>>,
+    active_panel: Option<WeakEntity<TerminalPanel>>,
+    layout_pending: bool,
+    pending_closes: Vec<Entity<TerminalPanel>>,
+    pending_drop: Option<(OpenRequest, DropTarget)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        config: Config,
+        rt: Handle,
+        sessions: Arc<SessionManager>,
+    ) -> Self {
+        let vault = Arc::new(VaultState::default());
+        let scripts = Arc::new(ScriptsState(std::sync::Mutex::new(ScriptsLibrary::Closed)));
+        let creating = vault_service::status(&vault) == "missing";
+        let lock_screen = cx.new(|cx| {
+            LockScreen::new(window, cx, creating, vault.clone(), scripts.clone(), rt.clone())
+        });
+        let mut this = Self {
+            rt,
+            vault,
+            scripts,
+            sessions,
+            config,
+            term_settings: AppSettings::default().sanitized(),
+            focus_handle: cx.focus_handle(),
+            lock_screen: Some(lock_screen.clone()),
+            tree: None,
+            dock: None,
+            console: None,
+            panels: Vec::new(),
+            empty_panel: None,
+            active_panel: None,
+            layout_pending: false,
+            pending_closes: Vec::new(),
+            pending_drop: None,
+            _subscriptions: Vec::new(),
+        };
+        cx.bind_keys([
+            KeyBinding::new("ctrl-alt-k", ToggleConsole, None),
+            KeyBinding::new("ctrl-alt-1", LayoutSingle, None),
+            KeyBinding::new("ctrl-alt-2", LayoutColumns, None),
+            KeyBinding::new("ctrl-alt-3", LayoutRows, None),
+            KeyBinding::new("ctrl-alt-4", LayoutGrid, None),
+        ]);
+        this._subscriptions.push(cx.subscribe(
+            &lock_screen,
+            |this, _, _: &LockScreenEvent, cx| {
+                this.lock_screen = None;
+                this.layout_pending = true;
+                cx.notify();
+            },
+        ));
+        this
+    }
+
+    fn save_config(&self) {
+        let _ = self.config.save(&paths::config_path());
+    }
+
+    /// Live theme switch: chrome tokens, every open terminal and the persisted
+    /// config. The lock screen picks the chrome up too, since the theme lives
+    /// outside the vault.
+    fn set_theme(&mut self, theme: AppTheme, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config.theme == theme {
+            return;
+        }
+        self.config.theme = theme;
+        self.save_config();
+        Theme::change(theme::ui_theme_mode(theme), None, cx);
+        theme::apply_ui_colors(cx, theme);
+        let choice = terminal_theme(theme);
+        let settings = self.term_settings.clone();
+        for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
+            let view = panel.read(cx).view().clone();
+            view.update(cx, |view, cx| view.apply_settings(&settings, choice, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn set_folder_expanded(&mut self, id: String, expanded: bool) {
+        self.config.workspace_panels.expanded_folders.insert(id, expanded);
+        self.save_config();
+    }
+
+    pub fn refresh_tree(&self, cx: &mut Context<Self>) {
+        if let Some(tree) = &self.tree {
+            tree.update(cx, |tree, cx| tree.rebuild(cx));
+        }
+    }
+
+    /// Vault connection ids with a live session, for the tree's status dots.
+    pub fn live_connection_ids(&self, cx: &App) -> std::collections::HashSet<String> {
+        self.panels
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .filter_map(|panel| {
+                let panel = panel.read(cx);
+                if panel.is_connected() {
+                    panel.connection_id().map(str::to_string)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    pub fn focus_tree(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tree) = &self.tree {
+            tree.update(cx, |tree, cx| tree.focus_search(window, cx));
+        }
+    }
+
+    pub fn open_connection_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        connection_dialog::open(window, cx, Arc::clone(&self.vault), weak);
+    }
+
+    fn toggle_tree(&mut self, cx: &mut Context<Self>) {
+        self.config.workspace_panels.tree_visible = !self.config.workspace_panels.tree_visible;
+        self.save_config();
+        cx.notify();
+    }
+
+    fn toggle_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock_screen.is_some() {
+            return;
+        }
+        let visible = !self.config.command_console.visible;
+        self.config.command_console.visible = visible;
+        self.save_config();
+        if visible {
+            if let Some(console) = &self.console {
+                let console = console.clone();
+                window.defer(cx, move |window, cx| {
+                    console.update(cx, |console, cx| console.focus_editor(window, cx));
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn persist_console_height(&mut self, height: u16, cx: &mut Context<Self>) {
+        if !self.config.command_console.visible {
+            return;
+        }
+        if self.config.command_console.height != height {
+            self.config.command_console.height = height;
+            self.save_config();
+            cx.notify();
+        }
+    }
+
+    /// Snapshot of the open terminals for the console. Sessions that never
+    /// opened have no id and cannot receive input, so they are omitted.
+    pub fn console_sessions(&self, cx: &App) -> Vec<ConsoleSession> {
+        self.panels
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .filter_map(|panel| panel.read(cx).console_snapshot())
+            .collect()
+    }
+
+    pub fn active_session_id(&self, cx: &App) -> Option<String> {
+        self.active_panel
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .and_then(|panel| panel.read(cx).session_id().map(str::to_string))
+    }
+
+    pub fn set_active_panel(&mut self, panel: WeakEntity<TerminalPanel>, cx: &mut Context<Self>) {
+        let current = self.active_panel.as_ref().and_then(WeakEntity::upgrade).map(|p| p.entity_id());
+        let next = panel.upgrade().map(|p| p.entity_id());
+        if next.is_some() && current != next {
+            self.active_panel = Some(panel);
+            self.console_refresh(cx);
+        }
+    }
+
+    /// The Welcome pane holds focus: no terminal is the active target.
+    pub fn clear_active_panel(&mut self, cx: &mut Context<Self>) {
+        if self.active_panel.is_some() {
+            self.active_panel = None;
+            self.console_refresh(cx);
+        }
+    }
+
+    pub fn console_refresh(&self, cx: &mut Context<Self>) {
+        if let Some(console) = &self.console {
+            console.update(cx, |_, cx| cx.notify());
+        }
+        // Session opens/closes also change the tree's live-status dots.
+        self.refresh_tree(cx);
+    }
+
+    fn build_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
+        let tree = cx.new(|cx| {
+            ConnectionTree::new(
+                window,
+                cx,
+                Arc::clone(&self.vault),
+                workspace.clone(),
+                self.config.workspace_panels.expanded_folders.clone(),
+            )
+        });
+        let (dock, skin) = DockSkin::dock_area("sshterm-main", Some(1), window, cx);
+        skin.set_close_button_visible(true, cx);
+        skin.set_panel_style(PanelStyle::TabBar, cx);
+        let empty = cx.new(|cx| EmptyPanel::new(window, cx, workspace.clone()));
+        dock.update(cx, |dock, cx| {
+            dock.set_center(
+                DockLayout::tabs().panel_view(panel_handle(empty.clone()), cx),
+                window,
+                cx,
+            );
+        });
+        self._subscriptions.push(cx.subscribe(&dock, |ws, _, event: &DockEvent, cx| {
+            match event {
+                DockEvent::LayoutChanged => cx.notify(),
+                DockEvent::DragDrop { item, target } => {
+                    if let Some(conn) = item.value().downcast_ref::<DragConnection>() {
+                        ws.pending_drop =
+                            Some((open_request(conn.id.clone()), *target));
+                        cx.notify();
+                    }
+                }
+            }
+        }));
+        let sessions = Arc::clone(&self.sessions);
+        let confirm_multi = self.config.terminal.confirm_multi_terminal_send;
+        let console = cx.new(|cx| {
+            ConsolePanel::new(window, cx, workspace.clone(), sessions, confirm_multi)
+        });
+        self.tree = Some(tree);
+        self.dock = Some(dock);
+        self.console = Some(console);
+        self.empty_panel = Some(empty);
+    }
+
+    /// Opens a terminal tab immediately (showing "connecting" output once the
+    /// transport starts) and spawns the session on the tokio runtime.
+    pub fn open_terminal(
+        &mut self,
+        request: OpenRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_terminal_inner(request, None, window, cx);
+    }
+
+    /// Opens a terminal tab in the group a tree row was dropped on, splitting
+    /// beside it when the drop resolved an edge.
+    pub fn open_terminal_at(
+        &mut self,
+        request: OpenRequest,
+        target: DropTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_terminal_inner(request, Some(target), window, cx);
+    }
+
+    fn open_terminal_inner(
+        &mut self,
+        request: OpenRequest,
+        target: Option<DropTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dock) = self.dock.clone() else { return };
+        let (name, local, protected, connection_id, highlight_sets): (
+            SharedString,
+            bool,
+            bool,
+            Option<String>,
+            Vec<String>,
+        ) = match &request {
+            OpenRequest::Connection(id) => {
+                let guard = vault_service::lock_state(&self.vault);
+                let sets = guard
+                    .as_ref()
+                    .and_then(|vault| store::highlight_resolve(vault, id).ok())
+                    .unwrap_or_default();
+                match guard.as_ref().and_then(|vault| store::find(vault, id)) {
+                    Some(conn) => (
+                        conn.name.clone().into(),
+                        false,
+                        conn.protected,
+                        Some(id.clone()),
+                        sets,
+                    ),
+                    None => ("SSH".to_string().into(), false, false, Some(id.clone()), sets),
+                }
+            }
+            OpenRequest::Local(shell) => (shell.tab_name().into(), true, false, None, Vec::new()),
+        };
+        let workspace = cx.entity().downgrade();
+        let sessions = Arc::clone(&self.sessions);
+        let rt = self.rt.clone();
+        let panel = cx.new(|cx| {
+            TerminalPanel::new(
+                window,
+                cx,
+                name,
+                &self.term_settings,
+                terminal_theme(self.config.theme),
+                sessions,
+                rt,
+                workspace,
+            )
+        });
+        panel.update(cx, |panel, _| {
+            panel.set_origin(local, protected, connection_id);
+            panel.set_highlight_rules(&highlight_sets);
+        });
+        self.panels.push(panel.downgrade());
+
+        let view = panel.read(cx).view().clone();
+        let weak_panel = panel.downgrade();
+        let keep = self.config.terminal.keep_disconnected_sessions;
+        self._subscriptions.push(cx.subscribe(
+            &view,
+            move |this, _, _: &TerminalExited, cx| {
+                if let Some(panel) = weak_panel.upgrade() {
+                    panel.update(cx, |panel, _| panel.mark_exited());
+                }
+                this.console_refresh(cx);
+                if !keep {
+                    if let Some(panel) = weak_panel.upgrade() {
+                        this.pending_closes.push(panel);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+
+        dock.update(cx, |dock, cx| {
+            dock.add_panel_view(
+                panel_handle(panel.clone()),
+                DockPlacement::Center,
+                None,
+                window,
+                cx,
+            );
+            if let Some(target) = target {
+                let insert = match target.placement() {
+                    Some(placement) => gpui_kit::component::dock::InsertTarget::Split {
+                        node: target.node(),
+                        placement,
+                        size: None,
+                    },
+                    None => gpui_kit::component::dock::InsertTarget::Tabs {
+                        node: target.node(),
+                        ix: None,
+                        activate: true,
+                    },
+                };
+                dock.move_panel(PanelId::from(panel.entity_id()), insert, window, cx);
+            }
+        });
+        // set_active no longer focuses (the dock syncs every group's displayed
+        // tab each frame), so a newly opened tab claims focus itself.
+        let new_view = panel.read(cx).view().clone();
+        window.defer(cx, move |window, cx| {
+            new_view.update(cx, |view, cx| view.focus_handle(cx).focus(window, cx));
+        });
+
+        self.active_panel = Some(panel.downgrade());
+        self.console_refresh(cx);
+        self.start_open(panel, request, cx);
+    }
+
+    fn start_open(
+        &mut self,
+        panel: Entity<TerminalPanel>,
+        request: OpenRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let sessions = Arc::clone(&self.sessions);
+        let rt = self.rt.clone();
+        let (tx, rx) = oneshot::channel();
+        match request {
+            OpenRequest::Connection(id) => {
+                // The vault lock is held only for the pure prepare step; the
+                // key is never cloned, so the spawn cannot borrow the vault.
+                let prepared = {
+                    let guard = vault_service::lock_state(&self.vault);
+                    guard.as_ref().map(|vault| session::prepare(vault, &id))
+                };
+                let prepared = match prepared {
+                    Some(Ok(prepared)) => prepared,
+                    Some(Err(code)) => {
+                        panel.update(cx, |panel, cx| {
+                            panel.set_error(format!("Could not open connection ({code})."), cx);
+                        });
+                        return;
+                    }
+                    None => {
+                        panel.update(cx, |panel, cx| {
+                            panel.set_error("The vault is locked.".to_string(), cx);
+                        });
+                        return;
+                    }
+                };
+                rt.spawn(async move {
+                    let _ = tx.send(sessions.open_prepared(prepared, 80, 24).await);
+                });
+            }
+            OpenRequest::Local(shell) => {
+                let shell = shell.core_name();
+                rt.spawn(async move {
+                    let _ = tx.send(sessions.open_local(shell, None, 80, 24).await);
+                });
+            }
+        }
+
+        let weak_panel = panel.downgrade();
+        let sessions = Arc::clone(&self.sessions);
+        let rt = self.rt.clone();
+        cx.spawn(async move |_, cx| {
+            let Ok(result) = rx.await else { return };
+            cx.update(|cx| {
+                let Some(panel) = weak_panel.upgrade() else {
+                    // The tab was closed while connecting: drop the session.
+                    if let Ok((id, _)) = result {
+                        let sessions = Arc::clone(&sessions);
+                        rt.spawn(async move {
+                            let _ = sessions.close(&id).await;
+                        });
+                    }
+                    return;
+                };
+                match result {
+                    Ok((id, session_rx)) => {
+                        let view = panel.read(cx).view().clone();
+                        let sink = view.read(cx).output_sink();
+                        panel.update(cx, |panel, cx| {
+                            panel.set_session(
+                                id.clone(),
+                                SessionIo::new(Arc::clone(&sessions), id, rt.clone()),
+                                cx,
+                            );
+                        });
+                        pump(view.downgrade(), session_rx, sink, &rt, cx);
+                    }
+                    Err(message) => {
+                        panel.update(cx, |panel, cx| panel.set_error(message, cx));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Open terminal tabs in dock layout order (left-to-right, top-to-bottom,
+    /// tab order within each group).
+    fn ordered_terminals(&self, cx: &App) -> Vec<Entity<TerminalPanel>> {
+        let Some(dock) = &self.dock else { return Vec::new() };
+        let dock = dock.read(cx);
+        let Some(tree) = dock.layout(DockPlacement::Center) else {
+            return Vec::new();
+        };
+        let by_id: std::collections::HashMap<PanelId, Entity<TerminalPanel>> = self
+            .panels
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .map(|panel| (PanelId::from(panel.entity_id()), panel))
+            .collect();
+        let mut ordered = Vec::new();
+        tree.root().walk(&mut |node| {
+            if let PaneRef::Tabs { panels, .. } = node.kind() {
+                ordered.extend(panels.iter().filter_map(|id| by_id.get(id).cloned()));
+            }
+        });
+        ordered
+    }
+
+    /// Layout presets: 1 = single group, 2 = left/right, 3 = top/bottom,
+    /// 4 = 2x2 grid. The active tab lands first in the first group; the
+    /// Welcome tab rides last in that group so it is never the dock's only
+    /// panel. Panels are re-installed, not recreated, so sessions survive.
+    fn apply_layout(&mut self, preset: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock_screen.is_some() {
+            return;
+        }
+        let Some(dock) = self.dock.clone() else { return };
+        let mut terminals = self.ordered_terminals(cx);
+        if terminals.is_empty() || (preset > 1 && terminals.len() < 2) {
+            return;
+        }
+        if let Some(active) = self.active_panel.as_ref().and_then(WeakEntity::upgrade) {
+            if let Some(ix) = terminals
+                .iter()
+                .position(|panel| panel.entity_id() == active.entity_id())
+            {
+                let panel = terminals.remove(ix);
+                terminals.insert(0, panel);
+            }
+        }
+        let mut groups: Vec<Vec<Entity<TerminalPanel>>> = preset_groups(preset, terminals.len())
+            .into_iter()
+            .map(|group| group.into_iter().map(|ix| terminals[ix].clone()).collect())
+            .collect();
+        let panes = groups.len();
+        let welcome = self.empty_panel.clone();
+        let mut take = |ix: usize| -> DockLayout {
+            let group = std::mem::take(&mut groups[ix]);
+            let mut tabs = DockLayout::tabs();
+            for panel in group {
+                tabs = tabs.panel_view(panel_handle(panel), cx);
+            }
+            if ix == 0 {
+                if let Some(empty) = &welcome {
+                    tabs = tabs.panel_view(panel_handle(empty.clone()), cx);
+                }
+            }
+            tabs.active_index(0)
+        };
+        let layout = match preset {
+            1 => take(0),
+            2 => DockLayout::h_split().child(take(0), None).child(take(1), None),
+            3 => DockLayout::v_split().child(take(0), None).child(take(1), None),
+            _ => {
+                // Grid fills columns top-to-bottom: 0,2 left; 1,3 right.
+                let mut left = DockLayout::v_split().child(take(0), None);
+                if panes > 2 {
+                    left = left.child(take(2), None);
+                }
+                let mut right = DockLayout::v_split().child(take(1), None);
+                if panes > 3 {
+                    right = right.child(take(3), None);
+                }
+                DockLayout::h_split().child(left, None).child(right, None)
+            }
+        };
+        dock.update(cx, |dock, cx| dock.set_center(layout, window, cx));
+        // Groups activate their first tab on a deferred pass; re-assert the
+        // intended active pane after it so the console target follows.
+        let workspace = cx.entity().downgrade();
+        let first = terminals.first().cloned();
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |ws, cx| {
+                let Some(first) = first else { return };
+                ws.active_panel = Some(first.downgrade());
+                let handle = first.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+                ws.console_refresh(cx);
+            });
+        });
+        self.console_refresh(cx);
+    }
+
+    /// Move the active terminal tab into a new group beside its current one.
+    fn split_active(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock_screen.is_some() {
+            return;
+        }
+        let Some(dock) = self.dock.clone() else { return };
+        let Some(panel) = self.active_panel.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let panel_id = PanelId::from(panel.entity_id());
+        let empty = self.empty_panel.clone();
+        dock.update(cx, |dock, cx| {
+            let Some(tree) = dock.layout(DockPlacement::Center) else {
+                return;
+            };
+            let Some(node) = tree.find_panel_node(panel_id) else {
+                return;
+            };
+            // Detaching the group's only tab would delete the target node
+            // mid-move and strand the panel; leave the Welcome tab behind so
+            // the source pane survives as an empty pane.
+            let alone = matches!(
+                tree.find_node(node).map(|n| n.kind()),
+                Some(PaneRef::Tabs { panels, .. }) if panels.len() == 1
+            );
+            if alone {
+                let Some(empty) = empty.as_ref() else { return };
+                dock.move_panel(
+                    PanelId::from(empty.entity_id()),
+                    gpui_kit::component::dock::InsertTarget::Tabs {
+                        node,
+                        ix: Some(0),
+                        activate: false,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            dock.move_panel(
+                panel_id,
+                gpui_kit::component::dock::InsertTarget::Split {
+                    node,
+                    placement,
+                    size: None,
+                },
+                window,
+                cx,
+            );
+        });
+        let workspace = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |ws, cx| {
+                ws.active_panel = Some(panel.downgrade());
+                let handle = panel.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+                ws.console_refresh(cx);
+            });
+        });
+        cx.notify();
+    }
+
+    fn drain_closes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panels.retain(|panel| panel.upgrade().is_some());
+        if self.pending_closes.is_empty() {
+            return;
+        }
+        let Some(dock) = self.dock.clone() else {
+            self.pending_closes.clear();
+            return;
+        };
+        for panel in self.pending_closes.drain(..) {
+            dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
+        }
+        if self.active_panel.as_ref().is_some_and(|panel| panel.upgrade().is_none()) {
+            self.active_panel = None;
+        }
+        self.console_refresh(cx);
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.layout_pending {
+            self.layout_pending = false;
+            self.build_layout(window, cx);
+        }
+        self.drain_closes(window, cx);
+        // Drop events arrive without a Window; open the tab on the next frame.
+        if let Some((request, target)) = self.pending_drop.take() {
+            self.open_terminal_at(request, target, window, cx);
+        }
+
+        let theme = cx.theme();
+        let current_theme = self.config.theme;
+        let theme_workspace = cx.entity().downgrade();
+        let root = v_flex()
+            .id("workspace-root")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &ToggleConsole, window, cx| {
+                this.toggle_console(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutSingle, window, cx| {
+                this.apply_layout(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutColumns, window, cx| {
+                this.apply_layout(2, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutRows, window, cx| {
+                this.apply_layout(3, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutGrid, window, cx| {
+                this.apply_layout(4, window, cx);
+            }))
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                TitleBar::new()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .child(Icon::new(IconName::SquareTerminal).size_4())
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("SSHTerm"),
+                            ),
+                    )
+                    .child(
+                        h_flex().items_center().px_2().child(
+                            Button::new("theme-selector")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Palette)
+                                .label(theme::theme_label(current_theme))
+                                .dropdown_menu(move |mut menu, _, _| {
+                                    for option in theme::ALL_THEMES {
+                                        let workspace = theme_workspace.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(theme::theme_label(option))
+                                                .checked(option == current_theme)
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = workspace.update(cx, |ws, cx| {
+                                                        ws.set_theme(option, window, cx);
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu
+                                }),
+                        ),
+                    ),
+            );
+
+        if let Some(lock_screen) = &self.lock_screen {
+            return root.child(div().flex_1().child(lock_screen.clone()));
+        }
+
+        let tree_visible = self.config.workspace_panels.tree_visible;
+        let console_visible = self.config.command_console.visible;
+        let console_height = self.config.command_console.height as f32;
+        let toggle_workspace = cx.entity().downgrade();
+        let console_workspace = cx.entity().downgrade();
+        let layout_workspace = cx.entity().downgrade();
+        let mut toolbar = v_flex()
+            .w(px(48.))
+            .h_full()
+            .items_center()
+            .py_2()
+            .gap_1()
+            .bg(theme.secondary)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                Button::new("toggle-tree")
+                    .ghost()
+                    .small()
+                    .icon(if tree_visible { IconName::PanelLeftClose } else { IconName::PanelLeftOpen })
+                    .on_click(move |_, _, cx| {
+                        let _ = toggle_workspace.update(cx, |ws, cx| ws.toggle_tree(cx));
+                    }),
+            );
+        let presets: [(&str, gpui_kit::assets::IconName, &str, u8); 4] = [
+            ("layout-single", gpui_kit::assets::IconName::Square, "Single pane (Ctrl+Alt+1)", 1),
+            ("layout-columns", gpui_kit::assets::IconName::Columns2, "Left / right (Ctrl+Alt+2)", 2),
+            ("layout-rows", gpui_kit::assets::IconName::Rows2, "Top / bottom (Ctrl+Alt+3)", 3),
+            ("layout-grid", gpui_kit::assets::IconName::LayoutGrid, "Grid (Ctrl+Alt+4)", 4),
+        ];
+        for (id, icon, tip, preset) in presets {
+            let workspace = layout_workspace.clone();
+            toolbar = toolbar.child(
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .icon(icon)
+                    .tooltip(tip)
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |ws, cx| ws.apply_layout(preset, window, cx));
+                    }),
+            );
+        }
+        let split_right_workspace = cx.entity().downgrade();
+        let split_down_workspace = cx.entity().downgrade();
+        toolbar = toolbar
+            .child(
+                Button::new("split-right")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::SquareSplitHorizontal)
+                    .tooltip("Split active tab right")
+                    .on_click(move |_, window, cx| {
+                        let _ = split_right_workspace
+                            .update(cx, |ws, cx| ws.split_active(Placement::Right, window, cx));
+                    }),
+            )
+            .child(
+                Button::new("split-down")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::SquareSplitVertical)
+                    .tooltip("Split active tab down")
+                    .on_click(move |_, window, cx| {
+                        let _ = split_down_workspace
+                            .update(cx, |ws, cx| ws.split_active(Placement::Bottom, window, cx));
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("toggle-console")
+                    .ghost()
+                    .small()
+                    .selected(console_visible)
+                    .icon(if console_visible {
+                        IconName::PanelBottomOpen
+                    } else {
+                        IconName::PanelBottom
+                    })
+                    .on_click(move |_, window, cx| {
+                        let _ = console_workspace.update(cx, |ws, cx| ws.toggle_console(window, cx));
+                    }),
+            );
+
+        let right: AnyElement = if let (Some(dock), Some(console)) = (&self.dock, &self.console) {
+            let persist_workspace = cx.entity().downgrade();
+            v_resizable("sshterm-right-column")
+                .child(resizable_panel().child(dock.clone()))
+                .child(
+                    resizable_panel()
+                        .size(px(console_height))
+                        .size_range(px(110.)..px(400.))
+                        .visible(console_visible)
+                        .child(console.clone()),
+                )
+                .on_resize(move |state, _, cx| {
+                    let Some(size) = state.read(cx).sizes().get(1).copied() else {
+                        return;
+                    };
+                    let height = size.as_f32().round().clamp(110., 400.) as u16;
+                    let _ = persist_workspace
+                        .update(cx, |ws, cx| ws.persist_console_height(height, cx));
+                })
+                .into_any_element()
+        } else if let Some(dock) = &self.dock {
+            dock.clone().into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        let mut row = h_resizable("sshterm-main-row");
+        if let Some(tree) = &self.tree {
+            row = row.child(
+                resizable_panel()
+                    .size(px(280.))
+                    .size_range(px(200.)..px(400.))
+                    .visible(tree_visible)
+                    .child(tree.clone()),
+            );
+        }
+        row = row.child(resizable_panel().child(right));
+
+        root.child(
+            h_flex()
+                .flex_1()
+                .items_stretch()
+                .overflow_hidden()
+                .child(toolbar)
+                .child(div().flex_1().overflow_hidden().child(row)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preset_groups;
+
+    #[test]
+    fn single_preset_keeps_every_tab_in_one_group() {
+        assert_eq!(preset_groups(1, 3), vec![vec![0, 1, 2]]);
+    }
+
+    #[test]
+    fn two_pane_presets_round_robin_with_active_first() {
+        assert_eq!(preset_groups(2, 3), vec![vec![0, 2], vec![1]]);
+        assert_eq!(preset_groups(3, 2), vec![vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn grid_caps_at_four_panes_and_never_exceeds_tab_count() {
+        assert_eq!(preset_groups(4, 5), vec![vec![0, 4], vec![1], vec![2], vec![3]]);
+        assert_eq!(preset_groups(4, 2), vec![vec![0], vec![1]]);
+        assert_eq!(preset_groups(4, 1), vec![vec![0]]);
+    }
+}

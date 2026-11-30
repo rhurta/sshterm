@@ -1,0 +1,66 @@
+//! SSHTerm on GPUI: tokio runtime for sessions, gpui-kit for the window.
+
+mod connection_dialog;
+mod connection_tree;
+mod console;
+mod lock_screen;
+mod terminal_panel;
+mod terminal_session;
+mod theme;
+mod workspace;
+
+use std::sync::Arc;
+
+use gpui_kit::component::{Theme, TitleBar};
+use gpui_kit::{px, size, AppContext as _, TitlebarOptions};
+use sshterm_core::config::Config;
+use sshterm_core::session::SessionManager;
+use sshterm_core::{crash, paths};
+use workspace::Workspace;
+
+fn main() {
+    // The same exe acts as the SSH_ASKPASS helper when ssh.exe invokes it.
+    if std::env::var_os(sshterm_core::askpass::PIPE_ENV).is_some()
+        || std::env::args().any(|arg| arg == "--askpass")
+    {
+        std::process::exit(sshterm_core::askpass::run_helper());
+    }
+
+    crash::install();
+    let _ = paths::migrate_legacy_layout();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to start the tokio runtime");
+    let _guard = rt.enter();
+
+    let config = Config::load(&paths::config_path());
+    let sessions = Arc::new(SessionManager::default());
+    let shutdown_sessions = Arc::clone(&sessions);
+    let rt_handle = rt.handle().clone();
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::change(theme::ui_theme_mode(config.theme), None, cx);
+            theme::apply_ui_colors(cx, config.theme);
+            let mut options = TitleBar::window_options();
+            options.titlebar = Some(TitlebarOptions {
+                title: Some("SSHTerm".into()),
+                ..TitleBar::title_bar_options()
+            });
+            options.window_min_size = Some(size(px(900.), px(560.)));
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| {
+                    Workspace::new(window, cx, config, rt_handle, sessions)
+                })
+            })
+            .expect("failed to open the main window");
+        });
+
+    // The window is gone: stop every ssh/shell child before the runtime drops.
+    rt.block_on(async {
+        let _ = shutdown_sessions.close_all().await;
+    });
+}

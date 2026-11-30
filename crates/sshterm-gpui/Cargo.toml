@@ -1,0 +1,12 @@
+[package]
+name = "sshterm-gpui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sshterm-core = { path = "../sshterm-core" }
+sshterm-terminal = { path = "../sshterm-terminal" }
+gpui-kit.workspace = true
+tokio.workspace = true
+serde.workspace = true
+futures = "0.3"

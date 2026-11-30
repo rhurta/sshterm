@@ -1,0 +1,763 @@
+//! Terminal view vendored from kivutar/zzy (MIT, (c) 2026 Jean-André Santoni).
+//! Local changes: the local-shell `pty.rs` is replaced by a pluggable I/O
+//! backend (`backend.rs`), settings are trimmed to terminal options, and the
+//! i18n calls go through a small English shim.
+
+mod backend;
+mod colors;
+mod context;
+mod hyperlink;
+mod i18n;
+mod input;
+mod mouse;
+mod render;
+mod settings;
+mod theme;
+
+pub use backend::{OutputSink, TerminalIo};
+pub use alacritty_terminal::event::WindowSize;
+pub use colors::{theme_background, theme_border, theme_foreground};
+use crate::colors::{palette_for, Palette};
+use crate::settings::{BellMode, CursorShapeSetting, FONT_SIZE_RANGE};
+pub use settings::{AppSettings, BoldText, ScrollbarVisibility};
+pub use theme::ThemeChoice;
+use alacritty_terminal::{
+    event::{Event, EventListener},
+    grid::{Dimensions, Scroll},
+    sync::FairMutex,
+    term::{ClipboardType, Config, Term},
+    vte::ansi,
+};
+pub use context::ProcessContext;
+use futures::{channel::mpsc, StreamExt};
+use gpui_kit::{
+    font, px, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Hsla, Rgba,
+    SharedString, Subscription, TextRun, Window,
+};
+pub use render::DEFAULT_FONT_SIZE;
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub struct TerminalView {
+    focus_handle: FocusHandle,
+    /// Shared with the output pump, which parses session bytes into it (see
+    /// `backend.rs`). Lock once per operation: `FairMutex` isn't reentrant.
+    term: Arc<FairMutex<Term<TerminalEventProxy>>>,
+    /// `None` while no session is attached (see `error`).
+    io: Option<Arc<dyn TerminalIo>>,
+    /// For building output sinks (see `output_sink`).
+    event_proxy: TerminalEventProxy,
+    rows: usize,
+    cols: usize,
+    /// The settings this terminal currently follows (see `apply_settings`).
+    settings: AppSettings,
+    /// The color theme in use: the dark or light one from `settings`,
+    /// resolved by the window (which knows the desktop's preference).
+    theme: ThemeChoice,
+    /// Effective font size: `settings.font_size` plus this tab's zoom.
+    font_size: f32,
+    /// Per-tab zoom offset in points (Ctrl+=/-/0, Ctrl+scroll); not saved.
+    zoom: f32,
+    cell_width: f32,
+    cell_height: f32,
+    program_name: String,
+    last_bounds: Option<Bounds<gpui_kit::Pixels>>,
+    title: Option<String>,
+    error: Option<String>,
+    keystroke_sub: Option<Subscription>,
+    /// Blinking pauses while the window isn't active (see `start_cursor_blink`).
+    window_active: bool,
+    _activation_sub: Option<Subscription>,
+    cursor_visible: bool,
+    cell_metrics_measured: bool,
+    /// The left button is held after starting a selection (drag extends it).
+    is_selecting: bool,
+    /// Button (xterm code) reported as pressed to the program, if any.
+    mouse_button_down: Option<u8>,
+    last_mouse_cell: Option<CellPosition>,
+    /// Fractional wheel lines carried over between (trackpad) scroll events.
+    scroll_lines_remainder: f32,
+    /// Root / SSH state of the foreground program, polled (see `context.rs`).
+    process_context: ProcessContext,
+    last_bell: Option<Instant>,
+    /// The visual bell is shown until this instant.
+    flash_until: Option<Instant>,
+    /// Where the pointer is over the terminal, for the link preview.
+    hover_position: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    /// The link under the pointer, re-read from the grid on every frame.
+    hovered_link: Option<alacritty_terminal::term::cell::Hyperlink>,
+    /// The link under the last right click, for the context menu.
+    context_link: Option<alacritty_terminal::term::cell::Hyperlink>,
+    /// Host-supplied highlight decorations, keyed by alacritty grid line.
+    highlight: HashMap<i32, Vec<HighlightSpan>>,
+}
+
+/// A character-range color override on one grid line, produced by the host's
+/// highlight engine. Ranges are character offsets in the line text as built
+/// by `highlight_snapshot` (tabs count as one space, wide chars as one).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HighlightSpan {
+    pub start: usize,
+    pub end: usize,
+    pub fg: Option<Rgba>,
+    pub bg: Option<Rgba>,
+    pub bold: bool,
+}
+
+#[derive(Clone)]
+/// A run of same-styled cells, drawn at its own grid position so text can't
+/// drift off the cell grid (e.g. after a double-width character).
+struct CellRender {
+    text: String,
+    /// First column of the run.
+    column: usize,
+    /// Number of grid cells the run covers (a wide character covers 2).
+    cells: usize,
+    fg: Rgba,
+    bg: Rgba,
+    is_cursor: bool,
+    /// The cell attributes that change how text is drawn (`TEXT_STYLE`).
+    style: alacritty_terminal::term::cell::Flags,
+}
+
+#[derive(Clone)]
+struct TerminalEventProxy {
+    tx: mpsc::UnboundedSender<Event>,
+}
+
+/// Emitted when the shell process exits, so the owner can close the tab.
+pub struct TerminalExited;
+
+impl EventEmitter<TerminalExited> for TerminalView {}
+
+/// Emitted when the bell should sound; the window plays it.
+pub struct TerminalBell;
+
+impl EventEmitter<TerminalBell> for TerminalView {}
+
+/// Bells closer together than this are dropped (e.g. `cat` on a binary file).
+const BELL_MIN_INTERVAL: Duration = Duration::from_millis(100);
+const BELL_FLASH_DURATION: Duration = Duration::from_millis(150);
+
+pub(crate) struct BufferSnapshot {
+    segments_by_line: Vec<Vec<CellRender>>,
+    palette: Palette,
+    columns: usize,
+    start_line: usize,
+    cursor_shape: ansi::CursorShape,
+    cursor_position: Option<CellPosition>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CellPosition {
+    line: usize,
+    column: usize,
+}
+
+#[derive(Clone, Copy)]
+struct SimpleDimensions {
+    columns: usize,
+    lines: usize,
+}
+
+impl SimpleDimensions {
+    fn new(columns: usize, lines: usize) -> Self {
+        Self { columns, lines }
+    }
+}
+
+impl Dimensions for SimpleDimensions {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+impl TerminalView {
+    /// `io` is the session's input side; feed its output into [`Self::output_sink`]
+    /// from a background thread. `None` renders an idle terminal (see `set_error`).
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        settings: &AppSettings,
+        theme: ThemeChoice,
+        io: Option<Arc<dyn TerminalIo>>,
+        program_name: impl Into<String>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        let (tx, rx) = mpsc::unbounded();
+        let proxy = TerminalEventProxy { tx };
+        let config = config_from_settings(settings);
+        let term = Arc::new(FairMutex::new(Term::new(
+            config,
+            &SimpleDimensions::new(render::DEFAULT_COLS, render::DEFAULT_ROWS),
+            proxy.clone(),
+        )));
+        let font_size: f32 = settings.font_size;
+
+        let mut view = Self {
+            focus_handle,
+            term,
+            io,
+            event_proxy: proxy,
+            rows: render::DEFAULT_ROWS,
+            cols: render::DEFAULT_COLS,
+            settings: settings.clone(),
+            theme,
+            font_size,
+            zoom: 0.0,
+            cell_width: render::DEFAULT_CELL_WIDTH,
+            cell_height: render::DEFAULT_CELL_HEIGHT,
+            program_name: program_name.into(),
+            last_bounds: None,
+            title: None,
+            error: None,
+            keystroke_sub: None,
+            window_active: window.is_window_active(),
+            _activation_sub: None,
+            cursor_visible: true,
+            cell_metrics_measured: false,
+            is_selecting: false,
+            mouse_button_down: None,
+            last_mouse_cell: None,
+            scroll_lines_remainder: 0.0,
+            process_context: ProcessContext::Normal,
+            last_bell: None,
+            flash_until: None,
+            hover_position: None,
+            hovered_link: None,
+            context_link: None,
+            highlight: HashMap::new(),
+        };
+
+        view.install_tab_passthrough(cx);
+        view.spawn_event_loop(rx, cx);
+        view.start_cursor_blink(cx);
+        view._activation_sub = Some(cx.observe_window_activation(window, |view, window, cx| {
+            view.window_active = window.is_window_active();
+            // Show the cursor right away, whether blinking resumes or pauses.
+            view.cursor_visible = true;
+            cx.notify();
+        }));
+        view.start_context_polling(cx);
+        view
+    }
+
+    fn install_tab_passthrough(&mut self, cx: &mut Context<Self>) {
+        let focus = self.focus_handle.clone();
+        let weak = cx.entity().downgrade();
+        self.keystroke_sub = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key == "tab"
+                && window
+                    .focused(cx)
+                    .is_some_and(|focused| focused.contains(&focus, window))
+            {
+                if let Some(entity) = weak.upgrade() {
+                    entity.update(cx, |view, cx| {
+                        view.cursor_visible = true;
+                        view.scroll_to_bottom_for_input(cx);
+                        if event.keystroke.modifiers.shift {
+                            view.write_bytes(b"\x1b[Z");
+                        } else {
+                            view.write_bytes(b"\t");
+                        }
+                    });
+                }
+                cx.stop_propagation();
+            }
+        }));
+    }
+
+    /// Events from the `Term` and the PTY thread, handled on the UI thread.
+    fn spawn_event_loop(&self, mut rx: mpsc::UnboundedReceiver<Event>, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            while let Some(event) = rx.next().await {
+                if view
+                    .update(cx, |view, cx| view.handle_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::PtyWrite(text) => {
+                self.write_bytes(text.as_bytes());
+            }
+            Event::TextAreaSizeRequest(formatter) => {
+                if let Some(size) = self.current_window_size() {
+                    let seq = formatter(size);
+                    self.write_bytes(seq.as_bytes());
+                }
+            }
+            // New output was parsed into the `Term`.
+            Event::Wakeup => self.cursor_visible = true,
+            // The shell exited (the PTY thread has stopped).
+            Event::Exit => cx.emit(TerminalExited),
+            // A program asks for a palette color (OSC 4/10/11/12), e.g. Neovim or
+            // tmux detecting a dark background. Answer from what we draw with.
+            Event::ColorRequest(index, formatter) => {
+                let palette = Palette::new(self.term.lock().colors(), palette_for(self.theme));
+                self.write_bytes(formatter(palette.rgb_for_slot(index)).as_bytes());
+            }
+            // OSC 52 copy (tmux, vim, also over SSH).
+            Event::ClipboardStore(clipboard, text) => {
+                let item = ClipboardItem::new_string(text);
+                match clipboard {
+                    ClipboardType::Clipboard => cx.write_to_clipboard(item),
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    ClipboardType::Selection => cx.write_to_primary(item),
+                    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                    ClipboardType::Selection => cx.write_to_clipboard(item),
+                }
+            }
+            // OSC 52 paste is deliberately not answered: it would let any program
+            // (including one on a remote host) silently read the clipboard.
+            // alacritty refuses it by default too.
+            Event::ClipboardLoad(..) => {}
+            Event::Bell => self.ring_bell(cx),
+            Event::Title(title) => {
+                self.title = Some(title);
+            }
+            Event::ResetTitle => {
+                self.title = None;
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn ring_bell(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self.settings.bell == BellMode::Off
+            || self
+                .last_bell
+                .is_some_and(|last| now.duration_since(last) < BELL_MIN_INTERVAL)
+        {
+            return;
+        }
+        self.last_bell = Some(now);
+
+        if self.settings.bell.sound() {
+            cx.emit(TerminalBell);
+        }
+        if self.settings.bell.flash() {
+            self.flash_until = Some(now + BELL_FLASH_DURATION);
+            cx.notify();
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(BELL_FLASH_DURATION).await;
+                view.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn bell_flash_visible(&self) -> bool {
+        self.flash_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    fn start_cursor_blink(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(530))
+                .await;
+            let alive = view.update(cx, |view, cx| {
+                // No blinking (hence no redraws) while the window is in the
+                // background: an idle zzy then costs almost nothing.
+                if view.settings.cursor_blink && view.window_active {
+                    view.cursor_visible = !view.cursor_visible;
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn update_cell_metrics(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        if self.cell_metrics_measured {
+            return;
+        }
+
+        let text: SharedString = "W".into();
+        let runs = vec![TextRun {
+            len: text.len(),
+            font: font(self.settings.font_family.clone()),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+
+        if let Ok(lines) =
+            window
+                .text_system()
+                .shape_text(text, px(self.font_size), &runs, None, None)
+        {
+            if let Some(line) = lines.first() {
+                let measured_width: f32 = line.width().into();
+                let ascent: f32 = line.ascent().into();
+                let descent: f32 = line.descent().into();
+                let measured_height = ascent + descent;
+
+                if measured_width > 0.0 {
+                    self.cell_width = measured_width;
+                }
+                if measured_height > 0.0 {
+                    self.cell_height = measured_height * self.settings.line_height;
+                }
+
+                self.cell_metrics_measured = true;
+            }
+        }
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) {
+        if let Some(io) = &self.io {
+            io.write(bytes);
+        }
+    }
+
+    /// The output side of the session: feed transport bytes into it from a
+    /// background thread; call `exit` when the session ends.
+    pub fn output_sink(&self) -> OutputSink {
+        OutputSink::new(self.term.clone(), self.event_proxy.clone())
+    }
+
+    /// Attach session I/O after construction (the tab exists before the
+    /// transport finishes opening) and sync the pty to the current grid size.
+    pub fn attach_io(&mut self, io: Arc<dyn TerminalIo>) {
+        if let Some(size) = self.current_window_size() {
+            io.resize(size);
+        }
+        self.io = Some(io);
+    }
+
+    /// Show (or clear) an error line above the terminal content, e.g. the
+    /// ssh failure text after a session dies.
+    pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.error = error;
+        cx.notify();
+    }
+
+    /// Replace the highlight decorations. Keys are alacritty grid lines
+    /// (`Line.0`), so decorations stay on their text while scrolling.
+    pub fn set_highlight(&mut self, lines: HashMap<i32, Vec<HighlightSpan>>, cx: &mut Context<Self>) {
+        self.highlight = lines;
+        cx.notify();
+    }
+
+    /// The visible line texts, built exactly as the renderer builds them, plus
+    /// the grid line of the first one. The host matches highlight rules against
+    /// these and feeds the ranges back through `set_highlight`.
+    pub fn highlight_snapshot(&self) -> (i32, Vec<String>) {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let total_lines = grid.total_lines();
+        let screen_lines = grid.screen_lines();
+        let history = total_lines.saturating_sub(screen_lines);
+        let start = viewport_start(&term);
+        let cols = grid.columns();
+        let mut lines = Vec::with_capacity(screen_lines);
+        for line_idx in start..start + screen_lines {
+            let grid_line = alacritty_terminal::index::Line(line_idx as i32 - history as i32);
+            let mut text = String::with_capacity(cols);
+            for col in 0..cols {
+                let cell = &grid[grid_line][alacritty_terminal::index::Column(col)];
+                if cell.flags.contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                text.push(if cell.c == '\t' { ' ' } else { cell.c });
+                if let Some(extra) = cell.zerowidth() {
+                    text.extend(extra.iter());
+                }
+            }
+            lines.push(text);
+        }
+        (start as i32 - history as i32, lines)
+    }
+
+    fn record_bounds(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+        self.last_bounds = Some(bounds);
+        self.update_dimensions(bounds, cx);
+    }
+
+    fn update_dimensions(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+        let width: f32 = bounds.size.width.into();
+        let height: f32 = bounds.size.height.into();
+
+        let cols = (width / self.cell_width).floor().max(1.0) as usize;
+        let rows = (height / self.cell_height).floor().max(1.0) as usize;
+
+        if cols == self.cols && rows == self.rows {
+            return;
+        }
+
+        self.cols = cols;
+        self.rows = rows;
+        self.term.lock().resize(SimpleDimensions::new(cols, rows));
+        if let (Some(io), Some(size)) = (&self.io, self.current_window_size()) {
+            io.resize(size);
+        }
+
+        cx.notify();
+    }
+
+    fn current_window_size(&self) -> Option<WindowSize> {
+        if self.rows == 0 || self.cols == 0 {
+            return None;
+        }
+
+        Some(WindowSize {
+            num_lines: self.rows as u16,
+            num_cols: self.cols as u16,
+            cell_width: self.cell_width as u16,
+            cell_height: self.cell_height as u16,
+        })
+    }
+
+    pub(crate) fn scroll(&mut self, scroll: Scroll, cx: &mut Context<Self>) {
+        self.term.lock().scroll_display(scroll);
+        cx.notify();
+    }
+
+    fn scroll_to_bottom_for_input(&mut self, cx: &mut Context<Self>) {
+        self.scroll(Scroll::Bottom, cx);
+    }
+
+    pub fn tab_title(&self) -> String {
+        let program = self
+            .title
+            .as_deref()
+            .filter(|s| !s.is_empty() && !self.settings.ignore_program_title)
+            .unwrap_or(&self.program_name);
+        program.to_string()
+    }
+
+    /// Zoom this tab by `steps` points; 0 resets to the configured size.
+    pub(crate) fn zoom(&mut self, steps: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let (min, max) = (FONT_SIZE_RANGE.0 as f32, FONT_SIZE_RANGE.1 as f32);
+        self.zoom = if steps == 0.0 {
+            0.0
+        } else {
+            // Keep the offset within what the font size can reach, so zooming
+            // back doesn't first have to "unwind" clamped steps.
+            (self.zoom + steps).clamp(min - self.settings.font_size, max - self.settings.font_size)
+        };
+        self.refresh_font(window, cx);
+    }
+
+    /// Re-measure cells after a font change and resize the PTY to match.
+    fn refresh_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (min, max) = (FONT_SIZE_RANGE.0 as f32, FONT_SIZE_RANGE.1 as f32);
+        self.font_size = (self.settings.font_size + self.zoom).clamp(min, max);
+        self.cell_metrics_measured = false;
+        self.update_cell_metrics(window, cx);
+        if let Some(bounds) = self.last_bounds {
+            self.update_dimensions(bounds, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn apply_settings(
+        &mut self,
+        settings: &AppSettings,
+        theme: ThemeChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = std::mem::replace(&mut self.settings, settings.clone());
+        self.theme = theme;
+
+        if old.font_size != settings.font_size
+            || old.font_family != settings.font_family
+            || old.line_height != settings.line_height
+        {
+            self.refresh_font(window, cx);
+        }
+
+        if !settings.cursor_blink {
+            self.cursor_visible = true;
+        }
+
+        // The configured cursor is the terminal's *default* style: programs can
+        // still override it (DECSCUSR) and resetting goes back to this one.
+        let config = config_from_settings(settings);
+        let old_config = config_from_settings(&old);
+        if config.scrolling_history != old_config.scrolling_history
+            || config.default_cursor_style != old_config.default_cursor_style
+        {
+            self.term.lock().set_options(config);
+        }
+
+        cx.notify();
+    }
+}
+
+/// Index (from the top of the scrollback) of the first visible line:
+/// alacritty owns scrolling through its display offset.
+fn viewport_start<T>(term: &Term<T>) -> usize {
+    let grid = term.grid();
+    grid.total_lines()
+        .saturating_sub(grid.screen_lines())
+        .saturating_sub(grid.display_offset())
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EventListener for TerminalEventProxy {
+    fn send_event(&self, event: Event) {
+        let _ = self.tx.unbounded_send(event);
+    }
+}
+
+fn config_from_settings(settings: &AppSettings) -> Config {
+    Config {
+        scrolling_history: settings.scrollback,
+        default_cursor_style: ansi::CursorStyle {
+            shape: cursor_shape_from_settings(settings),
+            blinking: settings.cursor_blink,
+        },
+        ..Config::default()
+    }
+}
+
+fn cursor_shape_from_settings(settings: &AppSettings) -> ansi::CursorShape {
+    match settings.cursor_shape {
+        CursorShapeSetting::Beam => ansi::CursorShape::Beam,
+        CursorShapeSetting::Underline => ansi::CursorShape::Underline,
+        _ => ansi::CursorShape::Block,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ThemeChoice;
+
+    #[test]
+    fn answers_background_color_query() {
+        use crate::colors::{palette_for, rgba_hex, Palette};
+
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(10, 4),
+            TerminalEventProxy { tx },
+        );
+        ansi::Processor::<ansi::StdSyncHandler>::new().advance(&mut term, b"\x1b]11;?\x07");
+
+        let Some(Event::ColorRequest(index, formatter)) = rx.try_recv().ok() else {
+            panic!("expected a color request");
+        };
+        let theme = palette_for(ThemeChoice::Dracula);
+        let reply = formatter(Palette::new(term.colors(), theme).rgb_for_slot(index));
+
+        let bg = rgba_hex(theme.default_bg);
+        let hex = |v: f32| format!("{:02x}", (v * 255.0).round() as u8);
+        let expected = format!("rgb:{0}{0}/{1}{1}/{2}{2}", hex(bg.r), hex(bg.g), hex(bg.b));
+        assert!(
+            reply.contains(&expected),
+            "{reply:?} should contain {expected}"
+        );
+    }
+
+    #[test]
+    fn viewport_follows_alacritty_scrolling() {
+        let (tx, _rx) = mpsc::unbounded();
+        let config = Config {
+            scrolling_history: 100,
+            ..Config::default()
+        };
+        let mut term = Term::new(
+            config,
+            &SimpleDimensions::new(10, 4),
+            TerminalEventProxy { tx },
+        );
+        let mut parser = ansi::Processor::<ansi::StdSyncHandler>::new();
+        for n in 1..=10 {
+            parser.advance(&mut term, format!("{n}\r\n").as_bytes());
+        }
+        let first_visible = |term: &Term<TerminalEventProxy>| {
+            let start = viewport_start(term);
+            let snapshot = TerminalView::buffer_segments_for_term(
+                term,
+                ThemeChoice::Dracula,
+                false,
+                0.0,
+                start,
+                start + term.grid().screen_lines(),
+                None,
+                &HashMap::new(),
+            );
+            let text = |line: &Vec<CellRender>| {
+                line.iter()
+                    .map(|seg| seg.text.as_str())
+                    .collect::<String>()
+                    .trim()
+                    .to_string()
+            };
+            snapshot
+                .segments_by_line
+                .iter()
+                .map(text)
+                .collect::<Vec<_>>()
+        };
+
+        // At the bottom: the last lines and the empty prompt line.
+        assert_eq!(first_visible(&term), vec!["8", "9", "10", ""]);
+        // Scrolled back 3 lines: the view moves into the history.
+        term.scroll_display(Scroll::Delta(3));
+        assert_eq!(first_visible(&term), vec!["5", "6", "7", "8"]);
+        // New output keeps a scrolled-back view in place.
+        parser.advance(&mut term, b"11\r\n");
+        assert_eq!(first_visible(&term), vec!["5", "6", "7", "8"]);
+        term.scroll_display(Scroll::Bottom);
+        assert_eq!(first_visible(&term), vec!["9", "10", "11", ""]);
+    }
+
+    #[test]
+    fn maps_cursor_shape() {
+        assert_eq!(
+            cursor_shape_from_settings(&AppSettings {
+                cursor_shape: CursorShapeSetting::Block,
+                ..Default::default()
+            }),
+            ansi::CursorShape::Block
+        );
+        assert_eq!(
+            cursor_shape_from_settings(&AppSettings {
+                cursor_shape: CursorShapeSetting::Beam,
+                ..Default::default()
+            }),
+            ansi::CursorShape::Beam
+        );
+        assert_eq!(
+            cursor_shape_from_settings(&AppSettings {
+                cursor_shape: CursorShapeSetting::Underline,
+                ..Default::default()
+            }),
+            ansi::CursorShape::Underline
+        );
+    }
+}

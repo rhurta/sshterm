@@ -1,0 +1,238 @@
+# GPUI rewrite — implementation notes
+
+Status of the Rust + GPUI port of SSH Terminal Manager (the Tauri 2 + Svelte 5
+app remains in `src/`, `src-tauri/` and is untouched). Everything described
+here lives in the Cargo workspace at the repo root and is **uncommitted**.
+
+- **M1** (workspace shell, vault lock screen, local terminals, tabs, themes,
+  command console) — done, verified interactively.
+- **M2** (core SFTP / local-fs port, GPUI command console, connections tree,
+  drag & drop, tiling, identity colors, highlight, forwarding, jump hosts) —
+  done and verified with scripted UI input + screenshots, except the SFTP
+  dual-pane UI which is deferred.
+
+Run it:
+
+```sh
+cargo run -p sshterm-gpui            # debug (UI deps are opt-level 3, see below)
+cargo test -p sshterm-core -p sshterm-terminal
+cargo test -p sshterm-gpui --bin sshterm-gpui   # binary crate: needs --bin
+```
+
+`Cargo.toml` forces `opt-level = 3` for `gpui-pre`, `gpui-component`,
+`alacritty_terminal`, `rustybuzz`, `taffy`, `ttf-parser` in dev builds —
+without this, debug GPUI is unusably slow.
+
+## Workspace layout
+
+| Crate | Role |
+| --- | --- |
+| `crates/sshterm-core` | Headless domain: vault crypto/store, config, sessions, OpenSSH transport, SFTP, local filesystem, highlight rules, askpass, paths, logging. No UI deps. |
+| `crates/sshterm-terminal` | GPUI terminal view vendored from kivutar/zzy, with a pluggable I/O backend instead of a hardcoded local PTY. |
+| `crates/sshterm-gpui` | The app: workspace, connections tree, connection dialog, terminal panels, command console, lock screen, theme bridge. |
+
+`src-tauri` and `crates/gpui-terminal` are excluded from the workspace.
+
+### sshterm-core modules
+
+- `vault/`, `vault_service.rs`, `store/` — Argon2id-derived key,
+  ChaCha20-Poly1305 vault encryption (RustCrypto crates), TOML-backed
+  connection/folder store. `store::highlight_resolve(vault, connection_id)`
+  resolves folder-inherited highlight rule sets.
+- `session.rs` — prepares an SSH session: resolves jump chain, forwards
+  (`store::resolve_forwards`), identity, known-hosts path; enforces the jump
+  credential guards (below).
+- `transport/openssh.rs` — builds the `ssh.exe` command line, generates the
+  per-session `-F` config (ProxyJump hops, known-hosts with spaces), spawns
+  via `portable-pty`, askpass wiring. Also contains an independent-tunnel API
+  (`build_tunnel_command` / `spawn_tunnel_process`) that is **currently dead
+  code**: in the GPUI app forwards ride the session's ssh command
+  (`-L/-R/-D` + `ExitOnForwardFailure=yes`), there is no separate tunnel
+  process or title-bar tunnel status yet.
+- `sftp.rs`, `local_fs.rs` — ported from the Tauri backend (M2), UI pending.
+- `highlight.rs` — TOML rule sets → compiled `Matcher` (regex cache). Limits:
+  100 lines / 4096 bytes per line / 64 KiB sample / 32 sets / 500 matches per
+  rule. Scopes: `prompt`, `command`, `output`, `any`; char-offset ranges.
+- `askpass/` — helper executable + pipe protocol for password prompts.
+- `paths.rs` — portable deployment: config/vault/highlight dirs resolve next
+  to the executable (or the configured data dir), so an **existing vault from
+  the Svelte app can be opened** by placing the GPUI exe next to the same
+  `config/` folder, or pointing the lock screen at it.
+
+### sshterm-terminal (vendored)
+
+Vendored from <https://github.com/kivutar/zzy> — MIT, (c) 2026 Jean-André
+Santoni. Local changes (documented in `src/lib.rs` header):
+
+- local-shell `pty.rs` replaced by `backend.rs` (`TerminalIo` / `OutputSink`
+  traits) so the same view renders local PTYs and ssh sessions;
+- settings trimmed to terminal options; i18n routed through an English shim;
+- **highlight overlay added**: `HighlightSpan { start, end, fg, bg, bold }`,
+  `TerminalView::set_highlight(HashMap<i32, Vec<HighlightSpan>>)`,
+  `highlight_snapshot() -> (i32, Vec<String>)`.
+
+Line keys are stable grid lines (`line_idx - history_size`), so spans survive
+scrollback growth. `render.rs` applies per-cell char-range overrides **before**
+run-extend comparison; when spans overlap, later rules win
+(`spans.iter().rev().find(...)`).
+
+### sshterm-gpui modules
+
+- `workspace.rs` — panes/split tree, tab strips, drag & drop, focus, opening
+  connections/local shells into the targeted pane.
+- `connection_tree.rs` — folders with counts, identity color dots, lock icons
+  on protected rows, built-in **PowerShell** and **WSL** rows that cannot be
+  deleted, context menu (Connect, Edit…, Duplicate, New connection…, New
+  folder…, Rename…, Delete…).
+- `connection_dialog.rs` — sections General / Auth / Advanced / Jumps /
+  Tunnels / Highlight / Colors; jump-hop rows with disable/reorder/remove;
+  add-hop dropdown lists other saved connections (self excluded).
+- `terminal_panel.rs` — wraps `TerminalView`, owns the `HighlightLayer`
+  (snapshot-compare cache: re-matches only when the visible buffer changes)
+  and hex-color parsing for rule colors.
+- `console.rs` — command console (send-to targeting, broadcast confirmation).
+- `lock_screen.rs` — vault unlock, themed from `config.toml` before unlock.
+- `theme.rs` — maps the 7 persisted `AppTheme` ids (dark, light, nord, mocha,
+  macchiato, frappe, latte) to gpui-component theme mode + terminal
+  `ThemeChoice` palettes. Theme ids are persisted; never rename them.
+
+## Feature semantics worth knowing
+
+### Highlight
+
+- Rule sets are resolved **once at tab open** (folder inheritance included).
+  Editing a rule TOML affects newly opened tabs, not running ones.
+- Pipeline: core `Matcher` → panel `HighlightLayer::refresh` (skips work when
+  `highlight_snapshot()` is unchanged) → `set_highlight` → renderer overrides.
+- Local shells get no rule sets; only their own ANSI colors render.
+- Verified live: prompt/command/output scopes, IP/error rules, span stability
+  across scrollback paging and tab switches, no leakage between tabs.
+
+### Jump hosts
+
+- Hops are rendered into a generated per-session ssh config passed with `-F`;
+  disabled hops are skipped by `resolve_jump_chain`.
+- Guards (surfaced as tab errors):
+  - `jump_ambiguous_credentials` — `user@host` must be unique across hops and
+    target, because Windows askpass prompts omit the port and identical
+    identities would receive each other's passwords.
+  - `jump_key_auth_unsupported` — per-hop key paths are rejected (one askpass
+    identity per chain).
+- Chain auth uses the ssh-agent / default identity; passwords go through
+  askpass.
+
+### Windows ssh.exe quoting quirks (bugs found & fixed during E2E)
+
+1. **`-o` values must not contain literal quote characters.** ssh.exe fails
+   with `command-line line 0: invalid quotes`. `std::process::Command` escapes
+   `"` as `\"` and delivers literal quotes; bash-quoted args arrive unquoted
+   (CRT quote-toggle), which is why interactive probes misled us. Fix:
+   space-free known-hosts paths go on the command line verbatim
+   (`-o UserKnownHostsFile=C:/...`); paths **with spaces** move into the `-F`
+   config file, whose parser handles quoted paths correctly
+   (`session_config_needed` in `transport/openssh.rs`).
+2. **`-F` paths must use forward slashes.** ssh.exe re-spawns itself for
+   ProxyJump hops and strips backslashes from the config path
+   (`Can't open user config file C:Usersrodol...`). The `-F` argument is now
+   emitted with `\` → `/`.
+3. **MSYS ssh ≠ Windows OpenSSH.** Git Bash `/usr/bin/ssh` cannot talk to the
+   Windows ssh-agent named pipe; it silently offers only file identities.
+   Always use `/c/Windows/System32/OpenSSH/ssh.exe` (and `ssh-add.exe`,
+   `ssh-agent.exe`) when testing agent auth from a shell. In `cargo test`
+   launched from Git Bash, prepend that dir to `PATH` so the E2E tests resolve
+   the right `ssh`.
+
+### Forwarding
+
+Forwards are appended to the session ssh command (`-L/-R/-D`) with
+`ExitOnForwardFailure=yes`, so a failed bind kills the session with a visible
+error instead of silently continuing. Verified live: `127.0.0.1:8080`
+LISTENING owned by the ssh child, HTTP request forwarded through the remote
+box. Independent tunnels (no session) are not wired in the GPUI app yet.
+
+### Drag & drop / tiling
+
+- Tabs drag between panes (reorder on strip, move on body, split on edge) and
+  keep the terminal alive — sessions live in the workspace, not in pane state.
+- Connections drag from the tree onto a pane to open there.
+- Known quirk: dropping on empty workspace space appends a new pane at the
+  end rather than splitting the nearest one.
+
+## Testing
+
+### Unit suites (all green at time of writing)
+
+- `sshterm-core`: 187 tests (+4 ignored E2E, below).
+- `sshterm-terminal`: 31 tests, incl. `highlight_spans_split_runs_and_override_colors`.
+- `sshterm-gpui`: 11 tests (run with `--bin sshterm-gpui`).
+
+### Ignored E2E tests (`transport/openssh.rs`)
+
+`real_ssh_completes_a_jump_chain_with_a_fresh_known_hosts` — **verified
+green** against two temporary WSL sshd instances:
+
+```sh
+SSHTERM_E2E_HOP_PORT=22221 SSHTERM_E2E_TARGET_PORT=22222 SSHTERM_E2E_USER=root \
+PATH="/c/Windows/System32/OpenSSH:$PATH" \
+cargo test -p sshterm-core real_ssh_completes_a_jump_chain -- --ignored --nocapture
+```
+
+Fixture recipe (WSL, keys + configs in a temp dir `$D` visible as `/mnt/c/...`):
+
+1. `ssh-keygen -t ed25519` for hop host key, target host key, and a client key;
+   client pub → `$D/authorized_keys`.
+2. Two sshd configs: `Port 22221/22222`, `ListenAddress 127.0.0.1`,
+   `HostKey $D/{hop,target}_key`, `AuthorizedKeysFile $D/authorized_keys`,
+   `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `UsePAM no`,
+   `StrictModes no` (drvfs perms), `PidFile`, `LogLevel VERBOSE`, `-E logfile`.
+3. Start both with `wsl -u root -e /usr/sbin/sshd -f <conf> -E <log>`;
+   Windows reaches them via WSL2 localhost forwarding.
+4. Load the client key into the **Windows** agent
+   (`/c/Windows/System32/OpenSSH/ssh-add.exe $D/client_key`); the test sets
+   `key_path = None` so auth must go through the agent.
+5. Asserts: output contains `SSHTERM_E2E_OK` and the fresh known_hosts file
+   has exactly 2 lines (hop + target host keys).
+6. Cleanup: kill sshd via pidfiles, `ssh-add -d` **only** the scratch key,
+   remove `$D`.
+
+`real_ssh_password_hop_is_not_starved_by_agent_keys` — needs a
+password-auth sshd hop with `MaxAuthTries` lower than the agent key count;
+not run (no password fixture). Env vars documented in the test header.
+
+### Scripted UI verification
+
+Harness: `%LOCALAPPDATA%/Temp/sshterm-ui-test/uitest.ps1` (not in repo).
+Actions: `shot|keys|click|dblclick|rclick|drag|activate|rect`, SendKeys syntax,
+saves PNGs to the CWD. Verification screenshots from the highlight/jump-host
+sessions are archived in `%LOCALAPPDATA%/Temp/sshterm-ui-test/shots/`.
+Gotchas: kill `sshterm-gpui.exe` before rebuilding; background launches need
+long timeouts; delayed "exit code 1" task notifications are reaps of old
+killed launches, not new failures; if captures go black check the input
+desktop / screen saver.
+
+## Components used — authors & licenses
+
+| Component | Version | Author / project | License |
+| --- | --- | --- | --- |
+| gpui (`gpui-pre` snapshot of zed@f126950) | 0.3.14 | Zed Industries (Nathan Sobo et al.) | Apache-2.0 |
+| gpui-kit (facade: gpui + base + component + assets) | 0.11.0 | Longbridge (gpui-kit maintainers, huacnlee) | Apache-2.0 |
+| gpui-component (styled widget library) | 0.11.0 | Longbridge (huacnlee and contributors) | Apache-2.0 |
+| zzy terminal view (vendored into `sshterm-terminal`) | snapshot | Jean-André Santoni (kivutar) | MIT, (c) 2026 |
+| alacritty_terminal (VT parser / grid) | 0.25.1 | Alacritty project contributors | Apache-2.0 |
+| portable-pty (local shells, ssh spawn) | 0.9 | Wez Furlong / WezTerm project | MIT |
+| russh / russh-sftp (core SSH/SFTP protocol) | 0.65.2 / 3.0.1 | russh contributors (Eugeny et al.) | Apache-2.0 |
+| argon2, chacha20poly1305, hmac, sha1 (vault crypto) | — | RustCrypto project | MIT/Apache-2.0 |
+| Catppuccin palettes (mocha/macchiato/frappe/latte) | — | Catppuccin organization | MIT |
+| Nord palette | — | Sven Greb (arcticicestudio) | MIT |
+
+Local modifications to vendored code are listed in the
+`sshterm-terminal` section above; the vendored LICENSE is kept in
+`crates/sshterm-terminal/LICENSE`.
+
+## Deferred / not yet ported
+
+- SFTP dual-pane UI (core is ported and tested).
+- Scripts save/load/favorites; settings pane; WSL distro picker; highlight
+  rules tester UI; title-bar live tunnel status; independent tunnels.
+- The old Svelte app's docs (`docs/*.md`, `.agents/skills/sshterm-ui-design`)
+  describe the Tauri stack; this file is the reference for the GPUI port.

@@ -19,6 +19,7 @@ config.toml
 highlight/
 
 gpui-prototype
+/target
 /.impeccable/*
 /.agents/skills/impeccable/*
 /.github/*

@@ -1,0 +1,13 @@
+[package]
+name = "sshterm-terminal"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+description = "GPUI terminal view vendored from kivutar/zzy (MIT), with a pluggable I/O backend"
+
+[dependencies]
+gpui-kit.workspace = true
+alacritty_terminal = "0.25.1"
+futures = "0.3"
+serde.workspace = true
+url = "2"

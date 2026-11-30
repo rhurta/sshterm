@@ -1,0 +1,728 @@
+//! Command console: a multi-line input that sends a command to the open
+//! sessions selected in the target list.
+//!
+//! Target resolution mirrors the original Svelte console
+//! (`src/lib/broadcastTargets.ts`): duplicate session ids collapse, only
+//! connected sessions are candidates, and protected sessions are excluded
+//! from selected/all broadcasts unless the user opts in. Sends are
+//! sequential in target order so the output stays in the same order.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{Disableable, Selectable};
+use gpui_kit::{
+    div, px, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyBinding, KeyDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+};
+use sshterm_core::session::SessionManager;
+
+use crate::workspace::Workspace;
+
+gpui_kit::actions!(console, [SendCurrentLine]);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TargetMode {
+    #[default]
+    Active,
+    Selected,
+    All,
+}
+
+impl TargetMode {
+    fn label(self) -> &'static str {
+        match self {
+            TargetMode::Active => "Active",
+            TargetMode::Selected => "Selected",
+            TargetMode::All => "All",
+        }
+    }
+}
+
+/// One open terminal as the console sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleSession {
+    pub session_id: String,
+    pub name: String,
+    pub connected: bool,
+    pub protected: bool,
+    pub local: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TargetResolution {
+    pub targets: Vec<ConsoleSession>,
+    pub excluded_protected: usize,
+}
+
+pub fn resolve_targets(
+    sessions: &[ConsoleSession],
+    active_session_id: Option<&str>,
+    mode: TargetMode,
+    selected_session_ids: &HashSet<String>,
+    include_protected: bool,
+) -> TargetResolution {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        if seen.insert(session.session_id.clone()) {
+            unique.push(session.clone());
+        }
+    }
+    let connected: Vec<ConsoleSession> = unique.into_iter().filter(|s| s.connected).collect();
+
+    if mode == TargetMode::Active {
+        // Active mode is a deliberate single-session action, so the protected
+        // flag does not filter it out.
+        return TargetResolution {
+            targets: connected
+                .into_iter()
+                .filter(|s| active_session_id == Some(s.session_id.as_str()))
+                .collect(),
+            excluded_protected: 0,
+        };
+    }
+
+    let selected: Vec<ConsoleSession> = if mode == TargetMode::All {
+        connected
+    } else {
+        connected
+            .into_iter()
+            .filter(|s| selected_session_ids.contains(&s.session_id))
+            .collect()
+    };
+    let excluded_protected = if include_protected {
+        0
+    } else {
+        selected.iter().filter(|s| s.protected).count()
+    };
+    TargetResolution {
+        targets: if include_protected {
+            selected
+        } else {
+            selected.into_iter().filter(|s| !s.protected).collect()
+        },
+        excluded_protected,
+    }
+}
+
+/// Local shells need carriage returns; SSH transports pass text through as is.
+pub fn local_payload(text: &str) -> String {
+    let mut out = text.replace("\r\n", "\r").replace('\n', "\r");
+    if !out.ends_with('\r') {
+        out.push('\r');
+    }
+    out
+}
+
+/// Remote shells execute on a line feed, so the draft always ends with exactly
+/// one; without it the command sits in the remote readline buffer.
+pub fn remote_payload(text: &str) -> String {
+    let mut out = text.replace("\r\n", "\n").replace('\r', "\n");
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    out.push('\n');
+    out
+}
+
+struct PendingSend {
+    text: String,
+    targets: Vec<ConsoleSession>,
+}
+
+/// The line the caret sits on, without its line break. `cursor` is a byte
+/// offset, as reported by the input state.
+pub fn line_at(draft: &str, cursor: usize) -> &str {
+    let cursor = cursor.min(draft.len());
+    let start = draft[..cursor].rfind(['\n', '\r']).map_or(0, |ix| ix + 1);
+    let end = draft[cursor..].find(['\n', '\r']).map_or(draft.len(), |ix| cursor + ix);
+    &draft[start..end]
+}
+
+pub struct ConsolePanel {
+    workspace: WeakEntity<Workspace>,
+    sessions: Arc<SessionManager>,
+    editor: Entity<TextareaState>,
+    mode: TargetMode,
+    selected: HashSet<String>,
+    include_protected: bool,
+    confirm_multi: bool,
+    pending: Option<PendingSend>,
+    status: SharedString,
+    status_error: bool,
+    sending: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ConsolePanel {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        workspace: WeakEntity<Workspace>,
+        sessions: Arc<SessionManager>,
+        confirm_multi: bool,
+    ) -> Self {
+        let editor = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("Type a command…")
+        });
+        // The input's own `shift-enter` binding inserts a newline before any
+        // event reaches us. Shadowing it inside the console keeps the draft
+        // untouched, like the original console's preventDefault.
+        cx.bind_keys([KeyBinding::new(
+            "shift-enter",
+            SendCurrentLine,
+            Some("CommandConsole > Input"),
+        )]);
+        let mut this = Self {
+            workspace,
+            sessions,
+            editor: editor.clone(),
+            mode: TargetMode::default(),
+            selected: HashSet::new(),
+            include_protected: false,
+            confirm_multi,
+            pending: None,
+            status: SharedString::default(),
+            status_error: false,
+            sending: false,
+            _subscriptions: Vec::new(),
+        };
+        this._subscriptions.push(cx.subscribe(
+            &editor,
+            |this, _, event: &InputEvent, cx| this.on_input_event(event, cx),
+        ));
+        this
+    }
+
+    pub fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn on_input_event(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        // Ctrl+Enter never inserts a newline; while a confirmation is up it
+        // accepts it instead of queueing a second send.
+        if let InputEvent::PressEnter { secondary: true, .. } = event {
+            if self.pending.is_some() {
+                self.confirm_pending(cx);
+            } else {
+                self.send_draft(cx);
+            }
+        }
+    }
+
+    fn on_send_current_line(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            self.confirm_pending(cx);
+        } else {
+            self.send_current_line(cx);
+        }
+    }
+
+    fn confirm_pending(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending.take() {
+            self.send_now(pending.text, pending.targets, cx);
+        }
+    }
+
+    fn cancel_pending(&mut self, cx: &mut Context<Self>) {
+        if self.pending.take().is_some() {
+            self.status_error = false;
+            self.status = "Send cancelled.".into();
+            cx.notify();
+        }
+    }
+
+    /// The whole draft, as Ctrl+Enter and the Send button send it.
+    fn send_draft(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.maybe_send(text, cx);
+    }
+
+    /// Shift+Enter: send the line under the caret. The draft and the caret are
+    /// left exactly as they were, like the original console.
+    fn send_current_line(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let draft = editor.value();
+        let cursor = editor.cursor();
+        let line = line_at(&draft, cursor).to_string();
+        if line.trim().is_empty() {
+            return;
+        }
+        self.maybe_send(line, cx);
+    }
+
+    fn current_resolution(&self, cx: &App) -> TargetResolution {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return TargetResolution::default();
+        };
+        let ws = workspace.read(cx);
+        let sessions = ws.console_sessions(cx);
+        let active = ws.active_session_id(cx);
+        resolve_targets(
+            &sessions,
+            active.as_deref(),
+            self.mode,
+            &self.selected,
+            self.include_protected,
+        )
+    }
+
+    fn maybe_send(&mut self, text: String, cx: &mut Context<Self>) {
+        let resolution = self.current_resolution(cx);
+        if resolution.targets.is_empty() {
+            self.status_error = true;
+            self.status = "No connected session is targeted.".into();
+            cx.notify();
+            return;
+        }
+        let trimmed = text.trim_end_matches(['\n', '\r']);
+        let lines = trimmed.split('\n').count();
+        let multi_target = resolution.targets.len() > 1;
+        if lines > 1 || (multi_target && self.confirm_multi) {
+            self.status_error = false;
+            self.status = if multi_target {
+                format!("Confirm broadcast to {} sessions.", resolution.targets.len()).into()
+            } else {
+                format!("Confirm {} lines.", lines).into()
+            };
+            self.pending = Some(PendingSend { text, targets: resolution.targets });
+            cx.notify();
+        } else {
+            self.send_now(text, resolution.targets, cx);
+        }
+    }
+
+    fn send_now(&mut self, text: String, targets: Vec<ConsoleSession>, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.sending = true;
+        self.status_error = false;
+        let count = targets.len();
+        self.status = format!("Sending to {count} session{}...", plural(count)).into();
+        cx.notify();
+
+        let sessions = Arc::clone(&self.sessions);
+        cx.spawn(async move |this, cx| {
+            let mut sent = 0usize;
+            let mut errors: Vec<String> = Vec::new();
+            for target in targets {
+                let payload = if target.local {
+                    local_payload(&text)
+                } else {
+                    remote_payload(&text)
+                };
+                match sessions.write(&target.session_id, payload.as_bytes()).await {
+                    Ok(()) => sent += 1,
+                    Err(error) => errors.push(format!("{}: {error}", target.name)),
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.sending = false;
+                if errors.is_empty() {
+                    this.status_error = false;
+                    this.status =
+                        format!("Sent to {sent} session{}.", plural(sent)).into();
+                } else {
+                    this.status_error = true;
+                    this.status = format!(
+                        "Sent to {sent}; failed on {}: {}",
+                        errors.len(),
+                        errors.join("; ")
+                    )
+                    .into();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+impl Render for ConsolePanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(workspace) = self.workspace.upgrade() else {
+            return div().into_any_element();
+        };
+        let ws = workspace.read(cx);
+        let sessions = ws.console_sessions(cx);
+        let active = ws.active_session_id(cx);
+
+        let resolution = resolve_targets(
+            &sessions,
+            active.as_deref(),
+            self.mode,
+            &self.selected,
+            self.include_protected,
+        );
+        let target_ids: HashSet<String> =
+            resolution.targets.iter().map(|s| s.session_id.clone()).collect();
+        let target_count = resolution.targets.len();
+        let has_protected = sessions.iter().any(|s| s.protected && s.connected);
+        let can_send = !self.sending && !target_ids.is_empty();
+
+        let mut header = h_flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .h(px(32.))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted_foreground)
+                    .child("SEND TO"),
+            );
+        for mode in [TargetMode::Active, TargetMode::Selected, TargetMode::All] {
+            header = header.child(
+                Button::new(("console-mode", mode as usize))
+                    .small()
+                    .ghost()
+                    .selected(self.mode == mode)
+                    .label(mode.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.mode = mode;
+                        cx.notify();
+                    })),
+            );
+        }
+        header = header
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(if target_count == 0 {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(format!(
+                        "{target_count} target{}{}",
+                        plural(target_count),
+                        if resolution.excluded_protected > 0 {
+                            format!(" ({} protected hidden)", resolution.excluded_protected)
+                        } else {
+                            String::new()
+                        }
+                    )),
+            )
+            .child(div().flex_1());
+        if has_protected && self.mode != TargetMode::Active {
+            header = header.child(
+                Button::new("console-include-protected")
+                    .small()
+                    .ghost()
+                    .selected(self.include_protected)
+                    .icon(if self.include_protected {
+                        IconName::Eye
+                    } else {
+                        IconName::EyeOff
+                    })
+                    .label("Include protected")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.include_protected = !this.include_protected;
+                        cx.notify();
+                    })),
+            );
+        }
+        header = header.child(
+            Button::new("console-send")
+                .primary()
+                .small()
+                .icon(IconName::ArrowUp)
+                .label("Send")
+                .disabled(!can_send)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.send_draft(cx);
+                    this.focus_editor(window, cx);
+                })),
+        );
+
+        let mut list = v_flex()
+            .w(px(200.))
+            .h_full()
+            .py_1()
+            .overflow_y_scrollbar()
+            .border_r_1()
+            .border_color(theme.border);
+        if sessions.is_empty() {
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child("No open sessions."),
+            );
+        }
+        for (ix, session) in sessions.iter().enumerate() {
+            let checked = target_ids.contains(&session.session_id);
+            let is_active = active.as_deref() == Some(session.session_id.as_str());
+            let mut row = h_flex()
+                .id(("console-target", ix))
+                .items_center()
+                .gap_2()
+                .mx_1()
+                .px_2()
+                .py_1()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_size(px(12.));
+            if checked {
+                row = row.bg(theme.accent.opacity(0.15));
+            }
+            if is_active {
+                row = row.font_weight(gpui_kit::FontWeight::SEMIBOLD);
+            }
+            if !session.connected {
+                row = row.opacity(0.5);
+            }
+            row = row
+                .child(
+                    Icon::new(if checked { IconName::Check } else { IconName::SquareTerminal })
+                        .size_3()
+                        .text_color(if checked { theme.accent } else { theme.muted_foreground }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(if is_active {
+                            theme.accent
+                        } else {
+                            theme.foreground
+                        })
+                        .child(session.name.clone()),
+                );
+            if session.protected {
+                row = row.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(theme.warning)
+                        .child("protected"),
+                );
+            }
+            let sid = session.session_id.clone();
+            list = list.child(row.on_click(cx.listener(move |this, _, _, cx| {
+                this.mode = TargetMode::Selected;
+                if !this.selected.remove(&sid) {
+                    this.selected.insert(sid.clone());
+                }
+                cx.notify();
+            })));
+        }
+
+        let mut right = v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .child(
+                v_flex().flex_1().min_h_0().px_2().pt_1().child(
+                    Textarea::new(&self.editor)
+                        .flex_1()
+                        .min_h_0()
+                        .text_size(px(12.))
+                        .aria_label("Command input"),
+                ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(24.))
+                    .px_3()
+                    .text_size(px(11.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_color(if self.status_error {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(self.status.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(if self.pending.is_some() {
+                                "Ctrl+Enter / Shift+Enter confirm · Esc cancel"
+                            } else {
+                                "Ctrl+Enter send · Shift+Enter send line"
+                            }),
+                    ),
+            );
+
+        if let Some(pending) = &self.pending {
+            let lines = pending.text.trim_end_matches(['\n', '\r']).split('\n').count();
+            let targets = pending.targets.len();
+            let message = if targets > 1 {
+                format!("Broadcast {lines} line{} to {targets} sessions?", plural(lines))
+            } else {
+                format!(
+                    "Send {lines} line{} to \"{}\"?",
+                    plural(lines),
+                    pending.targets.first().map(|t| t.name.as_str()).unwrap_or("session")
+                )
+            };
+            right = right
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .bg(theme.warning.opacity(0.12))
+                        .border_t_1()
+                        .border_color(theme.warning)
+                        .child(Icon::new(IconName::TriangleAlert).size_3().text_color(theme.warning))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.))
+                                .text_color(theme.warning)
+                                .child(message),
+                        )
+                        .child(
+                            Button::new("console-confirm")
+                                .primary()
+                                .small()
+                                .label("Send")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_pending(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("console-cancel")
+                                .ghost()
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_pending(cx);
+                                })),
+                        ),
+                );
+        }
+
+        v_flex()
+            .id("console-root")
+            .key_context("CommandConsole")
+            .size_full()
+            .bg(theme.secondary)
+            .on_action(cx.listener(|this, _: &SendCurrentLine, _, cx| {
+                this.on_send_current_line(cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.pending.is_some() {
+                    this.cancel_pending(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(header)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(list)
+                    .child(right),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, connected: bool, protected: bool) -> ConsoleSession {
+        ConsoleSession {
+            session_id: id.to_string(),
+            name: id.to_string(),
+            connected,
+            protected,
+            local: false,
+        }
+    }
+
+    fn ids(resolution: &TargetResolution) -> Vec<&str> {
+        resolution.targets.iter().map(|s| s.session_id.as_str()).collect()
+    }
+
+    #[test]
+    fn active_mode_targets_only_the_active_connected_session() {
+        let sessions = vec![session("a", true, false), session("b", true, true)];
+        let resolution =
+            resolve_targets(&sessions, Some("b"), TargetMode::Active, &HashSet::new(), false);
+        assert_eq!(ids(&resolution), vec!["b"]);
+        assert_eq!(resolution.excluded_protected, 0);
+        let none = resolve_targets(&sessions, None, TargetMode::Active, &HashSet::new(), true);
+        assert!(none.targets.is_empty());
+    }
+
+    #[test]
+    fn all_mode_skips_disconnected_and_hides_protected_until_opted_in() {
+        let sessions = vec![
+            session("a", true, false),
+            session("b", false, false),
+            session("c", true, true),
+        ];
+        let hidden = resolve_targets(&sessions, None, TargetMode::All, &HashSet::new(), false);
+        assert_eq!(ids(&hidden), vec!["a"]);
+        assert_eq!(hidden.excluded_protected, 1);
+        let shown = resolve_targets(&sessions, None, TargetMode::All, &HashSet::new(), true);
+        assert_eq!(ids(&shown), vec!["a", "c"]);
+        assert_eq!(shown.excluded_protected, 0);
+    }
+
+    #[test]
+    fn selected_mode_respects_selection_and_dedupes() {
+        let sessions = vec![
+            session("a", true, false),
+            session("a", true, false),
+            session("b", true, false),
+        ];
+        let selected: HashSet<String> = ["a".to_string(), "missing".to_string()].into();
+        let resolution =
+            resolve_targets(&sessions, None, TargetMode::Selected, &selected, false);
+        assert_eq!(ids(&resolution), vec!["a"]);
+    }
+
+    #[test]
+    fn local_payload_uses_carriage_returns() {
+        assert_eq!(local_payload("dir\ncd .."), "dir\rcd ..\r");
+        assert_eq!(local_payload("dir\r\n"), "dir\r");
+        assert_eq!(local_payload("dir"), "dir\r");
+    }
+
+    #[test]
+    fn remote_payload_ends_with_one_line_feed() {
+        assert_eq!(remote_payload("ls -la"), "ls -la\n");
+        assert_eq!(remote_payload("ls -la\r\n"), "ls -la\n");
+        assert_eq!(remote_payload("cd /tmp\nls\n\n"), "cd /tmp\nls\n");
+    }
+
+    #[test]
+    fn line_at_picks_the_line_under_the_caret() {
+        assert_eq!(line_at("ls -la", 6), "ls -la");
+        assert_eq!(line_at("ls -la", 0), "ls -la");
+        assert_eq!(line_at("cd /tmp\nls -la\n", 8), "ls -la");
+        assert_eq!(line_at("cd /tmp\nls -la\n", 7), "cd /tmp");
+        assert_eq!(line_at("cd /tmp\r\nls", 9), "ls");
+        assert_eq!(line_at("", 0), "");
+        assert_eq!(line_at("a\n\nb", 2), "");
+    }
+}
