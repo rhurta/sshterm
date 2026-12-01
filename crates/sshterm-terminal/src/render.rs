@@ -337,8 +337,15 @@ impl Render for TerminalView {
                 canvas(
                     {
                         let view = view.clone();
-                        move |bounds, _, cx| {
+                        move |bounds, window, cx| {
                             view.update(cx, |view, cx| view.record_bounds(bounds, cx));
+                            // A notify raised during a draw only marks the view
+                            // dirty without scheduling a frame; defer it so the
+                            // frame with the new row count is actually drawn.
+                            let view = view.clone();
+                            window.defer(cx, move |_, cx| {
+                                view.update(cx, |_, cx| cx.notify());
+                            });
                         }
                     },
                     |_, _, _, _| {},

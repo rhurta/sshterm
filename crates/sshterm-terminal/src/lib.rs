@@ -515,7 +515,13 @@ impl TerminalView {
                     self.cell_width = measured_width;
                 }
                 if measured_height > 0.0 {
-                    self.cell_height = measured_height * self.settings.line_height;
+                    // Snap the row height up to a whole device pixel. Layout
+                    // paints rows on whole pixels, so a fractional height
+                    // (e.g. 17.56 -> 18) makes the painted grid taller than
+                    // `rows * cell_height` and clips the last row(s).
+                    let scale = window.scale_factor().max(1.0);
+                    let raw = measured_height * self.settings.line_height;
+                    self.cell_height = ((raw * scale).ceil() / scale).max(1.0);
                 }
 
                 self.cell_metrics_measured = true;
