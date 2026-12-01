@@ -7,14 +7,17 @@ here lives in the Cargo workspace at the repo root.
 - **M1** (workspace shell, vault lock screen, local terminals, tabs, themes,
   command console) — done, verified interactively.
 - **M2** (core SFTP / local-fs port, SFTP dual-pane UI, GPUI command console,
-  connections tree, drag & drop, tiling, identity colors, highlight,
-  forwarding, jump hosts) — done and verified with scripted UI input +
-  screenshots.
+  connections tree, drag & drop, tiling, identity-color editing and tree tints,
+  highlight, forwarding, jump hosts) — done and verified with scripted UI
+  input + screenshots. Identity colors also resolve through inherited folder
+  colors and mark connection tabs with a slim color bar beside the title while
+  tinting terminal backgrounds.
 - **Settings dialog** — ported with live search, theme and terminal preference
   updates, background image and opacity, startup window backdrop, the global
   highlight-rule tester, config persistence, shortcut help, and session-log
-  controls. Remaining saved-but-inactive settings and other Tauri gaps are in the
-  [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
+  controls. Windows close-to-tray behavior and tray restore/exit are implemented
+  and manually verified. Remaining settings gaps and other Tauri differences are
+  in the [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
 
 Run it:
 
@@ -228,11 +231,11 @@ box. Independent tunnels (no session) are not wired in the GPUI app yet.
 
 ## Testing
 
-### Unit suites (all green at time of writing)
+### Unit suites (most recently verified)
 
-- `sshterm-core`: 187 tests (+4 ignored E2E, below).
-- `sshterm-terminal`: 31 tests, incl. `highlight_spans_split_runs_and_override_colors`.
-- `sshterm-gpui`: 11 tests (run with `--bin sshterm-gpui`).
+- `sshterm-core`: 188 passed, 4 ignored E2E tests (below).
+- `sshterm-terminal`: 33 passed, 1 ignored.
+- `sshterm-gpui`: 25 passed (run with `--locked`).
 
 ### Ignored E2E tests (`transport/openssh.rs`)
 
@@ -299,8 +302,16 @@ Local modifications to vendored code are listed in the
 
 ## Deferred / not yet ported
 
-- WSL distro picker; title-bar live tunnel status and independent tunnels;
-  other Tauri UI gaps tracked in the
-  [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
+- Settings: English/Spanish localization across GPUI screens and expanded
+  terminal diagnostics (buffer and redraw events). Independent-tunnel shutdown
+  on vault lock depends on porting the independent tunnel manager.
+- Workspace / connection management: selected-connection properties pane,
+  import/export flows, and WSL distribution discovery/selection.
+- Tunnels / application shell: independent tunnel manager and lifecycle status,
+  title-bar tunnel status, and confirmation of native window size/position
+  persistence. The separate-password scripts-library unlock path is also
+  unported.
+- See the [Tauri parity checklist](./gpui-tauri-parity-checklist.md) for the
+  complete pending list and agreed implementation order.
 - The old Svelte app's docs (`docs/*.md`, `.agents/skills/sshterm-ui-design`)
   describe the Tauri stack; this file is the reference for the GPUI port.

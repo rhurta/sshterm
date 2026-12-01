@@ -155,6 +155,16 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+fn parse_identity_color(value: &str) -> Option<gpui_kit::Hsla> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16)
+        .ok()
+        .map(|value| gpui_kit::rgb(value).into())
+}
+
 fn terminal_app_settings(config: &Config, active_backdrop: WindowBackdrop) -> AppSettings {
     let background_opacity = if appearance::has_backdrop(&config.appearance, active_backdrop) {
         f32::from(config.appearance.terminal_opacity.clamp(20, 100)) / 100.
@@ -642,6 +652,19 @@ impl Workspace {
             }
             OpenRequest::Local(shell) => (shell.tab_name().into(), true, false, None, Vec::new()),
         };
+        let identity_color = connection_id
+            .as_deref()
+            .and_then(|id| {
+                let guard = vault_service::lock_state(&self.vault);
+                let vault = guard.as_ref()?;
+                let connection = store::find(vault, id)?;
+                store::tree::resolve_identity_color(
+                    &vault.data.tree,
+                    id,
+                    connection.identity_color.as_deref(),
+                )
+            })
+            .and_then(|value| parse_identity_color(&value));
         let workspace = cx.entity().downgrade();
         let sessions = Arc::clone(&self.sessions);
         let rt = self.rt.clone();
@@ -657,9 +680,10 @@ impl Workspace {
                 workspace,
             )
         });
-        panel.update(cx, |panel, _| {
+        panel.update(cx, |panel, cx| {
             panel.set_origin(local, protected, connection_id);
             panel.set_highlight_rules(&highlight_sets);
+            panel.set_identity_color(identity_color, cx);
         });
         self.panels.push(panel.downgrade());
 

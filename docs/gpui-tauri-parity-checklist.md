@@ -15,7 +15,8 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   the active backdrop.
 - [x] Implement close-to-tray behavior and a tray icon/menu on Windows. The
   tray menu restores the window or exits the app; other platforms still close
-  normally.
+  normally. Manually verified on the rebuilt Windows app: close-to-tray,
+  tray-menu restore, double-click restore, Exit, and close with the option off.
 - [ ] Expand GPUI diagnostic coverage to match Tauri's terminal lifecycle,
   buffer, and redraw events. Session start/end and PTY resize request/result
   events are logged when enabled; terminal text and IDs are excluded.
@@ -28,6 +29,12 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 
 ## Workspace and connection management
 
+- [x] Apply connection identity colors to workspace tabs and terminal
+  backgrounds, including inherited folder colors, while preserving readable
+  contrast and terminal opacity. GPUI resolves explicit or inherited colors
+  when opening a connection, shows a slim color marker beside the tab title,
+  and blends a subtle tint into the terminal background before applying
+  terminal opacity. Local shells have no marker or background tint.
 - [ ] Add the selected-connection properties pane with searchable, inline
   editing of all saved connection parameters; GPUI currently edits through a
   modal dialog.
@@ -50,6 +57,19 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 - [ ] Support unlocking a scripts library protected by a password different
   from the vault password. The GPUI scripts save/load/favorites workflows are
   present, but this unlock path is not ported.
+
+## Agreed implementation order
+
+1. **Finish settings gaps:** add English/Spanish localization and complete
+   terminal diagnostic coverage. Stop-independent-tunnels-on-lock depends on
+   the independent tunnel manager.
+2. **Apply connection colors:** show identity colors beside tabs and in
+   terminal backgrounds, with readable contrast and correct opacity behavior.
+3. **Workspace and connection management:** add the selected-connection
+   properties pane, import/export flows, and WSL distribution selection.
+4. **Tunnels and application shell:** port the independent tunnel manager and
+   lifecycle status, expose live tunnel status in the title bar, and confirm
+   whether native window size/position persistence is required.
 
 ## Settings already working in GPUI
 

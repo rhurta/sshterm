@@ -11,6 +11,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled,
@@ -38,6 +39,7 @@ pub struct TerminalPanel {
     local: bool,
     protected: bool,
     connection_id: Option<String>,
+    identity_color: Option<gpui_kit::Hsla>,
     exited: bool,
     is_active: bool,
     highlight: HighlightLayer,
@@ -84,6 +86,7 @@ impl TerminalPanel {
             local: false,
             protected: false,
             connection_id: None,
+            identity_color: None,
             exited: false,
             is_active: false,
             highlight: HighlightLayer {
@@ -125,6 +128,14 @@ impl TerminalPanel {
         self.local = local;
         self.protected = protected;
         self.connection_id = connection_id;
+    }
+
+    pub fn set_identity_color(&mut self, color: Option<gpui_kit::Hsla>, cx: &mut Context<Self>) {
+        self.identity_color = color;
+        let tint = color.map(|color| gpui_kit::Rgba::from(color));
+        self.view
+            .update(cx, |view, cx| view.set_identity_tint(tint, cx));
+        cx.notify();
     }
 
     /// Rule sets are resolved once at open (folder inheritance included) and
@@ -222,16 +233,22 @@ impl Panel for TerminalPanel {
         } else {
             (theme.muted_foreground, gpui_kit::FontWeight::NORMAL)
         };
-        gpui_kit::component::h_flex()
+        let title = gpui_kit::component::h_flex()
+            .flex_1()
+            .h_full()
             .items_center()
             .gap_1p5()
+            .when_some(self.identity_color, |this, color| {
+                this.child(div().w(px(3.)).h(px(16.)).rounded_full().bg(color))
+            })
             .child(div().size(px(6.)).rounded_full().bg(dot))
             .child(
                 div()
                     .text_color(fg)
                     .font_weight(weight)
                     .child(self.name.clone()),
-            )
+            );
+        title
     }
 
     fn inner_padding(&self, _: &App) -> bool {

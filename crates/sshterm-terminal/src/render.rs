@@ -195,6 +195,15 @@ impl Render for TerminalView {
         let cursor_position = buffer.cursor_position.filter(|_| self.cursor_visible);
         let cell_height = self.cell_height;
         let mut terminal_background = theme_background(self.theme);
+        if let Some(tint) = self.identity_tint {
+            // A restrained blend keeps the terminal palette legible while
+            // making the connection identity visible. Apply opacity after
+            // blending so the configured terminal opacity remains effective.
+            let weight = 0.14;
+            terminal_background.r = terminal_background.r * (1.0 - weight) + tint.r * weight;
+            terminal_background.g = terminal_background.g * (1.0 - weight) + tint.g * weight;
+            terminal_background.b = terminal_background.b * (1.0 - weight) + tint.b * weight;
+        }
         terminal_background.a *= self.settings.background_opacity.clamp(0.2, 1.0);
         let view = cx.entity();
 

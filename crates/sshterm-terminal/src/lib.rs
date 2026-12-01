@@ -57,6 +57,8 @@ pub struct TerminalView {
     /// The color theme in use: the dark or light one from `settings`,
     /// resolved by the window (which knows the desktop's preference).
     theme: ThemeChoice,
+    /// Subtle per-connection identity tint for the default terminal surface.
+    identity_tint: Option<Rgba>,
     /// Effective font size: `settings.font_size` plus this tab's zoom.
     font_size: f32,
     /// Per-tab zoom offset in points (Ctrl+=/-/0, Ctrl+scroll); not saved.
@@ -281,6 +283,7 @@ impl TerminalView {
             cols: render::DEFAULT_COLS,
             settings: settings.clone(),
             theme,
+            identity_tint: None,
             font_size,
             zoom: 0.0,
             cell_width: render::DEFAULT_CELL_WIDTH,
@@ -710,6 +713,12 @@ impl TerminalView {
 
     pub fn set_background_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
         self.settings.background_opacity = opacity.clamp(0.2, 1.0);
+        cx.notify();
+    }
+
+    /// Applies a connection identity color to the default terminal background.
+    pub fn set_identity_tint(&mut self, tint: Option<Rgba>, cx: &mut Context<Self>) {
+        self.identity_tint = tint;
         cx.notify();
     }
 }
