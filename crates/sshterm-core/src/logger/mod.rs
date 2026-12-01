@@ -17,11 +17,84 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use chrono::{DateTime, Local};
 
 use crate::config::{Config, LogMode};
 use crate::paths;
+
+const MAX_DEBUG_LOG_BYTES: u64 = 2 * 1024 * 1024;
+static DEBUG_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy)]
+pub(crate) enum DebugEvent {
+    SessionStarted { local: bool },
+    SessionEnded { local: bool },
+    TerminalResizeRequested { cols: u16, rows: u16 },
+    TerminalResizeCompleted { cols: u16, rows: u16 },
+    TerminalResizeFailed { cols: u16, rows: u16 },
+}
+
+impl DebugEvent {
+    fn as_line(self) -> String {
+        match self {
+            Self::SessionStarted { local: false } => "session.created transport=ssh".into(),
+            Self::SessionStarted { local: true } => "session.created transport=local".into(),
+            Self::SessionEnded { local: false } => "session.ended transport=ssh".into(),
+            Self::SessionEnded { local: true } => "session.ended transport=local".into(),
+            Self::TerminalResizeRequested { cols, rows } => {
+                format!("terminal.resize.request cols={cols} rows={rows}")
+            }
+            Self::TerminalResizeCompleted { cols, rows } => {
+                format!("terminal.resize.complete cols={cols} rows={rows}")
+            }
+            Self::TerminalResizeFailed { cols, rows } => {
+                format!("terminal.resize.error cols={cols} rows={rows}")
+            }
+        }
+    }
+}
+
+/// Writes allowlisted diagnostic events only when opted in. Event payloads are
+/// deliberately typed so terminal text, credentials, and arbitrary user input
+/// cannot reach this log.
+pub(crate) fn append_debug_event(event: DebugEvent) -> Result<(), String> {
+    if !Config::load(&paths::config_path()).debug_logging {
+        return Ok(());
+    }
+    append_debug_event_in(&paths::logs_dir(), event)
+}
+
+fn append_debug_event_in(dir: &Path, event: DebugEvent) -> Result<(), String> {
+    let _guard = DEBUG_LOG_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let path = dir.join("debug.log");
+    if std::fs::metadata(&path)
+        .map(|metadata| metadata.len() >= MAX_DEBUG_LOG_BYTES)
+        .unwrap_or(false)
+    {
+        let previous = dir.join("debug.log.1");
+        match std::fs::remove_file(&previous) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        std::fs::rename(&path, &previous).map_err(|error| error.to_string())?;
+    }
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
+    writeln!(file, "{timestamp} {}", event.as_line()).map_err(|error| error.to_string())
+}
 
 /// Replaces characters that are illegal or awkward in Windows file names.
 fn sanitize(name: &str) -> String {
@@ -34,8 +107,17 @@ fn sanitize(name: &str) -> String {
         })
         .collect();
     // Windows does not allow names ending in a dot or a space.
-    let trimmed = cleaned.trim().trim_end_matches('.').chars().take(80).collect::<String>();
-    if trimmed.is_empty() { "session".to_string() } else { trimmed }
+    let trimmed = cleaned
+        .trim()
+        .trim_end_matches('.')
+        .chars()
+        .take(80)
+        .collect::<String>();
+    if trimmed.is_empty() {
+        "session".to_string()
+    } else {
+        trimmed
+    }
 }
 
 fn stamp(now: DateTime<Local>) -> String {
@@ -54,8 +136,17 @@ impl SessionLogger {
         Self::open_in(&paths::logs_dir(), connection_name, host, user, cfg)
     }
 
-    pub fn open_in(dir: &Path, connection_name: &str, host: &str, user: &str, cfg: &Config) -> Self {
-        let mut logger = SessionLogger { file: None, mode: cfg.log_mode };
+    pub fn open_in(
+        dir: &Path,
+        connection_name: &str,
+        host: &str,
+        user: &str,
+        cfg: &Config,
+    ) -> Self {
+        let mut logger = SessionLogger {
+            file: None,
+            mode: cfg.log_mode,
+        };
         if cfg.log_output {
             logger.file = create_file(dir, connection_name, host, user);
         }
@@ -81,7 +172,10 @@ impl SessionLogger {
     /// Writes the closing line and releases the file.
     pub fn finish(&mut self) {
         if self.file.is_some() {
-            let line = format!("---- ended: {}\n", Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
+            let line = format!(
+                "---- ended: {}\n",
+                Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+            );
             self.write(line.as_bytes());
         }
         self.file = None;
@@ -128,13 +222,23 @@ mod tests {
     use tempfile::tempdir;
 
     fn cfg(mode: LogMode) -> Config {
-        Config { log_mode: mode, ..Config::default() }
+        Config {
+            log_mode: mode,
+            ..Config::default()
+        }
     }
 
     fn only_log(dir: &Path) -> String {
-        let mut files: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        let mut files: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         files.sort();
-        assert_eq!(files.len(), 1, "expected exactly one log file, got {files:?}");
+        assert_eq!(
+            files.len(),
+            1,
+            "expected exactly one log file, got {files:?}"
+        );
         fs::read_to_string(&files[0]).unwrap()
     }
 
@@ -152,7 +256,12 @@ mod tests {
     fn file_name_has_a_readable_timestamp() {
         let dir = tempdir().unwrap();
         let _ = SessionLogger::open_in(dir.path(), "server", "h", "u", &cfg(LogMode::Screen));
-        let name = fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().file_name();
+        let name = fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name();
         let name = name.to_string_lossy().into_owned();
         // server_YYYYMMDD-HHMMSS.log
         let re_ok = name.starts_with("server_")
@@ -165,12 +274,15 @@ mod tests {
     #[test]
     fn screen_mode_writes_text_and_ignores_raw_bytes() {
         let dir = tempdir().unwrap();
-        let mut l = SessionLogger::open_in(dir.path(), "srv", "10.0.0.5", "olfo", &cfg(LogMode::Screen));
+        let mut l =
+            SessionLogger::open_in(dir.path(), "srv", "10.0.0.5", "olfo", &cfg(LogMode::Screen));
         l.write_raw(b"\x1b[2J garbage that must not appear");
         l.write_text("line one\nline two\n");
         l.finish();
         let log = only_log(dir.path());
-        assert!(log.starts_with("sshterm session log\nconnection: srv\nuser: olfo\nhost: 10.0.0.5\nstarted: "));
+        assert!(log.starts_with(
+            "sshterm session log\nconnection: srv\nuser: olfo\nhost: 10.0.0.5\nstarted: "
+        ));
         assert!(log.contains("----\nline one\nline two\n---- ended: "));
         assert!(!log.contains("garbage"));
     }
@@ -198,6 +310,37 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_events_are_allowlisted_and_rotated() {
+        let dir = tempdir().unwrap();
+        append_debug_event_in(dir.path(), DebugEvent::SessionStarted { local: false }).unwrap();
+        append_debug_event_in(
+            dir.path(),
+            DebugEvent::TerminalResizeRequested {
+                cols: 120,
+                rows: 40,
+            },
+        )
+        .unwrap();
+        let first = fs::read_to_string(dir.path().join("debug.log")).unwrap();
+        assert!(first.contains("session.created transport=ssh"));
+        assert!(first.contains("terminal.resize.request cols=120 rows=40"));
+        assert!(!first.contains("password"));
+
+        fs::write(
+            dir.path().join("debug.log"),
+            vec![b'x'; MAX_DEBUG_LOG_BYTES as usize],
+        )
+        .unwrap();
+        append_debug_event_in(dir.path(), DebugEvent::SessionEnded { local: true }).unwrap();
+        assert_eq!(
+            fs::metadata(dir.path().join("debug.log.1")).unwrap().len(),
+            MAX_DEBUG_LOG_BYTES
+        );
+        let current = fs::read_to_string(dir.path().join("debug.log")).unwrap();
+        assert!(current.contains("session.ended transport=local"));
+    }
+
+    #[test]
     fn two_sessions_in_the_same_second_do_not_share_a_file() {
         let dir = tempdir().unwrap();
         let mut a = SessionLogger::open_in(dir.path(), "srv", "u", "h", &cfg(LogMode::Screen));
@@ -210,7 +353,15 @@ mod tests {
             .collect();
         contents.sort();
         assert_eq!(contents.len(), 2);
-        assert!(contents.iter().any(|c| c.contains("from a") && !c.contains("from b")));
-        assert!(contents.iter().any(|c| c.contains("from b") && !c.contains("from a")));
+        assert!(
+            contents
+                .iter()
+                .any(|c| c.contains("from a") && !c.contains("from b"))
+        );
+        assert!(
+            contents
+                .iter()
+                .any(|c| c.contains("from b") && !c.contains("from a"))
+        );
     }
 }

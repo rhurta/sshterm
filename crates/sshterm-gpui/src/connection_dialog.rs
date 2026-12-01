@@ -14,18 +14,19 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme, Disableable as _, IconName, Selectable as _, Sizable as _,
-    WindowExt,
+    ActiveTheme, Disableable as _, IconName, Selectable as _, Sizable as _, WindowExt, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, App, AppContext as _, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled, WeakEntity, Window,
+    App, AppContext as _, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
 };
 use sshterm_core::vault::{Auth, Colors, Connection, Tunnel};
 use sshterm_core::vault_service::{self, VaultState};
 use sshterm_core::{paths, store};
 
+use crate::theme::opaque_surface;
 use crate::workspace::Workspace;
 
 /// Muted identity tints, same order as src/lib/identityColors.ts.
@@ -34,7 +35,13 @@ const IDENTITY_PRESETS: [&str; 8] = [
 ];
 
 const SECTIONS: [&str; 7] = [
-    "General", "Auth", "Advanced", "Jumps", "Tunnels", "Highlight", "Colors",
+    "General",
+    "Auth",
+    "Advanced",
+    "Jumps",
+    "Tunnels",
+    "Highlight",
+    "Colors",
 ];
 
 struct JumpRow {
@@ -101,7 +108,12 @@ pub fn edit(
     build_dialog(window, cx, vault, workspace, Some(id), None);
 }
 
-fn input(window: &mut Window, cx: &mut App, placeholder: &str, value: String) -> Entity<InputState> {
+fn input(
+    window: &mut Window,
+    cx: &mut App,
+    placeholder: &str,
+    value: String,
+) -> Entity<InputState> {
     cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder(placeholder.to_string())
@@ -149,10 +161,42 @@ fn build_dialog(
         _ => (String::new(), String::new()),
     };
     let editor = Rc::new(Editor {
-        name: input(window, cx, "Display name", existing.as_ref().map(|c| c.name.clone()).unwrap_or_default()),
-        host: input(window, cx, "Host", existing.as_ref().map(|c| c.host.clone()).unwrap_or_default()),
-        port: input(window, cx, "22", existing.as_ref().map(|c| c.port.to_string()).unwrap_or_else(|| "22".into())),
-        user: input(window, cx, "User", existing.as_ref().map(|c| c.user.clone()).unwrap_or_default()),
+        name: input(
+            window,
+            cx,
+            "Display name",
+            existing
+                .as_ref()
+                .map(|c| c.name.clone())
+                .unwrap_or_default(),
+        ),
+        host: input(
+            window,
+            cx,
+            "Host",
+            existing
+                .as_ref()
+                .map(|c| c.host.clone())
+                .unwrap_or_default(),
+        ),
+        port: input(
+            window,
+            cx,
+            "22",
+            existing
+                .as_ref()
+                .map(|c| c.port.to_string())
+                .unwrap_or_else(|| "22".into()),
+        ),
+        user: input(
+            window,
+            cx,
+            "User",
+            existing
+                .as_ref()
+                .map(|c| c.user.clone())
+                .unwrap_or_default(),
+        ),
         password: cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Password (optional)")
@@ -160,11 +204,39 @@ fn build_dialog(
                 .default_value(auth_password)
         }),
         key_path: input(window, cx, "Key file path (optional)", auth_key),
-        keepalive: input(window, cx, "30", existing.as_ref().map(|c| c.keepalive_secs.to_string()).unwrap_or_else(|| "30".into())),
-        fg: input(window, cx, "#RRGGBB (optional)", existing.as_ref().and_then(|c| c.colors.as_ref()).map(|c| c.fg.clone()).unwrap_or_default()),
-        bg: input(window, cx, "#RRGGBB (optional)", existing.as_ref().and_then(|c| c.colors.as_ref()).map(|c| c.bg.clone()).unwrap_or_default()),
+        keepalive: input(
+            window,
+            cx,
+            "30",
+            existing
+                .as_ref()
+                .map(|c| c.keepalive_secs.to_string())
+                .unwrap_or_else(|| "30".into()),
+        ),
+        fg: input(
+            window,
+            cx,
+            "#RRGGBB (optional)",
+            existing
+                .as_ref()
+                .and_then(|c| c.colors.as_ref())
+                .map(|c| c.fg.clone())
+                .unwrap_or_default(),
+        ),
+        bg: input(
+            window,
+            cx,
+            "#RRGGBB (optional)",
+            existing
+                .as_ref()
+                .and_then(|c| c.colors.as_ref())
+                .map(|c| c.bg.clone())
+                .unwrap_or_default(),
+        ),
         protected: Rc::new(Cell::new(existing.as_ref().is_some_and(|c| c.protected))),
-        identity: Rc::new(RefCell::new(existing.as_ref().and_then(|c| c.identity_color.clone()))),
+        identity: Rc::new(RefCell::new(
+            existing.as_ref().and_then(|c| c.identity_color.clone()),
+        )),
         jumps: Rc::new(RefCell::new(
             existing
                 .as_ref()
@@ -187,9 +259,19 @@ fn build_dialog(
                         .iter()
                         .map(|tunnel| {
                             let (kind, bind, dest, enabled) = match tunnel {
-                                Tunnel::Local { bind, dest, enabled } => (0, bind, dest, *enabled),
-                                Tunnel::Remote { bind, dest, enabled } => (1, bind, dest, *enabled),
-                                Tunnel::Dynamic { bind, enabled } => (2, bind, &String::new(), *enabled),
+                                Tunnel::Local {
+                                    bind,
+                                    dest,
+                                    enabled,
+                                } => (0, bind, dest, *enabled),
+                                Tunnel::Remote {
+                                    bind,
+                                    dest,
+                                    enabled,
+                                } => (1, bind, dest, *enabled),
+                                Tunnel::Dynamic { bind, enabled } => {
+                                    (2, bind, &String::new(), *enabled)
+                                }
                             };
                             TunnelRow {
                                 kind: Rc::new(Cell::new(kind)),
@@ -203,7 +285,10 @@ fn build_dialog(
                 .unwrap_or_default(),
         )),
         highlight: Rc::new(RefCell::new(
-            existing.as_ref().map(|c| c.highlight.clone()).unwrap_or_default(),
+            existing
+                .as_ref()
+                .map(|c| c.highlight.clone())
+                .unwrap_or_default(),
         )),
         section: Rc::new(Cell::new(0)),
         editing_id,
@@ -226,27 +311,26 @@ fn build_dialog(
         let vault = vault.clone();
         let workspace = workspace.clone();
         dialog
-            .title(if is_edit { "Edit connection" } else { "New connection" })
+            .title(if is_edit {
+                "Edit connection"
+            } else {
+                "New connection"
+            })
+            .bg(opaque_surface(cx.theme().popover))
             .width(px(560.))
             .footer(
                 DialogFooter::new()
                     .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(
-                        DialogAction::new()
-                            .child(Button::new("save").label("Save").primary()),
-                    ),
+                    .child(DialogAction::new().child(Button::new("save").label("Save").primary())),
             )
             .child(
-                v_flex()
-                    .gap_3()
-                    .child(section_nav(&editor, cx))
-                    .child(
-                        div()
-                            .id("connection-editor-body")
-                            .max_h(px(420.))
-                            .overflow_y_scroll()
-                            .child(section_body(&editor, window, cx)),
-                    ),
+                v_flex().gap_3().child(section_nav(&editor, cx)).child(
+                    div()
+                        .id("connection-editor-body")
+                        .max_h(px(420.))
+                        .overflow_y_scroll()
+                        .child(section_body(&editor, window, cx)),
+                ),
             )
             .on_ok(move |_, window, cx| save(&editor, &vault, &workspace, window, cx))
     });
@@ -363,7 +447,12 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
             h_flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().text_size(px(12.)).child(format!("{}. {name}", index + 1)))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.))
+                        .child(format!("{}. {name}", index + 1)),
+                )
                 .child(
                     Checkbox::new(("jump-disabled", index))
                         .label("Disabled")
@@ -433,7 +522,13 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
         .collect();
     body = body.child(
         DropdownButton::new("add-jump")
-            .button(Button::new("add-jump-button").ghost().small().icon(IconName::Plus).label("Add jump host"))
+            .button(
+                Button::new("add-jump-button")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .label("Add jump host"),
+            )
             .dropdown_menu(move |mut menu, _, _| {
                 if candidates.is_empty() {
                     return menu.item(PopupMenuItem::new("No other connections").disabled(true));
@@ -490,9 +585,11 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                                         }),
                                 )
                                 .dropdown_menu(move |mut menu, _, _| {
-                                    for (value, label) in
-                                        [(0u8, "Local (-L)"), (1, "Remote (-R)"), (2, "Dynamic (-D)")]
-                                    {
+                                    for (value, label) in [
+                                        (0u8, "Local (-L)"),
+                                        (1, "Remote (-R)"),
+                                        (2, "Dynamic (-D)"),
+                                    ] {
                                         let kind = kind.clone();
                                         let editor = editor_kind.clone();
                                         menu = menu.item(
@@ -550,9 +647,16 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
     let add_editor = editor.clone();
     body = body.child(
         DropdownButton::new("add-tunnel")
-            .button(Button::new("add-tunnel-button").ghost().small().icon(IconName::Plus).label("Add tunnel"))
+            .button(
+                Button::new("add-tunnel-button")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .label("Add tunnel"),
+            )
             .dropdown_menu(move |mut menu, window, _| {
-                for (value, label) in [(0u8, "Local (-L)"), (1, "Remote (-R)"), (2, "Dynamic (-D)")] {
+                for (value, label) in [(0u8, "Local (-L)"), (1, "Remote (-R)"), (2, "Dynamic (-D)")]
+                {
                     let editor = add_editor.clone();
                     menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                         editor.tunnels.borrow_mut().push(TunnelRow {
@@ -645,7 +749,11 @@ fn colors_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                 .rounded_full()
                 .bg(color)
                 .border_2()
-                .border_color(if is_selected { cx.theme().foreground } else { gpui_kit::transparent_black() })
+                .border_color(if is_selected {
+                    cx.theme().foreground
+                } else {
+                    gpui_kit::transparent_black()
+                })
                 .on_click(move |_, _, cx| {
                     *editor.identity.borrow_mut() = Some(value.clone());
                     refresh(&editor, cx);
@@ -696,7 +804,11 @@ fn save(
     let user = editor.user.read(cx).value().trim().to_string();
     let port: u16 = editor.port.read(cx).value().trim().parse().unwrap_or(0);
     if name.is_empty() || host.is_empty() || user.is_empty() || port == 0 {
-        return fail(window, cx, "Name, host, user and a valid port (1-65535) are required.".into());
+        return fail(
+            window,
+            cx,
+            "Name, host, user and a valid port (1-65535) are required.".into(),
+        );
     }
     let keepalive: u32 = match editor.keepalive.read(cx).value().trim().parse() {
         Ok(value) if value <= 3600 => value,
@@ -707,7 +819,11 @@ fn save(
     let auth = if !key_path.is_empty() {
         Auth::Key {
             path: key_path,
-            passphrase: if password.is_empty() { None } else { Some(password) },
+            passphrase: if password.is_empty() {
+                None
+            } else {
+                Some(password)
+            },
         }
     } else if !password.is_empty() {
         Auth::Password { password }
@@ -719,7 +835,13 @@ fn save(
     let colors = match (fg.is_empty(), bg.is_empty()) {
         (true, true) => None,
         (false, false) if valid_hex(&fg) && valid_hex(&bg) => Some(Colors { fg, bg }),
-        _ => return fail(window, cx, "Terminal overrides need two #RRGGBB colors (or none).".into()),
+        _ => {
+            return fail(
+                window,
+                cx,
+                "Terminal overrides need two #RRGGBB colors (or none).".into(),
+            );
+        }
     };
     let mut tunnels = Vec::new();
     for row in editor.tunnels.borrow().iter() {
@@ -727,11 +849,24 @@ fn save(
         let dest = row.dest.read(cx).value().trim().to_string();
         let enabled = row.enabled.get();
         if bind.is_empty() || (row.kind.get() != 2 && dest.is_empty()) {
-            return fail(window, cx, "Every tunnel needs a bind address; local and remote also need a destination.".into());
+            return fail(
+                window,
+                cx,
+                "Every tunnel needs a bind address; local and remote also need a destination."
+                    .into(),
+            );
         }
         tunnels.push(match row.kind.get() {
-            0 => Tunnel::Local { bind, dest, enabled },
-            1 => Tunnel::Remote { bind, dest, enabled },
+            0 => Tunnel::Local {
+                bind,
+                dest,
+                enabled,
+            },
+            1 => Tunnel::Remote {
+                bind,
+                dest,
+                enabled,
+            },
             _ => Tunnel::Dynamic { bind, enabled },
         });
     }
@@ -781,6 +916,10 @@ fn save(
             let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
             true
         }
-        Err(code) => fail(window, cx, format!("Could not save the connection ({code}).")),
+        Err(code) => fail(
+            window,
+            cx,
+            format!("Could not save the connection ({code})."),
+        ),
     }
 }

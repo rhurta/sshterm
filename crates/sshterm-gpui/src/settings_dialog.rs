@@ -8,23 +8,22 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme, Disableable as _, Sizable as _, WindowExt,
-};
+use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-    div, px, AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, StatefulInteractiveElement as _, Styled, Subscription,
-    WeakEntity, Window,
+    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+    div, px,
 };
 use sshterm_core::config::{Config, LogMode, WindowBackdrop};
-use sshterm_core::paths;
 
+use crate::appearance;
 use crate::theme;
 use crate::workspace::Workspace;
 
 struct DialogState {
     workspace: WeakEntity<Workspace>,
     config: Config,
+    active_backdrop: WindowBackdrop,
     search: Entity<InputState>,
     background: Entity<InputState>,
     panel_opacity: Entity<SliderState>,
@@ -34,7 +33,13 @@ struct DialogState {
     subscriptions: Vec<Subscription>,
 }
 
-pub fn open(window: &mut Window, cx: &mut App, workspace: WeakEntity<Workspace>, config: Config) {
+pub fn open(
+    window: &mut Window,
+    cx: &mut App,
+    workspace: WeakEntity<Workspace>,
+    config: Config,
+    active_backdrop: WindowBackdrop,
+) {
     let search = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("Search settings")
@@ -42,7 +47,7 @@ pub fn open(window: &mut Window, cx: &mut App, workspace: WeakEntity<Workspace>,
     });
     let background = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("C:\\Pictures\\wallpaper.jpg")
+            .placeholder("Path to an image file")
             .default_value(config.appearance.background_image.clone())
     });
     let panel_opacity = cx.new(|_| {
@@ -62,6 +67,7 @@ pub fn open(window: &mut Window, cx: &mut App, workspace: WeakEntity<Workspace>,
     let state = Rc::new(RefCell::new(DialogState {
         workspace,
         config,
+        active_backdrop,
         search: search.clone(),
         background: background.clone(),
         panel_opacity: panel_opacity.clone(),
@@ -106,15 +112,23 @@ pub fn open(window: &mut Window, cx: &mut App, workspace: WeakEntity<Workspace>,
         let viewport = window.viewport_size();
         let viewport_width: f32 = viewport.width.into();
         let viewport_height: f32 = viewport.height.into();
-        let width = (viewport_width * 0.46).clamp(380., 820.).min(viewport_width * 0.96);
-        let height = (viewport_height * 0.76).clamp(360., 820.).min(viewport_height * 0.96);
+        let width = (viewport_width * 0.46)
+            .clamp(380., 820.)
+            .min(viewport_width * 0.96);
+        let height = (viewport_height * 0.76)
+            .clamp(360., 820.)
+            .min(viewport_height * 0.96);
         let search_for_key = search.clone();
         dialog
             .title("Settings")
+            .bg(theme::opaque_surface(cx.theme().popover))
             .width(px(width))
             .centered()
             .keyboard(false)
-            .footer(DialogFooter::new().child(DialogClose::new().trigger(|button| button.label("Close"))))
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().trigger(|button| button.label("Close"))),
+            )
             .child(
                 v_flex()
                     .id("settings-content")
@@ -190,36 +204,45 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
         any = true;
         let mut rows = Vec::new();
         if row_matches("Appearance", "Theme", &query) {
-            rows.push(choice_row(
-                state,
-                "settings-theme",
-                "Theme",
-                &theme::ALL_THEMES.map(|value| (value, theme::theme_label(value))),
-                state.borrow().config.theme,
-                |config, value| config.theme = value,
-                cx,
-            )
-            .into_any_element());
+            rows.push(
+                choice_row(
+                    state,
+                    "settings-theme",
+                    "Theme",
+                    &theme::ALL_THEMES.map(|value| (value, theme::theme_label(value))),
+                    state.borrow().config.theme,
+                    |config, value| config.theme = value,
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
         if row_matches("Appearance", "Background image", &query) {
             rows.push(background_row(state, cx));
         }
         if row_matches("Appearance", "Window transparency", &query) {
-            rows.push(choice_row(
-                state,
-                "settings-backdrop",
-                "Window transparency",
-                &[
-                    (WindowBackdrop::Off, "Off"),
-                    (WindowBackdrop::Transparent, "See-through"),
-                    (WindowBackdrop::Mica, "Mica (Windows 11)"),
-                ],
-                state.borrow().config.appearance.window_backdrop,
-                |config, value| config.appearance.window_backdrop = value,
-                cx,
-            )
-            .into_any_element());
-            rows.push(hint("Window material changes apply after restarting SSHTerm.", cx));
+            rows.push(
+                choice_row(
+                    state,
+                    "settings-backdrop",
+                    "Window transparency",
+                    &[
+                        (WindowBackdrop::Off, "Off"),
+                        (WindowBackdrop::Transparent, "See-through"),
+                        (WindowBackdrop::Mica, "Mica (Windows 11)"),
+                    ],
+                    state.borrow().config.appearance.window_backdrop,
+                    |config, value| config.appearance.window_backdrop = value,
+                    cx,
+                )
+                .into_any_element(),
+            );
+            if state.borrow().config.appearance.window_backdrop != state.borrow().active_backdrop {
+                rows.push(hint(
+                    "Restart SSHTerm to apply the selected window material.",
+                    cx,
+                ));
+            }
         }
         if row_matches("Appearance", "Interface opacity", &query) {
             rows.push(opacity_row(state, false, cx));
@@ -228,7 +251,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
             rows.push(opacity_row(state, true, cx));
         }
         rows.push(hint(
-            "Background rendering and window transparency are not yet available in the GPUI shell; these values are saved for when that support lands.",
+            "Opacity applies while a background image or transparent window is visible.",
             cx,
         ));
         body = body.child(section("Appearance", rows));
@@ -236,7 +259,13 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
 
     if section_matches(
         "Keyboard shortcuts",
-        &["Command console", "Layout presets", "Pane focus and tab move", "Terminal input", "Send command"],
+        &[
+            "Command console",
+            "Layout presets",
+            "Pane focus and tab move",
+            "Terminal input",
+            "Send command",
+        ],
         &query,
     ) {
         any = true;
@@ -270,7 +299,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 |config, value| config.app_behavior.stop_tunnels_on_lock = value,
             ));
             rows.push(hint(
-                "If disabled, independent tunnels keep running after the vault is locked.",
+                "Independent tunnel processes are not supported yet; session-bound forwards stop with their terminal session.",
                 cx,
             ));
         }
@@ -283,7 +312,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 |config, value| config.app_behavior.close_to_tray = value,
             ));
             rows.push(hint(
-                "The GPUI tray is not available yet; this preference will take effect with tray support.",
+                "On Windows, closing the main window hides SSHTerm in the system tray; use the tray icon to restore or exit.",
                 cx,
             ));
         }
@@ -306,7 +335,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 |config, value| config.debug_logging = value,
             ));
             rows.push(hint(
-                "Writes allowlisted events to logs/debug.log with 2 MiB rotation. Terminal text, commands, passwords, and SSH keys are never recorded.",
+                "Writes session start/end and terminal resize events to logs/debug.log (rotated at 2 MiB). Terminal text, commands, passwords, and SSH keys are never recorded.",
                 cx,
             ));
         }
@@ -320,16 +349,21 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
             ));
         }
         if row_matches("Diagnostics", "Log mode", &query) {
-            rows.push(choice_row(
-                state,
-                "settings-log-mode",
-                "Log mode",
-                &[(LogMode::Screen, "Rendered screen"), (LogMode::Raw, "Raw PTY output")],
-                state.borrow().config.log_mode,
-                |config, value| config.log_mode = value,
-                cx,
-            )
-            .into_any_element());
+            rows.push(
+                choice_row(
+                    state,
+                    "settings-log-mode",
+                    "Log mode",
+                    &[
+                        (LogMode::Screen, "Rendered screen"),
+                        (LogMode::Raw, "Raw PTY output"),
+                    ],
+                    state.borrow().config.log_mode,
+                    |config, value| config.log_mode = value,
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
         body = body.child(section("Diagnostics", rows));
     }
@@ -352,24 +386,88 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
     ) {
         any = true;
         let terminal = state.borrow().config.terminal;
-        type TerminalRow = (&'static str, &'static str, &'static str, bool, fn(&mut Config, bool));
+        type TerminalRow = (
+            &'static str,
+            &'static str,
+            &'static str,
+            bool,
+            fn(&mut Config, bool),
+        );
         let definitions: [TerminalRow; 9] = [
-            ("copy-selection", "Copy on selection", "Copy selected text automatically", terminal.copy_on_selection, |c, v| c.terminal.copy_on_selection = v),
-            ("right-copy", "Right-click copy", "Right-click copies when text is selected", terminal.right_click_copy, |c, v| c.terminal.right_click_copy = v),
-            ("middle-copy", "Middle-click copy", "Middle-click copies when text is selected", terminal.middle_click_copy, |c, v| c.terminal.middle_click_copy = v),
-            ("right-paste", "Right-click paste", "Right-click pastes otherwise", terminal.right_click_paste, |c, v| c.terminal.right_click_paste = v),
-            ("middle-paste", "Middle-click paste", "Middle-click pastes otherwise", terminal.middle_click_paste, |c, v| c.terminal.middle_click_paste = v),
-            ("ctrl-c-copy", "Ctrl+C copy", "Ctrl+C copies a selection; without one it sends interrupt", terminal.ctrl_c_copy, |c, v| c.terminal.ctrl_c_copy = v),
-            ("confirm-paste", "Confirm multi-line paste", "Confirm before pasting multiple lines", terminal.confirm_multiline_paste, |c, v| c.terminal.confirm_multiline_paste = v),
-            ("confirm-broadcast", "Confirm broadcast", "Confirm before sending to multiple terminals", terminal.confirm_multi_terminal_send, |c, v| c.terminal.confirm_multi_terminal_send = v),
-            ("keep-disconnected", "Keep disconnected sessions", "Keep terminal tabs after the session exits", terminal.keep_disconnected_sessions, |c, v| c.terminal.keep_disconnected_sessions = v),
+            (
+                "copy-selection",
+                "Copy on selection",
+                "Copy selected text automatically",
+                terminal.copy_on_selection,
+                |c, v| c.terminal.copy_on_selection = v,
+            ),
+            (
+                "right-copy",
+                "Right-click copy",
+                "Right-click copies when text is selected",
+                terminal.right_click_copy,
+                |c, v| c.terminal.right_click_copy = v,
+            ),
+            (
+                "middle-copy",
+                "Middle-click copy",
+                "Middle-click copies when text is selected",
+                terminal.middle_click_copy,
+                |c, v| c.terminal.middle_click_copy = v,
+            ),
+            (
+                "right-paste",
+                "Right-click paste",
+                "Right-click pastes otherwise",
+                terminal.right_click_paste,
+                |c, v| c.terminal.right_click_paste = v,
+            ),
+            (
+                "middle-paste",
+                "Middle-click paste",
+                "Middle-click pastes otherwise",
+                terminal.middle_click_paste,
+                |c, v| c.terminal.middle_click_paste = v,
+            ),
+            (
+                "ctrl-c-copy",
+                "Ctrl+C copy",
+                "Ctrl+C copies a selection; without one it sends interrupt",
+                terminal.ctrl_c_copy,
+                |c, v| c.terminal.ctrl_c_copy = v,
+            ),
+            (
+                "confirm-paste",
+                "Confirm multi-line paste",
+                "Confirm before pasting multiple lines",
+                terminal.confirm_multiline_paste,
+                |c, v| c.terminal.confirm_multiline_paste = v,
+            ),
+            (
+                "confirm-broadcast",
+                "Confirm broadcast",
+                "Confirm before sending to multiple terminals",
+                terminal.confirm_multi_terminal_send,
+                |c, v| c.terminal.confirm_multi_terminal_send = v,
+            ),
+            (
+                "keep-disconnected",
+                "Keep disconnected sessions",
+                "Keep terminal tabs after the session exits",
+                terminal.keep_disconnected_sessions,
+                |c, v| c.terminal.keep_disconnected_sessions = v,
+            ),
         ];
         let mut rows = Vec::new();
         if row_matches("Terminal", "Highlight rules", &query) {
-            rows.push(hint(
-                "Highlight rule sets are TOML files in config/highlight. The rule tester UI has not been ported yet.",
-                cx,
-            ));
+            rows.push(
+                Button::new("settings-highlight-test")
+                    .ghost()
+                    .small()
+                    .label("Open syntax-highlighting tester")
+                    .on_click(|_, window, cx| crate::highlight_dialog::open(window, cx))
+                    .into_any_element(),
+            );
         }
         for (id, search_label, label, value, setter) in definitions {
             if row_matches("Terminal", search_label, &query) {
@@ -404,7 +502,9 @@ fn section_matches(title: &str, labels: &[&str], query: &str) -> bool {
 
 fn row_matches(title: &str, label: &str, query: &str) -> bool {
     let query = query.trim().to_lowercase();
-    query.is_empty() || title.to_lowercase().contains(&query) || label.to_lowercase().contains(&query)
+    query.is_empty()
+        || title.to_lowercase().contains(&query)
+        || label.to_lowercase().contains(&query)
 }
 
 fn section(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
@@ -543,7 +643,12 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
         .child(
             h_flex()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(Input::new(&state.borrow().background)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&state.borrow().background)),
+                )
                 .child(
                     Button::new("settings-background-apply")
                         .ghost()
@@ -558,9 +663,10 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
                         .label("Remove")
                         .disabled(state.borrow().config.appearance.background_image.is_empty())
                         .on_click(move |_, window, cx| {
-                            clear_state.borrow().background.update(cx, |input, cx| {
-                                input.set_value("", window, cx)
-                            });
+                            clear_state
+                                .borrow()
+                                .background
+                                .update(cx, |input, cx| input.set_value("", window, cx));
                             apply_background(&clear_state, cx);
                         }),
                 ),
@@ -580,9 +686,20 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
 }
 
 fn apply_background(state: &Rc<RefCell<DialogState>>, cx: &mut App) {
-    let path = state.borrow().background.read(cx).value().trim().to_string();
-    if let Err(error) = validate_background(&path) {
-        state.borrow_mut().image_error = Some(error.to_string());
+    let path = state
+        .borrow()
+        .background
+        .read(cx)
+        .value()
+        .trim()
+        .to_string();
+    if let Err(error) = appearance::background_image_path(&path) {
+        state.borrow_mut().image_error = Some(match error {
+            "background_format" => "Choose a PNG, JPG, WebP, GIF, or BMP image.".to_string(),
+            "background_missing" => "The background image could not be found.".to_string(),
+            "background_too_large" => "The background image must be 20 MiB or smaller.".to_string(),
+            _ => "The background image could not be used.".to_string(),
+        });
         refresh(state, cx);
         return;
     }
@@ -591,33 +708,11 @@ fn apply_background(state: &Rc<RefCell<DialogState>>, cx: &mut App) {
     commit_without_window(state, next, cx);
 }
 
-fn validate_background(path: &str) -> Result<(), &'static str> {
-    if path.is_empty() {
-        return Ok(());
-    }
-    let path = std::path::PathBuf::from(path);
-    let path = if path.is_absolute() {
-        path
-    } else {
-        paths::resolve_config_path(&path)
-    };
-    match path.extension().and_then(|value| value.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") => {}
-        _ => return Err("Choose a PNG, JPG, WebP, GIF, or BMP image."),
-    }
-    let metadata = std::fs::metadata(path).map_err(|_| "The background image could not be found.")?;
-    if !metadata.is_file() {
-        return Err("The background image could not be found.");
-    }
-    if metadata.len() > 20 * 1024 * 1024 {
-        return Err("The background image must be 20 MiB or smaller.");
-    }
-    Ok(())
-}
-
 fn commit(state: &Rc<RefCell<DialogState>>, next: Config, window: &mut Window, cx: &mut App) {
     let workspace = state.borrow().workspace.clone();
-    match workspace.update(cx, |workspace, cx| workspace.apply_config(next.clone(), window, cx)) {
+    match workspace.update(cx, |workspace, cx| {
+        workspace.apply_config(next.clone(), window, cx)
+    }) {
         Ok(Ok(())) => {
             let mut state = state.borrow_mut();
             state.config = next;
@@ -628,24 +723,43 @@ fn commit(state: &Rc<RefCell<DialogState>>, next: Config, window: &mut Window, c
             state.borrow_mut().save_error = Some(format!("Could not save settings: {error}"));
             report_save_error(window, cx, &error);
         }
-        Err(_) => {}
+        Err(_) => {
+            state.borrow_mut().save_error =
+                Some("Could not apply settings because the workspace is unavailable.".to_string());
+        }
     }
     refresh(state, cx);
 }
 
 fn commit_without_window(state: &Rc<RefCell<DialogState>>, next: Config, cx: &mut App) {
     let workspace = state.borrow().workspace.clone();
-    match workspace.update(cx, |workspace, cx| workspace.apply_config_without_window(next.clone(), cx)) {
+    match workspace.update(cx, |workspace, cx| {
+        let result = workspace.apply_config_without_window(next.clone(), cx);
+        if result.is_ok() {
+            cx.notify();
+        }
+        result
+    }) {
         Ok(Ok(())) => {
+            let active_backdrop = state.borrow().active_backdrop;
             let mut state = state.borrow_mut();
             state.config = next;
             state.image_error = None;
             state.save_error = None;
+            theme::apply_ui_colors(
+                cx,
+                state.config.theme,
+                &state.config.appearance,
+                active_backdrop,
+            );
         }
         Ok(Err(error)) => {
             state.borrow_mut().save_error = Some(format!("Could not save settings: {error}"));
         }
-        Err(_) => {}
+        Err(_) => {
+            state.borrow_mut().save_error =
+                Some("Could not apply settings because the workspace is unavailable.".to_string());
+        }
     }
     refresh(state, cx);
 }

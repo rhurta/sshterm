@@ -1,8 +1,10 @@
 //! SSHTerm on GPUI: tokio runtime for sessions, gpui-kit for the window.
 
+mod appearance;
 mod connection_dialog;
 mod connection_tree;
 mod console;
+mod highlight_dialog;
 mod lock_screen;
 mod scripts_dialog;
 mod scripts_tree;
@@ -11,13 +13,15 @@ mod sftp_panel;
 mod terminal_panel;
 mod terminal_session;
 mod theme;
+#[cfg(windows)]
+mod tray;
 mod workspace;
 
 use std::sync::Arc;
 
 use gpui_kit::component::{Theme, TitleBar};
-use gpui_kit::{px, size, AppContext as _, TitlebarOptions};
-use sshterm_core::config::Config;
+use gpui_kit::{AppContext as _, TitlebarOptions, px, size};
+use sshterm_core::config::{Config, WindowBackdrop};
 use sshterm_core::session::SessionManager;
 use sshterm_core::{crash, paths};
 use workspace::Workspace;
@@ -50,19 +54,53 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             Theme::change(theme::ui_theme_mode(config.theme), None, cx);
-            theme::apply_ui_colors(cx, config.theme);
+            theme::apply_ui_colors(
+                cx,
+                config.theme,
+                &config.appearance,
+                config.appearance.window_backdrop,
+            );
             let mut options = TitleBar::window_options();
             options.titlebar = Some(TitlebarOptions {
                 title: Some("SSHTerm".into()),
                 ..TitleBar::title_bar_options()
             });
             options.window_min_size = Some(size(px(900.), px(560.)));
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| {
-                    Workspace::new(window, cx, config, rt_handle, sessions, sftp)
+            options.window_background = match config.appearance.window_backdrop {
+                WindowBackdrop::Off => gpui_kit::WindowBackgroundAppearance::Opaque,
+                WindowBackdrop::Transparent => gpui_kit::WindowBackgroundAppearance::Transparent,
+                WindowBackdrop::Mica => gpui_kit::WindowBackgroundAppearance::MicaBackdrop,
+            };
+            let (main_window, _workspace) =
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    #[cfg(windows)]
+                    window.on_window_should_close(cx, |window, _cx| {
+                        if !Config::load(&paths::config_path())
+                            .app_behavior
+                            .close_to_tray
+                        {
+                            return true;
+                        }
+
+                        match tray::set_window_visible(window, false) {
+                            Ok(()) => false,
+                            Err(error) => {
+                                eprintln!("Could not hide SSHTerm to the system tray: {error}");
+                                true
+                            }
+                        }
+                    });
+                    cx.new(|cx| Workspace::new(window, cx, config, rt_handle, sessions, sftp))
                 })
-            })
-            .expect("failed to open the main window");
+                .expect("failed to open the main window");
+            #[cfg(windows)]
+            {
+                tray::install(cx, main_window);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = main_window;
+            }
         });
 
     // The window is gone: stop every ssh/shell child and SFTP session before

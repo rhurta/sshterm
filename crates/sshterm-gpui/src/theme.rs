@@ -4,9 +4,11 @@
 //! both frontends paint the same seven themes.
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{rgb, App, Hsla};
-use sshterm_core::config::AppTheme;
+use gpui_kit::{App, Hsla, rgb};
+use sshterm_core::config::{AppTheme, AppearanceSettings, WindowBackdrop};
 use sshterm_terminal::ThemeChoice;
+
+use crate::appearance;
 
 /// Selector order, same as `THEMES` in src/lib/theme.ts.
 pub const ALL_THEMES: [AppTheme; 7] = [
@@ -78,7 +80,10 @@ fn color(hex: u32) -> Hsla {
 }
 
 fn shade(base: Hsla, delta: f32) -> Hsla {
-    Hsla { l: (base.l + delta).clamp(0., 1.), ..base }
+    Hsla {
+        l: (base.l + delta).clamp(0., 1.),
+        ..base
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -122,40 +127,125 @@ fn palette(
 fn palette_for(theme: AppTheme) -> Palette {
     match theme {
         AppTheme::Dark => palette(
-            0x161a22, 0x1a1f29, 0x1f2530, 0x222a36, 0x171d26, 0x2f3847, 0xdfe4ec, 0x8d97a8,
-            0x8fb4e8, 0xf08a7a, 0xd7a56b, 0x5dcaa5,
+            0x161a22,
+            0x1a1f29,
+            0x1f2530,
+            0x222a36,
+            0x171d26,
+            0x2f3847,
+            0xdfe4ec,
+            0x8d97a8,
+            0x8fb4e8,
+            0xf08a7a,
+            0xd7a56b,
+            0x5dcaa5,
             [0xf08a7a, 0x78bfa5, 0xe3b341, 0x8fb4e8, 0xc49bd2, 0x75c6d1],
         ),
         AppTheme::Light => palette(
-            0xf5f7fb, 0xeaf0f7, 0xffffff, 0xe2eaf4, 0xedf2f8, 0xcbd5e2, 0x253247, 0x6b788c,
-            0x356bb3, 0xb42336, 0x976200, 0x237a55,
+            0xf5f7fb,
+            0xeaf0f7,
+            0xffffff,
+            0xe2eaf4,
+            0xedf2f8,
+            0xcbd5e2,
+            0x253247,
+            0x6b788c,
+            0x356bb3,
+            0xb42336,
+            0x976200,
+            0x237a55,
             [0xbd3c45, 0x267a52, 0x946200, 0x356bb3, 0x8752a1, 0x1e7f8e],
         ),
         AppTheme::Nord => palette(
-            0x2e3440, 0x3b4252, 0x434c5e, 0x4c566a, 0x353c49, 0x596579, 0xeceff4, 0xa3b0c2,
-            0x88c0d0, 0xbf616a, 0xebcb8b, 0xa3be8c,
+            0x2e3440,
+            0x3b4252,
+            0x434c5e,
+            0x4c566a,
+            0x353c49,
+            0x596579,
+            0xeceff4,
+            0xa3b0c2,
+            0x88c0d0,
+            0xbf616a,
+            0xebcb8b,
+            0xa3be8c,
             [0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0],
         ),
         AppTheme::Mocha => palette(
-            0x1e1e2e, 0x181825, 0x313244, 0x45475a, 0x11111b, 0x45475a, 0xcdd6f4, 0xa6adc8,
-            0x89b4fa, 0xf38ba8, 0xf9e2af, 0xa6e3a1,
+            0x1e1e2e,
+            0x181825,
+            0x313244,
+            0x45475a,
+            0x11111b,
+            0x45475a,
+            0xcdd6f4,
+            0xa6adc8,
+            0x89b4fa,
+            0xf38ba8,
+            0xf9e2af,
+            0xa6e3a1,
             [0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5],
         ),
         AppTheme::Macchiato => palette(
-            0x24273a, 0x1e2030, 0x363a4f, 0x494d64, 0x181926, 0x494d64, 0xcad3f5, 0xa5adcb,
-            0x8aadf4, 0xed8796, 0xeed49f, 0xa6da95,
+            0x24273a,
+            0x1e2030,
+            0x363a4f,
+            0x494d64,
+            0x181926,
+            0x494d64,
+            0xcad3f5,
+            0xa5adcb,
+            0x8aadf4,
+            0xed8796,
+            0xeed49f,
+            0xa6da95,
             [0xed8796, 0xa6da95, 0xeed49f, 0x8aadf4, 0xf5bde6, 0x8bd5ca],
         ),
         AppTheme::Frappe => palette(
-            0x303446, 0x292c3c, 0x414559, 0x51576d, 0x232634, 0x51576d, 0xc6d0f5, 0xa5adce,
-            0x8caaee, 0xe78284, 0xe5c890, 0xa6d189,
+            0x303446,
+            0x292c3c,
+            0x414559,
+            0x51576d,
+            0x232634,
+            0x51576d,
+            0xc6d0f5,
+            0xa5adce,
+            0x8caaee,
+            0xe78284,
+            0xe5c890,
+            0xa6d189,
             [0xe78284, 0xa6d189, 0xe5c890, 0x8caaee, 0xf4b8e4, 0x81c8be],
         ),
         AppTheme::Latte => palette(
-            0xeff1f5, 0xe6e9ef, 0xffffff, 0xccd0da, 0xdce0e8, 0xbcc0cc, 0x4c4f69, 0x5f6278,
-            0x1e66f5, 0xd20f39, 0x8a5a0a, 0x26741a,
+            0xeff1f5,
+            0xe6e9ef,
+            0xffffff,
+            0xccd0da,
+            0xdce0e8,
+            0xbcc0cc,
+            0x4c4f69,
+            0x5f6278,
+            0x1e66f5,
+            0xd20f39,
+            0x8a5a0a,
+            0x26741a,
             [0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299],
         ),
+    }
+}
+
+pub fn dialog_surface(theme: AppTheme) -> Hsla {
+    opaque_surface(palette_for(theme).raised)
+}
+
+pub fn opaque_surface(surface: Hsla) -> Hsla {
+    Hsla { a: 1.0, ..surface }
+}
+
+pub fn background_with_opacity(background: Hsla, opacity: f32) -> Hsla {
+    Hsla {
+        a: opacity.clamp(0.2, 1.0),
+        ..background
     }
 }
 
@@ -163,9 +253,25 @@ fn palette_for(theme: AppTheme) -> Palette {
 /// "Default Dark" theme leaves `accent` unset (transparent), which would make
 /// every selection tint, checked icon and active label invisible, so the
 /// tokens are always written explicitly. Call after `Theme::change`.
-pub fn apply_ui_colors(cx: &mut App, theme: AppTheme) {
+pub fn apply_ui_colors(
+    cx: &mut App,
+    theme: AppTheme,
+    appearance_settings: &AppearanceSettings,
+    active_backdrop: WindowBackdrop,
+) {
     let p = palette_for(theme);
     let dark = ui_theme_mode(theme).is_dark();
+    let has_backdrop = appearance::has_backdrop(appearance_settings, active_backdrop);
+    let panel_alpha = if has_backdrop {
+        f32::from(appearance_settings.panel_opacity.clamp(20, 100)) / 100.
+    } else {
+        1.
+    };
+    let raised_alpha = panel_alpha.max(0.85);
+    let surface = p.surface.opacity(panel_alpha);
+    let hover = p.hover.opacity(panel_alpha);
+    let raised = p.raised.opacity(raised_alpha);
+    let opaque_dialog_surface = dialog_surface(theme);
     // Text on a solid accent: dark flavors put the recessed near-black on the
     // pastel accent, light flavors put white on the saturated one.
     let on_accent = if dark { p.deep } else { color(0xffffff) };
@@ -173,7 +279,7 @@ pub fn apply_ui_colors(cx: &mut App, theme: AppTheme) {
 
     Theme::update(cx, |theme| {
         let c = &mut theme.colors;
-        c.background = p.app_bg;
+        c.background = if has_backdrop { transparent } else { p.app_bg };
         c.foreground = p.text;
         c.border = p.border;
         c.input = p.border;
@@ -186,28 +292,28 @@ pub fn apply_ui_colors(cx: &mut App, theme: AppTheme) {
         c.drop_target = p.accent.opacity(0.25);
         c.window_border = p.border;
 
-        c.muted = p.raised;
+        c.muted = raised;
         c.muted_foreground = p.muted;
-        c.secondary = p.surface;
+        c.secondary = surface;
         c.secondary_foreground = p.text;
-        c.secondary_hover = p.hover;
+        c.secondary_hover = hover;
         c.secondary_active = p.border;
 
         c.primary = p.accent;
         c.primary_foreground = on_accent;
         c.primary_hover = shade(p.accent, 0.06);
         c.primary_active = shade(p.accent, -0.06);
-        c.button = p.raised;
+        c.button = raised;
         c.button_foreground = p.text;
-        c.button_hover = p.hover;
+        c.button_hover = hover;
         c.button_active = p.border;
         c.button_primary = p.accent;
         c.button_primary_foreground = on_accent;
         c.button_primary_hover = shade(p.accent, 0.06);
         c.button_primary_active = shade(p.accent, -0.06);
-        c.button_secondary = p.raised;
+        c.button_secondary = raised;
         c.button_secondary_foreground = p.text;
-        c.button_secondary_hover = p.hover;
+        c.button_secondary_hover = hover;
         c.button_secondary_active = p.border;
 
         c.danger = p.danger;
@@ -227,11 +333,11 @@ pub fn apply_ui_colors(cx: &mut App, theme: AppTheme) {
         c.info_hover = shade(p.ansi_cyan, 0.06);
         c.info_active = shade(p.ansi_cyan, -0.06);
 
-        c.popover = p.raised;
+        c.popover = opaque_dialog_surface;
         c.popover_foreground = p.text;
-        c.group_box = p.surface;
+        c.group_box = surface;
         c.group_box_foreground = p.text;
-        c.skeleton = p.raised;
+        c.skeleton = raised;
         c.link = p.accent;
         c.link_hover = shade(p.accent, 0.08);
         c.link_active = p.accent;
@@ -241,26 +347,26 @@ pub fn apply_ui_colors(cx: &mut App, theme: AppTheme) {
         c.switch = p.border;
         c.switch_thumb = p.text;
 
-        c.list = p.surface;
-        c.list_even = p.surface;
-        c.list_head = p.raised;
-        c.list_hover = p.hover;
+        c.list = surface;
+        c.list_even = surface;
+        c.list_head = raised;
+        c.list_hover = hover;
         c.list_active = p.accent.opacity(0.15);
         c.list_active_border = p.accent;
         c.list_highlight_foreground = p.accent;
-        c.table = p.app_bg;
-        c.table_even = p.surface;
-        c.table_head = p.surface;
+        c.table = if has_backdrop { transparent } else { p.app_bg };
+        c.table_even = surface;
+        c.table_head = surface;
         c.table_head_foreground = p.muted;
-        c.table_hover = p.hover;
+        c.table_hover = hover;
         c.table_active = p.accent.opacity(0.15);
         c.table_active_border = p.accent;
         c.table_row_border = p.border;
 
-        c.sidebar = p.surface;
+        c.sidebar = surface;
         c.sidebar_foreground = p.text;
         c.sidebar_border = p.border;
-        c.sidebar_accent = p.raised;
+        c.sidebar_accent = raised;
         c.sidebar_accent_foreground = p.text;
         c.sidebar_primary = p.accent;
         c.sidebar_primary_foreground = on_accent;
@@ -270,13 +376,13 @@ pub fn apply_ui_colors(cx: &mut App, theme: AppTheme) {
         // Dark raised surfaces sit only a few percent above the tab bar, so
         // the active tab gets an extra lift to stay unmistakable; light
         // themes already peak at white.
-        c.tab_active = if dark { shade(p.raised, 0.07) } else { p.raised };
+        c.tab_active = if dark { shade(raised, 0.07) } else { raised };
         c.tab_active_foreground = p.text;
-        c.tab_bar = p.surface;
-        c.tab_bar_segmented = p.surface;
-        c.title_bar = p.surface;
+        c.tab_bar = surface;
+        c.tab_bar_segmented = surface;
+        c.title_bar = surface;
         c.title_bar_border = p.border;
-        c.status_bar = p.surface;
+        c.status_bar = surface;
         c.status_bar_border = p.border;
 
         c.scrollbar = transparent;
@@ -301,7 +407,10 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for theme in ALL_THEMES {
             assert!(seen.insert(terminal_theme(theme) as usize), "{theme:?}");
-            assert_eq!(ui_theme_mode(theme).is_dark(), terminal_theme(theme).is_dark());
+            assert_eq!(
+                ui_theme_mode(theme).is_dark(),
+                terminal_theme(theme).is_dark()
+            );
         }
     }
 
@@ -311,5 +420,34 @@ mod tests {
         assert!(!ui_theme_mode(AppTheme::Latte).is_dark());
         assert!(ui_theme_mode(AppTheme::Nord).is_dark());
         assert!(ui_theme_mode(AppTheme::Frappe).is_dark());
+    }
+
+    #[test]
+    fn dialog_surface_is_opaque_for_every_theme() {
+        for theme in ALL_THEMES {
+            assert_eq!(dialog_surface(theme).a, 1., "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn opaque_surface_preserves_color_and_replaces_alpha() {
+        let surface = Hsla {
+            a: 0.4,
+            ..color(0x123456)
+        };
+        let opaque = opaque_surface(surface);
+        assert_eq!(opaque.a, 1.0);
+        assert_eq!(opaque.h, surface.h);
+        assert_eq!(opaque.s, surface.s);
+        assert_eq!(opaque.l, surface.l);
+    }
+
+    #[test]
+    fn terminal_opacity_replaces_the_transparent_backdrop_alpha() {
+        let background = Hsla {
+            a: 0.,
+            ..color(0x123456)
+        };
+        assert_eq!(background_with_opacity(background, 0.65).a, 0.65);
     }
 }

@@ -11,9 +11,10 @@ here lives in the Cargo workspace at the repo root.
   forwarding, jump hosts) — done and verified with scripted UI input +
   screenshots.
 - **Settings dialog** — ported with live search, theme and terminal preference
-  updates, appearance/config persistence, shortcut help, and behavior/diagnostic
-  controls. Background image rendering and window materials remain unavailable
-  in the GPUI shell; those appearance values are saved for future support.
+  updates, background image and opacity, startup window backdrop, the global
+  highlight-rule tester, config persistence, shortcut help, and session-log
+  controls. Remaining saved-but-inactive settings and other Tauri gaps are in the
+  [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
 
 Run it:
 
@@ -104,9 +105,9 @@ run-extend comparison; when spans overlap, later rules win
 - `console.rs` — command console (send-to targeting, broadcast confirmation).
 - `sftp_panel.rs` — SFTP dual-pane browser (local + remote), opened from the
   tree's **Open SFTP** action. See the SFTP section below.
-- `settings_dialog.rs` — fixed-size searchable settings dialog. Theme and
-  terminal behavior apply live; settings that depend on GPUI shell features
-  not yet ported are identified in the dialog.
+- `settings_dialog.rs` — fixed-size searchable settings dialog. Theme,
+  appearance, and terminal behavior apply live; unsupported shell behavior is
+  identified in the dialog and tracked in the parity checklist.
 - `lock_screen.rs` — vault unlock, themed from `config.toml` before unlock.
 - `theme.rs` — maps the 7 persisted `AppTheme` ids (dark, light, nord, mocha,
   macchiato, frappe, latte) to gpui-component theme mode + terminal
@@ -298,8 +299,8 @@ Local modifications to vendored code are listed in the
 
 ## Deferred / not yet ported
 
-- Scripts save/load/favorites; settings pane; WSL distro picker; highlight
-  rules tester UI; title-bar live tunnel status; independent tunnels; GPUI
-  background image rendering and window backdrop materials.
+- WSL distro picker; title-bar live tunnel status and independent tunnels;
+  other Tauri UI gaps tracked in the
+  [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
 - The old Svelte app's docs (`docs/*.md`, `.agents/skills/sshterm-ui-design`)
   describe the Tauri stack; this file is the reference for the GPUI port.

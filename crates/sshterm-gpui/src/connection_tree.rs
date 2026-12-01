@@ -14,18 +14,19 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tree::{Tree, TreeEvent, TreeItem, TreeState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _, WindowExt};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, WeakEntity, Window, div, px,
 };
 use sshterm_core::store::{self, tree::SearchHit};
 use sshterm_core::vault::{Connection, TreeNode};
 use sshterm_core::vault_service::{self, VaultState};
 
 use crate::connection_dialog;
+use crate::theme::opaque_surface;
 use crate::workspace::{LocalShell, OpenRequest, Workspace};
 
 /// Floating label following a connection row dragged onto the dock.
@@ -64,7 +65,9 @@ fn parse_hex(color: &str) -> Option<Hsla> {
     if hex.len() != 6 {
         return None;
     }
-    u32::from_str_radix(hex, 16).ok().map(|value| gpui_kit::rgb(value).into())
+    u32::from_str_radix(hex, 16)
+        .ok()
+        .map(|value| gpui_kit::rgb(value).into())
 }
 
 pub struct ConnectionTree {
@@ -91,8 +94,7 @@ impl ConnectionTree {
         workspace: WeakEntity<Workspace>,
         expanded: BTreeMap<String, bool>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let mut this = Self {
             vault,
@@ -107,15 +109,14 @@ impl ConnectionTree {
             click_gate: std::rc::Rc::new(std::cell::RefCell::new(None)),
             _subscriptions: Vec::new(),
         };
-        this._subscriptions.push(cx.subscribe(
-            &this.search,
-            |this, _, event: &InputEvent, cx| {
+        this._subscriptions.push(
+            cx.subscribe(&this.search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = this.search.read(cx).value().to_string();
                     this.rebuild(cx);
                 }
-            },
-        ));
+            }),
+        );
         let workspace = this.workspace.clone();
         this._subscriptions.push(cx.subscribe(
             &this.tree_state,
@@ -172,14 +173,18 @@ impl ConnectionTree {
             .map(|shell| {
                 meta.insert(
                     shell.tree_id().to_string(),
-                    RowMeta { local: true, ..Default::default() },
+                    RowMeta {
+                        local: true,
+                        ..Default::default()
+                    },
                 );
                 TreeItem::new(shell.tree_id(), shell.tab_name())
             })
             .collect();
         items.extend(vault_items);
         self.meta = meta;
-        self.tree_state.update(cx, |state, cx| state.set_items(items, cx));
+        self.tree_state
+            .update(cx, |state, cx| state.set_items(items, cx));
     }
 }
 
@@ -218,7 +223,13 @@ fn build_items(
     nodes
         .iter()
         .filter_map(|node| match node {
-            TreeNode::Folder { id, name, children, color, .. } => {
+            TreeNode::Folder {
+                id,
+                name,
+                children,
+                color,
+                ..
+            } => {
                 meta.insert(
                     id.clone(),
                     RowMeta {
@@ -276,14 +287,12 @@ fn prompt_dialog(
         let on_ok = on_ok.clone();
         dialog
             .title(title)
+            .bg(opaque_surface(cx.theme().popover))
             .width(px(380.))
             .footer(
                 DialogFooter::new()
                     .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(
-                        DialogAction::new()
-                            .child(Button::new("ok").label(ok_label).primary()),
-                    ),
+                    .child(DialogAction::new().child(Button::new("ok").label(ok_label).primary())),
             )
             .child(Input::new(&input))
             .on_ok(move |_, window, cx| {
@@ -302,19 +311,17 @@ fn confirm_dialog(
     on_ok: impl Fn(&mut Window, &mut App) -> bool + 'static,
 ) {
     let on_ok = std::rc::Rc::new(on_ok);
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let on_ok = on_ok.clone();
         let message = message.clone();
         dialog
             .title(title)
+            .bg(opaque_surface(cx.theme().popover))
             .width(px(420.))
             .footer(
                 DialogFooter::new()
                     .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(
-                        DialogAction::new()
-                            .child(Button::new("ok").label(ok_label).danger()),
-                    ),
+                    .child(DialogAction::new().child(Button::new("ok").label(ok_label).danger())),
             )
             .child(div().text_size(px(13.)).child(message))
             .on_ok(move |_, window, cx| on_ok(window, cx))
@@ -340,45 +347,53 @@ fn rename(
                 .into_iter()
                 .find_map(|node| folder_name(&node, &id))
                 .unwrap_or_default(),
-            Some(vault) => store::find(vault, &id).map(|conn| conn.name).unwrap_or_default(),
+            Some(vault) => store::find(vault, &id)
+                .map(|conn| conn.name)
+                .unwrap_or_default(),
             None => String::new(),
         }
     };
     let vault = Arc::clone(vault);
     let workspace = workspace.clone();
-    prompt_dialog(window, cx, "Rename", current, "Rename", move |name, window, cx| {
-        if name.is_empty() {
-            notify_error(window, cx, "Rename", "The name cannot be empty.".into());
-            return false;
-        }
-        let result = {
-            let mut guard = vault_service::lock_state(&vault);
-            match guard.as_mut() {
-                Some(vault) if is_folder => {
-                    store::folder_upsert(vault, Some(id.clone()), None, name)
-                        .map(|_| ())
-                }
-                Some(vault) => match store::find(vault, &id) {
-                    Some(mut conn) => {
-                        conn.name = name;
-                        store::conn_upsert(vault, conn, None)
+    prompt_dialog(
+        window,
+        cx,
+        "Rename",
+        current,
+        "Rename",
+        move |name, window, cx| {
+            if name.is_empty() {
+                notify_error(window, cx, "Rename", "The name cannot be empty.".into());
+                return false;
+            }
+            let result = {
+                let mut guard = vault_service::lock_state(&vault);
+                match guard.as_mut() {
+                    Some(vault) if is_folder => {
+                        store::folder_upsert(vault, Some(id.clone()), None, name).map(|_| ())
                     }
-                    None => Err("connection_not_found".into()),
-                },
-                None => Err("locked".into()),
+                    Some(vault) => match store::find(vault, &id) {
+                        Some(mut conn) => {
+                            conn.name = name;
+                            store::conn_upsert(vault, conn, None)
+                        }
+                        None => Err("connection_not_found".into()),
+                    },
+                    None => Err("locked".into()),
+                }
+            };
+            match result {
+                Ok(()) => {
+                    let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
+                    true
+                }
+                Err(code) => {
+                    notify_error(window, cx, "Rename", format!("Could not rename ({code})."));
+                    false
+                }
             }
-        };
-        match result {
-            Ok(()) => {
-                let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
-                true
-            }
-            Err(code) => {
-                notify_error(window, cx, "Rename", format!("Could not rename ({code})."));
-                false
-            }
-        }
-    });
+        },
+    );
 }
 
 fn delete(
@@ -400,7 +415,9 @@ fn delete(
                 store::tree::folder_connection_count(&vault.data.tree, &id).unwrap_or(0),
             ),
             Some(vault) => (
-                store::find(vault, &id).map(|conn| conn.name).unwrap_or_default(),
+                store::find(vault, &id)
+                    .map(|conn| conn.name)
+                    .unwrap_or_default(),
                 0,
             ),
             None => (String::new(), 0),
@@ -415,26 +432,33 @@ fn delete(
     };
     let vault = Arc::clone(vault);
     let workspace = workspace.clone();
-    confirm_dialog(window, cx, "Delete", message, "Delete", move |window, cx| {
-        let result = {
-            let mut guard = vault_service::lock_state(&vault);
-            match guard.as_mut() {
-                Some(vault) if is_folder => store::folder_delete(vault, &id, true),
-                Some(vault) => store::conn_delete(vault, &id),
-                None => Err("locked".into()),
+    confirm_dialog(
+        window,
+        cx,
+        "Delete",
+        message,
+        "Delete",
+        move |window, cx| {
+            let result = {
+                let mut guard = vault_service::lock_state(&vault);
+                match guard.as_mut() {
+                    Some(vault) if is_folder => store::folder_delete(vault, &id, true),
+                    Some(vault) => store::conn_delete(vault, &id),
+                    None => Err("locked".into()),
+                }
+            };
+            match result {
+                Ok(()) => {
+                    let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
+                    true
+                }
+                Err(code) => {
+                    notify_error(window, cx, "Delete", format!("Could not delete ({code})."));
+                    false
+                }
             }
-        };
-        match result {
-            Ok(()) => {
-                let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
-                true
-            }
-            Err(code) => {
-                notify_error(window, cx, "Delete", format!("Could not delete ({code})."));
-                false
-            }
-        }
-    });
+        },
+    );
 }
 
 fn duplicate(
@@ -456,7 +480,12 @@ fn duplicate(
             let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
         }
         Err(code) => {
-            notify_error(window, cx, "Duplicate", format!("Could not duplicate ({code})."));
+            notify_error(
+                window,
+                cx,
+                "Duplicate",
+                format!("Could not duplicate ({code})."),
+            );
         }
     }
 }
@@ -470,34 +499,53 @@ fn new_folder(
 ) {
     let vault = Arc::clone(vault);
     let workspace = workspace.clone();
-    prompt_dialog(window, cx, "New folder", String::new(), "Create", move |name, window, cx| {
-        if name.is_empty() {
-            notify_error(window, cx, "New folder", "The name cannot be empty.".into());
-            return false;
-        }
-        let result = {
-            let mut guard = vault_service::lock_state(&vault);
-            match guard.as_mut() {
-                Some(vault) => store::folder_upsert(vault, None, parent.clone(), name).map(|_| ()),
-                None => Err("locked".into()),
+    prompt_dialog(
+        window,
+        cx,
+        "New folder",
+        String::new(),
+        "Create",
+        move |name, window, cx| {
+            if name.is_empty() {
+                notify_error(window, cx, "New folder", "The name cannot be empty.".into());
+                return false;
             }
-        };
-        match result {
-            Ok(()) => {
-                let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
-                true
+            let result = {
+                let mut guard = vault_service::lock_state(&vault);
+                match guard.as_mut() {
+                    Some(vault) => {
+                        store::folder_upsert(vault, None, parent.clone(), name).map(|_| ())
+                    }
+                    None => Err("locked".into()),
+                }
+            };
+            match result {
+                Ok(()) => {
+                    let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
+                    true
+                }
+                Err(code) => {
+                    notify_error(
+                        window,
+                        cx,
+                        "New folder",
+                        format!("Could not create ({code})."),
+                    );
+                    false
+                }
             }
-            Err(code) => {
-                notify_error(window, cx, "New folder", format!("Could not create ({code})."));
-                false
-            }
-        }
-    });
+        },
+    );
 }
 
 fn folder_name(node: &TreeNode, id: &str) -> Option<String> {
     match node {
-        TreeNode::Folder { id: found, name, children, .. } => {
+        TreeNode::Folder {
+            id: found,
+            name,
+            children,
+            ..
+        } => {
             if found == id {
                 Some(name.clone())
             } else {

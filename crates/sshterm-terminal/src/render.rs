@@ -1,27 +1,27 @@
 use super::hyperlink::openable_url;
 use super::{
-    input::selection_columns, viewport_start, BufferSnapshot, TerminalEventProxy, TerminalView,
+    BufferSnapshot, TerminalEventProxy, TerminalView, input::selection_columns, viewport_start,
 };
-use crate::colors::{palette_for, Palette};
+use crate::colors::{Palette, palette_for, theme_background};
 use crate::settings::ScrollbarVisibility;
 use crate::theme::ThemeChoice;
 use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line},
-    term::cell::{Flags, Hyperlink},
     term::Term,
+    term::cell::{Flags, Hyperlink},
     vte::ansi,
 };
 use gpui_kit::component::{
-    h_flex,
+    ActiveTheme, h_flex,
     kbd::Kbd,
     menu::{ContextMenuExt, PopupMenuItem},
-    v_flex, ActiveTheme,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, px, relative, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    Keystroke, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 
 pub const DEFAULT_COLS: usize = 80;
@@ -83,9 +83,12 @@ impl TerminalView {
                     style |= Flags::UNDERLINE;
                 }
                 // Later rules win over earlier ones on overlapping ranges.
-                if let Some(span) = spans
-                    .and_then(|spans| spans.iter().rev().find(|s| s.start <= char_idx && char_idx < s.end))
-                {
+                if let Some(span) = spans.and_then(|spans| {
+                    spans
+                        .iter()
+                        .rev()
+                        .find(|s| s.start <= char_idx && char_idx < s.end)
+                }) {
                     if let Some(color) = span.fg {
                         fg = color;
                     }
@@ -191,6 +194,8 @@ impl Render for TerminalView {
         );
         let cursor_position = buffer.cursor_position.filter(|_| self.cursor_visible);
         let cell_height = self.cell_height;
+        let mut terminal_background = theme_background(self.theme);
+        terminal_background.a *= self.settings.background_opacity.clamp(0.2, 1.0);
         let view = cx.entity();
 
         let mut lines_view = v_flex()
@@ -339,6 +344,7 @@ impl Render for TerminalView {
             .flex_1()
             .size_full()
             .relative()
+            .bg(terminal_background)
             .track_focus(&self.focus_handle)
             .focusable()
             .on_key_down(cx.listener(Self::handle_key_down))
@@ -643,11 +649,22 @@ mod tests {
         let mut parser: ansi::Processor = ansi::Processor::new();
         parser.advance(&mut term, b"host 10.0.0.1");
 
-        let color = gpui_kit::Rgba { r: 0.64, g: 0.75, b: 0.55, a: 1.0 };
+        let color = gpui_kit::Rgba {
+            r: 0.64,
+            g: 0.75,
+            b: 0.55,
+            a: 1.0,
+        };
         let mut highlight = std::collections::HashMap::new();
         highlight.insert(
             0i32,
-            vec![crate::HighlightSpan { start: 5, end: 13, fg: Some(color), bg: None, bold: true }],
+            vec![crate::HighlightSpan {
+                start: 5,
+                end: 13,
+                fg: Some(color),
+                bg: None,
+                bold: true,
+            }],
         );
         let snapshot = TerminalView::buffer_segments_for_term(
             &term,
@@ -662,7 +679,10 @@ mod tests {
         let runs = &snapshot.segments_by_line[0];
         assert_eq!(runs[0].text, "host ");
         assert!(!runs[0].style.contains(Flags::BOLD));
-        let ip = runs.iter().find(|run| run.text.starts_with("10.0.0.1")).expect("ip run");
+        let ip = runs
+            .iter()
+            .find(|run| run.text.starts_with("10.0.0.1"))
+            .expect("ip run");
         assert_eq!(ip.column, 5);
         assert_eq!(ip.fg, color);
         assert!(ip.style.contains(Flags::BOLD));

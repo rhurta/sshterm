@@ -14,32 +14,32 @@ mod render;
 mod settings;
 mod theme;
 
-pub use backend::{OutputSink, TerminalIo};
-pub use alacritty_terminal::event::WindowSize;
-pub use colors::{theme_background, theme_border, theme_foreground};
-use crate::colors::{palette_for, Palette};
+use crate::colors::{Palette, palette_for};
 use crate::settings::{BellMode, CursorShapeSetting, FONT_SIZE_RANGE};
-pub use settings::{AppSettings, BoldText, ScrollbarVisibility};
-pub use theme::ThemeChoice;
+pub use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
     sync::FairMutex,
-    term::{ClipboardType, Config, Term},
+    term::{ClipboardType, Config, Term, TermMode},
     vte::ansi,
 };
+pub use backend::{OutputSink, TerminalIo};
+pub use colors::{theme_background, theme_border, theme_foreground};
 pub use context::ProcessContext;
-use futures::{channel::mpsc, StreamExt};
+use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
-    font, px, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Hsla, Rgba,
-    SharedString, Subscription, TextRun, Window,
+    Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Hsla, Rgba, SharedString,
+    Subscription, TextRun, Window, font, px,
 };
 pub use render::DEFAULT_FONT_SIZE;
+pub use settings::{AppSettings, BoldText, ScrollbarVisibility};
 use std::{
     collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
+pub use theme::ThemeChoice;
 
 pub struct TerminalView {
     focus_handle: FocusHandle,
@@ -93,6 +93,7 @@ pub struct TerminalView {
     context_link: Option<alacritty_terminal::term::cell::Hyperlink>,
     /// Host-supplied highlight decorations, keyed by alacritty grid line.
     highlight: HashMap<i32, Vec<HighlightSpan>>,
+    screen_log: ScreenLogCapture,
 }
 
 /// A character-range color override on one grid line, produced by the host's
@@ -155,6 +156,72 @@ pub(crate) struct BufferSnapshot {
 pub(crate) struct CellPosition {
     line: usize,
     column: usize,
+}
+
+#[derive(Default)]
+struct ScreenLogCapture {
+    next_line: usize,
+    has_output: bool,
+    last_was_blank: bool,
+}
+
+impl ScreenLogCapture {
+    fn capture<T>(&mut self, term: &Term<T>, final_chunk: bool) -> String {
+        if term.mode().contains(TermMode::ALT_SCREEN) && !final_chunk {
+            return String::new();
+        }
+
+        let grid = term.grid();
+        let total_lines = grid.total_lines();
+        let history = total_lines.saturating_sub(grid.screen_lines());
+        let cursor_line =
+            (history as i32 + grid.cursor.point.line.0).clamp(0, total_lines as i32) as usize;
+        let end = if final_chunk {
+            cursor_line.saturating_add(1).min(total_lines)
+        } else {
+            cursor_line.min(total_lines)
+        };
+        if self.next_line > end {
+            self.next_line = end;
+        }
+
+        let mut lines = Vec::new();
+        for line_index in self.next_line..end {
+            let grid_line = alacritty_terminal::index::Line(line_index as i32 - history as i32);
+            let mut line = String::with_capacity(grid.columns());
+            for column in 0..grid.columns() {
+                let cell = &grid[grid_line][alacritty_terminal::index::Column(column)];
+                if cell
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                line.push(if cell.c == '\t' { ' ' } else { cell.c });
+                if let Some(extra) = cell.zerowidth() {
+                    line.extend(extra.iter());
+                }
+            }
+            let line = line.trim_end().to_string();
+            if line.is_empty() {
+                if self.has_output && !self.last_was_blank {
+                    lines.push(String::new());
+                    self.last_was_blank = true;
+                }
+            } else {
+                lines.push(line);
+                self.has_output = true;
+                self.last_was_blank = false;
+            }
+        }
+        self.next_line = end;
+
+        if lines.is_empty() {
+            String::new()
+        } else {
+            lines.join("\n") + "\n"
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -238,6 +305,11 @@ impl TerminalView {
             hovered_link: None,
             context_link: None,
             highlight: HashMap::new(),
+            screen_log: ScreenLogCapture {
+                next_line: 0,
+                has_output: false,
+                last_was_blank: false,
+            },
         };
 
         view.install_tab_passthrough(cx);
@@ -305,9 +377,23 @@ impl TerminalView {
                 }
             }
             // New output was parsed into the `Term`.
-            Event::Wakeup => self.cursor_visible = true,
+            Event::Wakeup => {
+                self.cursor_visible = true;
+                let text = self.capture_screen_log(false);
+                if !text.is_empty() {
+                    if let Some(io) = &self.io {
+                        io.log_text(&text);
+                    }
+                }
+            }
             // The shell exited (the PTY thread has stopped).
-            Event::Exit => cx.emit(TerminalExited),
+            Event::Exit => {
+                let text = self.capture_screen_log(true);
+                if let Some(io) = &self.io {
+                    io.finish_log(&text);
+                }
+                cx.emit(TerminalExited);
+            }
             // A program asks for a palette color (OSC 4/10/11/12), e.g. Neovim or
             // tmux detecting a dark background. Answer from what we draw with.
             Event::ColorRequest(index, formatter) => {
@@ -341,6 +427,10 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn capture_screen_log(&mut self, final_chunk: bool) -> String {
+        self.screen_log.capture(&self.term.lock(), final_chunk)
+    }
+
     fn ring_bell(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         if self.settings.bell == BellMode::Off
@@ -371,20 +461,22 @@ impl TerminalView {
     }
 
     fn start_cursor_blink(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |view, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(530))
-                .await;
-            let alive = view.update(cx, |view, cx| {
-                // No blinking (hence no redraws) while the window is in the
-                // background: an idle zzy then costs almost nothing.
-                if view.settings.cursor_blink && view.window_active {
-                    view.cursor_visible = !view.cursor_visible;
-                    cx.notify();
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(530))
+                    .await;
+                let alive = view.update(cx, |view, cx| {
+                    // No blinking (hence no redraws) while the window is in the
+                    // background: an idle zzy then costs almost nothing.
+                    if view.settings.cursor_blink && view.window_active {
+                        view.cursor_visible = !view.cursor_visible;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
                 }
-            });
-            if alive.is_err() {
-                break;
             }
         })
         .detach();
@@ -458,7 +550,11 @@ impl TerminalView {
 
     /// Replace the highlight decorations. Keys are alacritty grid lines
     /// (`Line.0`), so decorations stay on their text while scrolling.
-    pub fn set_highlight(&mut self, lines: HashMap<i32, Vec<HighlightSpan>>, cx: &mut Context<Self>) {
+    pub fn set_highlight(
+        &mut self,
+        lines: HashMap<i32, Vec<HighlightSpan>>,
+        cx: &mut Context<Self>,
+    ) {
         self.highlight = lines;
         cx.notify();
     }
@@ -480,7 +576,10 @@ impl TerminalView {
             let mut text = String::with_capacity(cols);
             for col in 0..cols {
                 let cell = &grid[grid_line][alacritty_terminal::index::Column(col)];
-                if cell.flags.contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER) {
+                if cell
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+                {
                     continue;
                 }
                 text.push(if cell.c == '\t' { ' ' } else { cell.c });
@@ -608,6 +707,11 @@ impl TerminalView {
 
         cx.notify();
     }
+
+    pub fn set_background_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        self.settings.background_opacity = opacity.clamp(0.2, 1.0);
+        cx.notify();
+    }
 }
 
 /// Index (from the top of the scrollback) of the first visible line:
@@ -657,7 +761,7 @@ mod tests {
 
     #[test]
     fn answers_background_color_query() {
-        use crate::colors::{palette_for, rgba_hex, Palette};
+        use crate::colors::{Palette, palette_for, rgba_hex};
 
         let (tx, mut rx) = mpsc::unbounded();
         let mut term = Term::new(
@@ -734,6 +838,27 @@ mod tests {
         assert_eq!(first_visible(&term), vec!["5", "6", "7", "8"]);
         term.scroll_display(Scroll::Bottom);
         assert_eq!(first_visible(&term), vec!["9", "10", "11", ""]);
+    }
+
+    #[test]
+    fn rendered_screen_log_captures_completed_lines() {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(20, 4),
+            TerminalEventProxy { tx },
+        );
+        ansi::Processor::<ansi::StdSyncHandler>::new().advance(&mut term, b"PS> echo ok\r\nok\r\n");
+
+        let mut capture = ScreenLogCapture::default();
+        let output = capture.capture(&term, false);
+
+        assert_eq!(output, "PS> echo ok\nok\n");
+        assert_eq!(capture.capture(&term, false), "");
+
+        ansi::Processor::<ansi::StdSyncHandler>::new().advance(&mut term, b"partial");
+        assert_eq!(capture.capture(&term, false), "");
+        assert_eq!(capture.capture(&term, true), "partial\n");
     }
 
     #[test]

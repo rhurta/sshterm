@@ -36,6 +36,9 @@ pub struct AppSettings {
     pub middle_click_paste: bool,
     pub ctrl_c_copy: bool,
     pub confirm_multiline_paste: bool,
+    /// Opacity of the terminal's default background over a configured image
+    /// or transparent window.
+    pub background_opacity: f32,
 }
 
 impl Default for AppSettings {
@@ -60,6 +63,7 @@ impl Default for AppSettings {
             middle_click_paste: true,
             ctrl_c_copy: true,
             confirm_multiline_paste: true,
+            background_opacity: 1.0,
         }
     }
 }
@@ -74,7 +78,35 @@ impl AppSettings {
         self.minimum_contrast = clamp(self.minimum_contrast as f64, CONTRAST_RANGE) as f32;
         self.line_height = clamp(self.line_height as f64, LINE_HEIGHT_RANGE) as f32;
         self.scrollback = clamp(self.scrollback as f64, SCROLLBACK_RANGE) as usize;
+        self.background_opacity = clamp(self.background_opacity as f64, (0.2, 1.0)) as f32;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_background_opacity_is_clamped() {
+        assert_eq!(
+            AppSettings {
+                background_opacity: 0.1,
+                ..AppSettings::default()
+            }
+            .sanitized()
+            .background_opacity,
+            0.2
+        );
+        assert_eq!(
+            AppSettings {
+                background_opacity: 1.5,
+                ..AppSettings::default()
+            }
+            .sanitized()
+            .background_opacity,
+            1.0
+        );
     }
 }
 

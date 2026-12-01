@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
-use gpui_kit::component::{v_flex, ActiveTheme, Icon, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, v_flex};
 use gpui_kit::{
-    div, px, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled,
-    WeakEntity, Window,
+    WeakEntity, Window, div, px,
 };
 use sshterm_core::highlight::Matcher;
 use sshterm_core::paths;
@@ -24,11 +24,13 @@ use tokio::runtime::Handle;
 
 use crate::console::ConsoleSession;
 use crate::terminal_session::SessionIo;
+use crate::theme::background_with_opacity;
 use crate::workspace::Workspace;
 
 pub struct TerminalPanel {
     view: Entity<TerminalView>,
     session_id: Option<String>,
+    session_io: Option<Arc<SessionIo>>,
     sessions: Arc<SessionManager>,
     rt: Handle,
     name: SharedString,
@@ -53,9 +55,8 @@ impl TerminalPanel {
         rt: Handle,
         workspace: WeakEntity<Workspace>,
     ) -> Self {
-        let view = cx.new(|cx| {
-            TerminalView::new(window, cx, settings, theme, None, name.to_string())
-        });
+        let view =
+            cx.new(|cx| TerminalView::new(window, cx, settings, theme, None, name.to_string()));
         // "The active pane" follows whichever terminal last held focus and
         // persists while the console or tree is focused, so the workspace
         // pushes it via set_is_active rather than live focus/blur.
@@ -75,6 +76,7 @@ impl TerminalPanel {
         Self {
             view,
             session_id: None,
+            session_io: None,
             sessions,
             rt,
             name,
@@ -84,7 +86,10 @@ impl TerminalPanel {
             connection_id: None,
             exited: false,
             is_active: false,
-            highlight: HighlightLayer { matcher: None, last: None },
+            highlight: HighlightLayer {
+                matcher: None,
+                last: None,
+            },
             _focus_sub: focus_sub,
         }
     }
@@ -128,7 +133,10 @@ impl TerminalPanel {
         let matcher = Matcher::load(&paths::highlight_dir(), sets)
             .ok()
             .filter(|matcher| !matcher.is_empty());
-        self.highlight = HighlightLayer { matcher, last: None };
+        self.highlight = HighlightLayer {
+            matcher,
+            last: None,
+        };
     }
 
     pub fn console_snapshot(&self) -> Option<ConsoleSession> {
@@ -147,16 +155,18 @@ impl TerminalPanel {
     }
 
     /// Called once the transport is open: wires input and resizes through.
-    pub fn set_session(&mut self, id: String, io: SessionIo, cx: &mut Context<Self>) {
+    pub fn set_session(&mut self, id: String, io: Arc<SessionIo>, cx: &mut Context<Self>) {
         self.session_id = Some(id);
+        self.session_io = Some(Arc::clone(&io));
         self.exited = false;
-        self.view.update(cx, |view, _| view.attach_io(Arc::new(io)));
+        self.view.update(cx, |view, _| view.attach_io(io));
         let workspace = self.workspace.clone();
         let _ = workspace.update(cx, |ws, cx| ws.console_refresh(cx));
     }
 
     pub fn set_error(&mut self, message: String, cx: &mut Context<Self>) {
-        self.view.update(cx, |view, cx| view.set_error(Some(message), cx));
+        self.view
+            .update(cx, |view, cx| view.set_error(Some(message), cx));
     }
 }
 
@@ -164,8 +174,14 @@ impl Drop for TerminalPanel {
     fn drop(&mut self) {
         if let Some(id) = self.session_id.take() {
             let sessions = Arc::clone(&self.sessions);
+            let session_io = self.session_io.take();
             self.rt.spawn(async move {
                 let _ = sessions.close(&id).await;
+                if let Some(session_io) = session_io {
+                    session_io.finish_log("");
+                } else {
+                    sessions.log_close(&id).await;
+                }
             });
         }
     }
@@ -210,7 +226,12 @@ impl Panel for TerminalPanel {
             .items_center()
             .gap_1p5()
             .child(div().size(px(6.)).rounded_full().bg(dot))
-            .child(div().text_color(fg).font_weight(weight).child(self.name.clone()))
+            .child(
+                div()
+                    .text_color(fg)
+                    .font_weight(weight)
+                    .child(self.name.clone()),
+            )
     }
 
     fn inner_padding(&self, _: &App) -> bool {
@@ -225,7 +246,11 @@ impl Panel for TerminalPanel {
 impl Render for TerminalPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.highlight.refresh(&self.view, cx);
-        let border = if self.is_active { cx.theme().accent } else { cx.theme().transparent };
+        let border = if self.is_active {
+            cx.theme().accent
+        } else {
+            cx.theme().transparent
+        };
         div()
             .size_full()
             .border_1()
@@ -277,7 +302,12 @@ fn parse_hex_color(value: &str) -> Option<Rgba> {
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
     let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
     let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    Some(Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 })
+    Some(Rgba {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: 1.0,
+    })
 }
 
 /// The workspace's permanent Welcome tab: the drop target for the first
@@ -287,18 +317,34 @@ fn parse_hex_color(value: &str) -> Option<Rgba> {
 pub struct EmptyPanel {
     focus_handle: FocusHandle,
     workspace: WeakEntity<Workspace>,
+    background_opacity: f32,
     _focus_sub: gpui_kit::Subscription,
 }
 
 impl EmptyPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, workspace: WeakEntity<Workspace>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        workspace: WeakEntity<Workspace>,
+        background_opacity: f32,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         let weak = workspace.clone();
         let handle = focus_handle.clone();
         let focus_sub = cx.on_focus_in(&handle, window, move |_, _, cx| {
             let _ = weak.update(cx, |ws, cx| ws.clear_active_panel(cx));
         });
-        Self { focus_handle, workspace, _focus_sub: focus_sub }
+        Self {
+            focus_handle,
+            workspace,
+            background_opacity: background_opacity.clamp(0.2, 1.0),
+            _focus_sub: focus_sub,
+        }
+    }
+
+    pub fn set_background_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        self.background_opacity = opacity.clamp(0.2, 1.0);
+        cx.notify();
     }
 }
 
@@ -338,10 +384,12 @@ impl Render for EmptyPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let tree_workspace = self.workspace.clone();
+        let background = background_with_opacity(theme.background, self.background_opacity);
 
         div()
             .track_focus(&self.focus_handle)
             .size_full()
+            .bg(background)
             .flex()
             .items_center()
             .justify_center()

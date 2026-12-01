@@ -20,6 +20,10 @@ use std::sync::Arc;
 pub trait TerminalIo: Send + Sync {
     fn write(&self, bytes: &[u8]);
     fn resize(&self, size: WindowSize);
+    fn log_text(&self, _text: &str) {}
+    fn finish_log(&self, text: &str) {
+        self.log_text(text);
+    }
     /// The PTY's foreground process group, when known (Linux only upstream).
     fn foreground_process_group(&self) -> Option<i32> {
         None
@@ -39,7 +43,11 @@ impl OutputSink {
         term: Arc<FairMutex<Term<TerminalEventProxy>>>,
         proxy: TerminalEventProxy,
     ) -> Self {
-        Self { term, proxy, parser: ansi::Processor::new() }
+        Self {
+            term,
+            proxy,
+            parser: ansi::Processor::new(),
+        }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {

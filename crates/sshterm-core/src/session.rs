@@ -8,15 +8,17 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rand::{rngs::OsRng, RngCore};
-use tokio::sync::{mpsc, Mutex};
+use rand::{RngCore, rngs::OsRng};
+use tokio::sync::{Mutex, mpsc};
 
 use crate::askpass::{AskpassCredential, AskpassServer};
 use crate::config::Config;
-use crate::logger::SessionLogger;
+use crate::logger::{DebugEvent, SessionLogger, append_debug_event};
 use crate::paths;
 use crate::store;
-use crate::transport::{openssh::OpenSshTransport, JumpHost, LocalShellConfig, PtySize, SshConfig, Transport};
+use crate::transport::{
+    JumpHost, LocalShellConfig, PtySize, SshConfig, Transport, openssh::OpenSshTransport,
+};
 use crate::vault::Vault;
 
 #[derive(Default)]
@@ -123,6 +125,12 @@ fn log_line(message: &str) {
     }
 }
 
+fn log_debug_event(event: DebugEvent) {
+    if let Err(error) = append_debug_event(event) {
+        log_line(&format!("debug log write failed: {error}"));
+    }
+}
+
 /// Everything `open` reads from the vault, gathered up front so the caller
 /// only holds the vault lock for a pure read. The vault key is never cloned,
 /// so the async spawn cannot borrow the vault itself.
@@ -136,14 +144,13 @@ pub struct PreparedSession {
 /// Validates the connection and resolves jump chain, forwards and askpass
 /// credentials. Pure: no I/O beyond locating the ssh program.
 pub fn prepare(vault: &Vault, conn_id: &str) -> Result<PreparedSession, String> {
-    let conn = store::find(vault, conn_id)
-        .ok_or_else(|| "connection_not_found".to_string())?;
+    let conn = store::find(vault, conn_id).ok_or_else(|| "connection_not_found".to_string())?;
     // Connections saved by older versions were not validated on write.
     if !store::valid_address(&conn.user, &conn.host) || conn.port == 0 {
         return Err("bad_address".to_string());
     }
-    let hops = store::resolve_jump_chain(&vault.data.connections, conn_id)
-        .map_err(str::to_string)?;
+    let hops =
+        store::resolve_jump_chain(&vault.data.connections, conn_id).map_err(str::to_string)?;
     let forwards = store::resolve_forwards(&conn.tunnels).map_err(str::to_string)?;
 
     let mut credentials = Vec::new();
@@ -194,16 +201,24 @@ pub fn prepare(vault: &Vault, conn_id: &str) -> Result<PreparedSession, String> 
         keepalive_secs: conn.keepalive_secs,
         key_path: conn.key_path().map(std::path::PathBuf::from),
         password_auth: conn.uses_password_auth(),
-        jump_hosts: hops.iter().map(|hop| JumpHost {
-            user: hop.user.clone(),
-            host: hop.host.clone(),
-            port: hop.port,
-            password_auth: hop.uses_password_auth(),
-        }).collect(),
+        jump_hosts: hops
+            .iter()
+            .map(|hop| JumpHost {
+                user: hop.user.clone(),
+                host: hop.host.clone(),
+                port: hop.port,
+                password_auth: hop.uses_password_auth(),
+            })
+            .collect(),
         forwards,
     };
     let jump_names = hops.iter().map(|hop| hop.name.clone()).collect::<Vec<_>>();
-    Ok(PreparedSession { cfg, credentials, name: conn.name.clone(), jump_names })
+    Ok(PreparedSession {
+        cfg,
+        credentials,
+        name: conn.name.clone(),
+        jump_names,
+    })
 }
 
 impl SessionManager {
@@ -229,7 +244,12 @@ impl SessionManager {
         cols: u16,
         rows: u16,
     ) -> Result<(String, SessionReceiver), String> {
-        let PreparedSession { cfg, credentials, name, jump_names } = prepared;
+        let PreparedSession {
+            cfg,
+            credentials,
+            name,
+            jump_names,
+        } = prepared;
         let has_password = !credentials.is_empty();
         let askpass = if credentials.is_empty() {
             None
@@ -244,9 +264,7 @@ impl SessionManager {
             .open(&cfg, PtySize { cols, rows })
             .await
             .map_err(|e| format!("{}: {}", e.code, e.detail))?;
-        let mut rx = transport
-            .output()
-            .ok_or_else(|| "no_output".to_string())?;
+        let mut rx = transport.output().ok_or_else(|| "no_output".to_string())?;
 
         // Per-session log file, created only once ssh has really started so a
         // failed start leaves no empty file behind. In the default mode the text
@@ -254,13 +272,17 @@ impl SessionManager {
         // `raw` mode. Typed input and passwords are never logged.
         let app_cfg = Config::load(&paths::config_path());
         let logger = Arc::new(Mutex::new(SessionLogger::open(
-            &name,
-            &cfg.host,
-            &cfg.user,
-            &app_cfg,
+            &name, &cfg.host, &cfg.user, &app_cfg,
         )));
-        self.loggers.lock().await.insert(id.clone(), Arc::clone(&logger));
-        self.transports.lock().await.insert(id.clone(), Box::new(transport));
+        self.loggers
+            .lock()
+            .await
+            .insert(id.clone(), Arc::clone(&logger));
+        self.transports
+            .lock()
+            .await
+            .insert(id.clone(), Box::new(transport));
+        log_debug_event(DebugEvent::SessionStarted { local: false });
 
         log_line(&format!(
             "open id={id} host={} port={} user={} via={} program={} askpass={has_password}",
@@ -300,7 +322,9 @@ impl SessionManager {
                             let _ = tx.send(SessionEvent::Error(message));
                         }
                     }
-                    log_line(&format!("ssh exited id={event_id} chunks={chunks} bytes={total}"));
+                    log_line(&format!(
+                        "ssh exited id={event_id} chunks={chunks} bytes={total}"
+                    ));
                     break;
                 }
                 diagnostic_buffer.push_str(&String::from_utf8_lossy(&bytes));
@@ -325,7 +349,10 @@ impl SessionManager {
                 chunks += 1;
                 total += bytes.len() as u64;
                 if chunks <= 3 {
-                    log_line(&format!("data id={event_id} chunk={chunks} bytes={}", bytes.len()));
+                    log_line(&format!(
+                        "data id={event_id} chunk={chunks} bytes={}",
+                        bytes.len()
+                    ));
                 }
                 logger.lock().await.write_raw(&bytes);
                 if tx.send(SessionEvent::Data(bytes)).is_err() {
@@ -333,7 +360,10 @@ impl SessionManager {
                     break;
                 }
             }
-            log_line(&format!("reader ended id={event_id} chunks={chunks} bytes={total}"));
+            log_line(&format!(
+                "reader ended id={event_id} chunks={chunks} bytes={total}"
+            ));
+            log_debug_event(DebugEvent::SessionEnded { local: false });
             let _ = tx.send(SessionEvent::Closed);
         });
 
@@ -359,26 +389,46 @@ impl SessionManager {
                     let powershell = std::env::split_paths(&path_dirs)
                         .map(|dir| dir.join("powershell.exe"))
                         .find(|path| path.is_file());
-                    let program = pwsh.or(powershell).unwrap_or_else(|| std::path::PathBuf::from("powershell.exe"));
-                    let name = if program.file_stem().and_then(|s| s.to_str()).unwrap_or("").eq_ignore_ascii_case("pwsh") {
+                    let program = pwsh
+                        .or(powershell)
+                        .unwrap_or_else(|| std::path::PathBuf::from("powershell.exe"));
+                    let name = if program
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .eq_ignore_ascii_case("pwsh")
+                    {
                         "PowerShell 7"
-                    } else { "Windows PowerShell" };
+                    } else {
+                        "Windows PowerShell"
+                    };
                     (program, vec!["-NoLogo".to_string()], name.to_string())
                 }
                 "wsl" => {
                     let mut args = Vec::new();
                     let selected = distro.map(str::trim).filter(|s| !s.is_empty());
                     if let Some(name) = selected {
-                        if name.chars().any(|ch| ch.is_control()) { return Err("wsl_bad_distro".into()); }
+                        if name.chars().any(|ch| ch.is_control()) {
+                            return Err("wsl_bad_distro".into());
+                        }
                         args.push("--distribution".to_string());
                         args.push(name.to_string());
                     }
-                    let label = selected.map(|name| format!("WSL · {name}")).unwrap_or_else(|| "WSL".into());
+                    let label = selected
+                        .map(|name| format!("WSL · {name}"))
+                        .unwrap_or_else(|| "WSL".into());
                     (std::path::PathBuf::from("wsl.exe"), args, label)
                 }
                 _ => return Err("local_shell_unknown".into()),
             };
-            (LocalShellConfig { program, args, cwd: None }, name)
+            (
+                LocalShellConfig {
+                    program,
+                    args,
+                    cwd: None,
+                },
+                name,
+            )
         };
         #[cfg(not(windows))]
         let (config, name): (LocalShellConfig, String) = {
@@ -388,13 +438,24 @@ impl SessionManager {
 
         let id = new_id();
         let mut transport = OpenSshTransport::new(None);
-        transport.open_local(&config, PtySize { cols, rows }).await
+        transport
+            .open_local(&config, PtySize { cols, rows })
+            .await
             .map_err(|e| format!("{}: {}", e.code, e.detail))?;
         let mut rx = transport.output().ok_or_else(|| "no_output".to_string())?;
         let app_cfg = Config::load(&paths::config_path());
-        let logger = Arc::new(Mutex::new(SessionLogger::open(&name, "local", &name, &app_cfg)));
-        self.loggers.lock().await.insert(id.clone(), Arc::clone(&logger));
-        self.transports.lock().await.insert(id.clone(), Box::new(transport));
+        let logger = Arc::new(Mutex::new(SessionLogger::open(
+            &name, "local", &name, &app_cfg,
+        )));
+        self.loggers
+            .lock()
+            .await
+            .insert(id.clone(), Arc::clone(&logger));
+        self.transports
+            .lock()
+            .await
+            .insert(id.clone(), Box::new(transport));
+        log_debug_event(DebugEvent::SessionStarted { local: true });
 
         let (tx, session_rx) = mpsc::unbounded_channel();
         let banner = format!("sshterm: starting {name} ...\r\n");
@@ -402,12 +463,15 @@ impl SessionManager {
         let event_id = id.clone();
         tokio::spawn(async move {
             while let Some(bytes) = rx.recv().await {
-                if bytes.is_empty() { break; }
+                if bytes.is_empty() {
+                    break;
+                }
                 logger.lock().await.write_raw(&bytes);
                 if tx.send(SessionEvent::Data(bytes)).is_err() {
                     break;
                 }
             }
+            log_debug_event(DebugEvent::SessionEnded { local: true });
             let _ = tx.send(SessionEvent::Closed);
             log_line(&format!("local reader ended id={event_id}"));
         });
@@ -427,10 +491,18 @@ impl SessionManager {
         let transport = sessions
             .get_mut(id)
             .ok_or_else(|| "session_not_found".to_string())?;
-        transport
+        log_debug_event(DebugEvent::TerminalResizeRequested { cols, rows });
+        let result = transport
             .resize(PtySize { cols, rows })
             .await
-            .map_err(|e| e.code.to_string())
+            .map_err(|e| e.code.to_string());
+        drop(sessions);
+        log_debug_event(if result.is_ok() {
+            DebugEvent::TerminalResizeCompleted { cols, rows }
+        } else {
+            DebugEvent::TerminalResizeFailed { cols, rows }
+        });
+        result
     }
 
     pub async fn close(&self, id: &str) -> Result<(), String> {
@@ -484,15 +556,29 @@ pub fn wsl_distros() -> Result<Vec<String>, String> {
             return Err("wsl_list_failed".into());
         }
         let bytes = output.stdout;
-        let text = if bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count() > bytes.len() / 8 {
-            let words = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        let text = if bytes.len() >= 2
+            && bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count() > bytes.len() / 8
+        {
+            let words = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
             String::from_utf16_lossy(&words.collect::<Vec<_>>())
         } else {
             String::from_utf8_lossy(&bytes).into_owned()
         };
-        let distros = text.lines().map(|line| line.trim().trim_matches('\0').trim_start_matches('\u{feff}').to_string())
-            .filter(|line| !line.is_empty()).collect::<Vec<_>>();
-        if distros.is_empty() { return Err("wsl_no_distros".into()); }
+        let distros = text
+            .lines()
+            .map(|line| {
+                line.trim()
+                    .trim_matches('\0')
+                    .trim_start_matches('\u{feff}')
+                    .to_string()
+            })
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>();
+        if distros.is_empty() {
+            return Err("wsl_no_distros".into());
+        }
         Ok(distros)
     }
     #[cfg(not(windows))]
@@ -509,13 +595,19 @@ mod tests {
     fn recognizes_jump_host_connection_failures() {
         let line = "stdio forwarding failed";
         assert_eq!(ssh_failure_message(line).as_deref(), Some(line));
-        assert!(ssh_failure_message("ssh: connect to host bastion port 22: Connection timed out").is_some());
+        assert!(
+            ssh_failure_message("ssh: connect to host bastion port 22: Connection timed out")
+                .is_some()
+        );
     }
 
     #[test]
     fn recognizes_local_and_reverse_forward_failures() {
         assert!(ssh_failure_message("bind: Address already in use").is_some());
-        assert!(ssh_failure_message("Warning: remote port forwarding failed for listen port 18080").is_some());
+        assert!(
+            ssh_failure_message("Warning: remote port forwarding failed for listen port 18080")
+                .is_some()
+        );
         assert!(ssh_failure_message("Could not request local forwarding.").is_some());
         assert!(ssh_failure_message("Failed to add the host to the list of known hosts").is_some());
     }

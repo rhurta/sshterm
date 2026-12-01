@@ -4,23 +4,24 @@
 
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::dock::{
-    panel_handle, DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, DropTarget, PaneRef,
-    PanelId, PanelStyle,
-};
-use gpui_kit::component::{
-    h_flex, h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme, Icon, IconName,
-    Placement, Sizable as _, Theme, TitleBar,
-};
 use gpui_kit::component::Selectable as _;
-use gpui_kit::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
-    Styled, Subscription, WeakEntity, Window,
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dock::{
+    DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, DropTarget, PaneRef, PanelId,
+    PanelStyle, panel_handle,
 };
-use sshterm_core::config::{AppTheme, Config};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{
+    ActiveTheme, Icon, IconName, Placement, Sizable as _, Theme, TitleBar, h_flex, h_resizable,
+    resizable_panel, v_flex, v_resizable,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyBinding, ObjectFit, ParentElement as _, Render,
+    SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div, img, px,
+};
+use sshterm_core::config::{AppTheme, Config, WindowBackdrop};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
 use sshterm_core::session::{self, SessionManager};
 use sshterm_core::sftp::{self, SftpManager};
@@ -30,14 +31,15 @@ use sshterm_terminal::{AppSettings, TerminalExited};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+use crate::appearance;
 use crate::connection_dialog;
-use crate::connection_tree::{open_request, ConnectionTree};
+use crate::connection_tree::{ConnectionTree, open_request};
 use crate::console::{ConsolePanel, ConsoleSession};
 use crate::lock_screen::{LockScreen, LockScreenEvent};
 use crate::settings_dialog;
 use crate::sftp_panel::SftpPanel;
 use crate::terminal_panel::{EmptyPanel, TerminalPanel};
-use crate::terminal_session::{pump, SessionIo};
+use crate::terminal_session::{SessionIo, pump};
 use crate::theme::{self, terminal_theme};
 
 gpui_kit::actions!(
@@ -135,6 +137,7 @@ pub struct Workspace {
     sessions: Arc<SessionManager>,
     sftp: Arc<SftpManager>,
     config: Config,
+    active_backdrop: WindowBackdrop,
     term_settings: AppSettings,
     focus_handle: FocusHandle,
     lock_screen: Option<Entity<LockScreen>>,
@@ -152,7 +155,12 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
-fn terminal_app_settings(config: &Config) -> AppSettings {
+fn terminal_app_settings(config: &Config, active_backdrop: WindowBackdrop) -> AppSettings {
+    let background_opacity = if appearance::has_backdrop(&config.appearance, active_backdrop) {
+        f32::from(config.appearance.terminal_opacity.clamp(20, 100)) / 100.
+    } else {
+        1.
+    };
     AppSettings {
         copy_on_selection: config.terminal.copy_on_selection,
         right_click_copy: config.terminal.right_click_copy,
@@ -161,12 +169,17 @@ fn terminal_app_settings(config: &Config) -> AppSettings {
         middle_click_paste: config.terminal.middle_click_paste,
         ctrl_c_copy: config.terminal.ctrl_c_copy,
         confirm_multiline_paste: config.terminal.confirm_multiline_paste,
+        background_opacity,
         ..AppSettings::default()
     }
     .sanitized()
 }
 
 impl Workspace {
+    pub fn active_backdrop(&self) -> WindowBackdrop {
+        self.active_backdrop
+    }
+
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -178,8 +191,17 @@ impl Workspace {
         let vault = Arc::new(VaultState::default());
         let scripts = Arc::new(ScriptsState(std::sync::Mutex::new(ScriptsLibrary::Closed)));
         let creating = vault_service::status(&vault) == "missing";
+        let active_backdrop = config.appearance.window_backdrop;
+        let term_settings = terminal_app_settings(&config, active_backdrop);
         let lock_screen = cx.new(|cx| {
-            LockScreen::new(window, cx, creating, vault.clone(), scripts.clone(), rt.clone())
+            LockScreen::new(
+                window,
+                cx,
+                creating,
+                vault.clone(),
+                scripts.clone(),
+                rt.clone(),
+            )
         });
         let mut this = Self {
             rt,
@@ -187,7 +209,8 @@ impl Workspace {
             scripts,
             sessions,
             sftp,
-            term_settings: terminal_app_settings(&config),
+            active_backdrop,
+            term_settings,
             config,
             focus_handle: cx.focus_handle(),
             lock_screen: Some(lock_screen.clone()),
@@ -210,8 +233,8 @@ impl Workspace {
         // a produced key_char. Intercept before the keymap and only claim the
         // keystroke when it carries no typed character.
         let weak = cx.entity().downgrade();
-        this._subscriptions.push(cx.intercept_keystrokes(
-            move |event, _window, cx| {
+        this._subscriptions
+            .push(cx.intercept_keystrokes(move |event, _window, cx| {
                 let keystroke = &event.keystroke;
                 let mods = &keystroke.modifiers;
                 if !mods.control || !mods.alt || mods.shift || mods.platform || mods.function {
@@ -237,16 +260,14 @@ impl Workspace {
                 {
                     cx.stop_propagation();
                 }
-            },
-        ));
-        this._subscriptions.push(cx.subscribe(
-            &lock_screen,
-            |this, _, _: &LockScreenEvent, cx| {
+            }));
+        this._subscriptions.push(
+            cx.subscribe(&lock_screen, |this, _, _: &LockScreenEvent, cx| {
                 this.lock_screen = None;
                 this.layout_pending = true;
                 cx.notify();
-            },
-        ));
+            }),
+        );
         this
     }
 
@@ -260,9 +281,30 @@ impl Workspace {
         cx: &mut App,
     ) -> Result<(), String> {
         next.appearance = next.appearance.normalized();
-        next.save(&paths::config_path()).map_err(|error| error.to_string())?;
-        self.term_settings = terminal_app_settings(&next);
+        next.save(&paths::config_path())
+            .map_err(|error| error.to_string())?;
+        let previous_terminal_opacity = self.term_settings.background_opacity;
+        self.term_settings = terminal_app_settings(&next, self.active_backdrop);
+        let terminal_opacity = self.term_settings.background_opacity;
         self.config = next;
+        if previous_terminal_opacity != terminal_opacity {
+            for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
+                let view = panel.read(cx).view().clone();
+                view.update(cx, |view, cx| {
+                    view.set_background_opacity(terminal_opacity, cx);
+                });
+            }
+            for panel in self.sftp_panels.iter().filter_map(WeakEntity::upgrade) {
+                panel.update(cx, |panel, cx| {
+                    panel.set_background_opacity(terminal_opacity, cx);
+                });
+            }
+            if let Some(panel) = &self.empty_panel {
+                panel.update(cx, |panel, cx| {
+                    panel.set_background_opacity(terminal_opacity, cx);
+                });
+            }
+        }
         if let Some(console) = &self.console {
             let confirm = self.config.terminal.confirm_multi_terminal_send;
             console.update(cx, |console, _| console.set_confirm_multi(confirm));
@@ -280,8 +322,13 @@ impl Workspace {
         self.apply_config_without_window(next, cx)?;
         if previous_theme != self.config.theme {
             Theme::change(theme::ui_theme_mode(self.config.theme), None, cx);
-            theme::apply_ui_colors(cx, self.config.theme);
         }
+        theme::apply_ui_colors(
+            cx,
+            self.config.theme,
+            &self.config.appearance,
+            self.active_backdrop,
+        );
         self.refresh_terminal_settings(window, cx);
         cx.notify();
         Ok(())
@@ -292,7 +339,9 @@ impl Workspace {
         let choice = terminal_theme(self.config.theme);
         for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
             let view = panel.read(cx).view().clone();
-            view.update(cx, |view, cx| view.apply_settings(&settings, choice, window, cx));
+            view.update(cx, |view, cx| {
+                view.apply_settings(&settings, choice, window, cx)
+            });
         }
     }
 
@@ -306,18 +355,23 @@ impl Workspace {
         self.config.theme = theme;
         self.save_config();
         Theme::change(theme::ui_theme_mode(theme), None, cx);
-        theme::apply_ui_colors(cx, theme);
+        theme::apply_ui_colors(cx, theme, &self.config.appearance, self.active_backdrop);
         let choice = terminal_theme(theme);
         let settings = self.term_settings.clone();
         for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
             let view = panel.read(cx).view().clone();
-            view.update(cx, |view, cx| view.apply_settings(&settings, choice, window, cx));
+            view.update(cx, |view, cx| {
+                view.apply_settings(&settings, choice, window, cx)
+            });
         }
         cx.notify();
     }
 
     pub fn set_folder_expanded(&mut self, id: String, expanded: bool) {
-        self.config.workspace_panels.expanded_folders.insert(id, expanded);
+        self.config
+            .workspace_panels
+            .expanded_folders
+            .insert(id, expanded);
         self.save_config();
     }
 
@@ -470,7 +524,14 @@ impl Workspace {
         let (dock, skin) = DockSkin::dock_area("sshterm-main", Some(1), window, cx);
         skin.set_close_button_visible(true, cx);
         skin.set_panel_style(PanelStyle::TabBar, cx);
-        let empty = cx.new(|cx| EmptyPanel::new(window, cx, workspace.clone()));
+        let empty = cx.new(|cx| {
+            EmptyPanel::new(
+                window,
+                cx,
+                workspace.clone(),
+                self.term_settings.background_opacity,
+            )
+        });
         dock.update(cx, |dock, cx| {
             dock.set_center(
                 DockLayout::tabs().panel_view(panel_handle(empty.clone()), cx),
@@ -478,30 +539,37 @@ impl Workspace {
                 cx,
             );
         });
-        self._subscriptions.push(cx.subscribe(&dock, |ws, _, event: &DockEvent, cx| {
-            match event {
-                DockEvent::LayoutChanged => cx.notify(),
-                DockEvent::DragDrop { item, target } => {
-                    if let Some(conn) = item.value().downcast_ref::<DragConnection>() {
-                        if !conn.folder {
-                            ws.pending_drop =
-                                Some((open_request(conn.id.clone()), *target));
+        self._subscriptions
+            .push(cx.subscribe(&dock, |ws, _, event: &DockEvent, cx| {
+                match event {
+                    DockEvent::LayoutChanged => cx.notify(),
+                    DockEvent::DragDrop { item, target } => {
+                        if let Some(conn) = item.value().downcast_ref::<DragConnection>() {
+                            if !conn.folder {
+                                ws.pending_drop = Some((open_request(conn.id.clone()), *target));
+                                cx.notify();
+                            }
+                        } else {
+                            // A tab drag may have reordered the "+" tab; re-pin
+                            // it once the dock has finished the move.
+                            ws.pin_welcome_pending = true;
                             cx.notify();
                         }
-                    } else {
-                        // A tab drag may have reordered the "+" tab; re-pin
-                        // it once the dock has finished the move.
-                        ws.pin_welcome_pending = true;
-                        cx.notify();
                     }
                 }
-            }
-        }));
+            }));
         let sessions = Arc::clone(&self.sessions);
         let confirm_multi = self.config.terminal.confirm_multi_terminal_send;
         let scripts = Arc::clone(&self.scripts);
         let console = cx.new(|cx| {
-            ConsolePanel::new(window, cx, workspace.clone(), sessions, scripts, confirm_multi)
+            ConsolePanel::new(
+                window,
+                cx,
+                workspace.clone(),
+                sessions,
+                scripts,
+                confirm_multi,
+            )
         });
         self.tree = Some(tree);
         self.dock = Some(dock);
@@ -539,7 +607,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dock) = self.dock.clone() else { return };
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
         let (name, local, protected, connection_id, highlight_sets): (
             SharedString,
             bool,
@@ -561,7 +631,13 @@ impl Workspace {
                         Some(id.clone()),
                         sets,
                     ),
-                    None => ("SSH".to_string().into(), false, false, Some(id.clone()), sets),
+                    None => (
+                        "SSH".to_string().into(),
+                        false,
+                        false,
+                        Some(id.clone()),
+                        sets,
+                    ),
                 }
             }
             OpenRequest::Local(shell) => (shell.tab_name().into(), true, false, None, Vec::new()),
@@ -589,9 +665,8 @@ impl Workspace {
 
         let view = panel.read(cx).view().clone();
         let weak_panel = panel.downgrade();
-        self._subscriptions.push(cx.subscribe(
-            &view,
-            move |this, _, _: &TerminalExited, cx| {
+        self._subscriptions
+            .push(cx.subscribe(&view, move |this, _, _: &TerminalExited, cx| {
                 if let Some(panel) = weak_panel.upgrade() {
                     panel.update(cx, |panel, _| panel.mark_exited());
                 }
@@ -602,8 +677,7 @@ impl Workspace {
                         cx.notify();
                     }
                 }
-            },
-        ));
+            }));
 
         dock.update(cx, |dock, cx| {
             dock.add_panel_view(
@@ -650,7 +724,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dock) = self.dock.clone() else { return };
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
         let (name, prepared) = {
             let guard = vault_service::lock_state(&self.vault);
             match guard.as_ref() {
@@ -672,6 +748,7 @@ impl Workspace {
                 self.rt.clone(),
                 connection_id.clone(),
                 format!("SFTP · {name}").into(),
+                self.term_settings.background_opacity,
                 workspace,
             )
         });
@@ -704,7 +781,9 @@ impl Workspace {
         let manager = Arc::clone(&self.sftp);
         let (tx, rx) = oneshot::channel();
         self.rt.spawn(async move {
-            let result = manager.open_prepared(prepared, paths::known_hosts_path()).await;
+            let result = manager
+                .open_prepared(prepared, paths::known_hosts_path())
+                .await;
             let _ = tx.send(result);
         });
         let weak_panel = panel.downgrade();
@@ -793,6 +872,7 @@ impl Workspace {
                         let sessions = Arc::clone(&sessions);
                         rt.spawn(async move {
                             let _ = sessions.close(&id).await;
+                            sessions.log_close(&id).await;
                         });
                     }
                     return;
@@ -801,12 +881,13 @@ impl Workspace {
                     Ok((id, session_rx)) => {
                         let view = panel.read(cx).view().clone();
                         let sink = view.read(cx).output_sink();
+                        let io = Arc::new(SessionIo::new(
+                            Arc::clone(&sessions),
+                            id.clone(),
+                            rt.clone(),
+                        ));
                         panel.update(cx, |panel, cx| {
-                            panel.set_session(
-                                id.clone(),
-                                SessionIo::new(Arc::clone(&sessions), id, rt.clone()),
-                                cx,
-                            );
+                            panel.set_session(id, io, cx);
                         });
                         pump(view.downgrade(), session_rx, sink, &rt, cx);
                     }
@@ -823,7 +904,9 @@ impl Workspace {
     /// top-to-bottom, tab order within each group). Layout presets re-install
     /// both kinds so no session is dropped by a preset switch.
     fn ordered_tabs(&self, cx: &App) -> Vec<DockTab> {
-        let Some(dock) = &self.dock else { return Vec::new() };
+        let Some(dock) = &self.dock else {
+            return Vec::new();
+        };
         let dock = dock.read(cx);
         let Some(tree) = dock.layout(DockPlacement::Center) else {
             return Vec::new();
@@ -852,8 +935,12 @@ impl Workspace {
     /// The "+" tab is pinned as the last tab of its group: opens append
     /// before it and tab drags re-pin it, so it never drifts mid-strip.
     fn pin_welcome(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dock) = self.dock.clone() else { return };
-        let Some(empty) = self.empty_panel.clone() else { return };
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
+        let Some(empty) = self.empty_panel.clone() else {
+            return;
+        };
         let empty_id = PanelId::from(empty.entity_id());
         dock.update(cx, |dock, cx| {
             let target = dock.layout(DockPlacement::Center).and_then(|tree| {
@@ -888,7 +975,9 @@ impl Workspace {
         if self.lock_screen.is_some() {
             return;
         }
-        let Some(dock) = self.dock.clone() else { return };
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
         let mut tabs = self.ordered_tabs(cx);
         if tabs.is_empty() || (preset > 1 && tabs.len() < 2) {
             return;
@@ -925,8 +1014,12 @@ impl Workspace {
         };
         let layout = match preset {
             1 => take(0),
-            2 => DockLayout::h_split().child(take(0), None).child(take(1), None),
-            3 => DockLayout::v_split().child(take(0), None).child(take(1), None),
+            2 => DockLayout::h_split()
+                .child(take(0), None)
+                .child(take(1), None),
+            3 => DockLayout::v_split()
+                .child(take(0), None)
+                .child(take(1), None),
             _ => {
                 // Grid fills columns top-to-bottom: 0,2 left; 1,3 right.
                 let mut left = DockLayout::v_split().child(take(0), None);
@@ -971,7 +1064,9 @@ impl Workspace {
         if self.lock_screen.is_some() {
             return;
         }
-        let Some(dock) = self.dock.clone() else { return };
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
         let Some(panel) = self.active_panel.as_ref().and_then(WeakEntity::upgrade) else {
             return;
         };
@@ -1039,7 +1134,11 @@ impl Workspace {
         for panel in self.pending_closes.drain(..) {
             dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
         }
-        if self.active_panel.as_ref().is_some_and(|panel| panel.upgrade().is_none()) {
+        if self
+            .active_panel
+            .as_ref()
+            .is_some_and(|panel| panel.upgrade().is_none())
+        {
             self.apply_active(None, cx);
         }
         self.console_refresh(cx);
@@ -1070,6 +1169,10 @@ impl Render for Workspace {
 
         let theme = cx.theme();
         let current_theme = self.config.theme;
+        let background_image =
+            appearance::background_image_path(&self.config.appearance.background_image)
+                .ok()
+                .flatten();
         let theme_workspace = cx.entity().downgrade();
         let settings_workspace = cx.entity().downgrade();
         let settings_button = Button::new("settings")
@@ -1079,9 +1182,18 @@ impl Render for Workspace {
             .tooltip("Settings")
             .on_click(move |_, window, cx| {
                 let workspace = settings_workspace.upgrade();
-                let config = workspace.map(|workspace| workspace.read(cx).config.clone());
-                if let Some(config) = config {
-                    settings_dialog::open(window, cx, settings_workspace.clone(), config);
+                let settings = workspace.map(|workspace| {
+                    let workspace = workspace.read(cx);
+                    (workspace.config.clone(), workspace.active_backdrop())
+                });
+                if let Some((config, active_backdrop)) = settings {
+                    settings_dialog::open(
+                        window,
+                        cx,
+                        settings_workspace.clone(),
+                        config,
+                        active_backdrop,
+                    );
                 }
             });
         let root = v_flex()
@@ -1103,8 +1215,17 @@ impl Render for Workspace {
                 this.apply_layout(4, window, cx);
             }))
             .size_full()
+            .relative()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .when_some(background_image, |this, path| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(img(path).size_full().object_fit(ObjectFit::Cover)),
+                )
+            })
             .child(
                 TitleBar::new()
                     .child(
@@ -1121,11 +1242,7 @@ impl Render for Workspace {
                             ),
                     )
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .child(
+                        h_flex().items_center().gap_1().px_2().child(
                             Button::new("theme-selector")
                                 .ghost()
                                 .small()
@@ -1173,16 +1290,40 @@ impl Render for Workspace {
                 Button::new("toggle-tree")
                     .ghost()
                     .small()
-                    .icon(if tree_visible { IconName::PanelLeftClose } else { IconName::PanelLeftOpen })
+                    .icon(if tree_visible {
+                        IconName::PanelLeftClose
+                    } else {
+                        IconName::PanelLeftOpen
+                    })
                     .on_click(move |_, _, cx| {
                         let _ = toggle_workspace.update(cx, |ws, cx| ws.toggle_tree(cx));
                     }),
             );
         let presets: [(&str, gpui_kit::assets::IconName, &str, u8); 4] = [
-            ("layout-single", gpui_kit::assets::IconName::Square, "Single pane (Ctrl+Alt+1)", 1),
-            ("layout-columns", gpui_kit::assets::IconName::Columns2, "Left / right (Ctrl+Alt+2)", 2),
-            ("layout-rows", gpui_kit::assets::IconName::Rows2, "Top / bottom (Ctrl+Alt+3)", 3),
-            ("layout-grid", gpui_kit::assets::IconName::LayoutGrid, "Grid (Ctrl+Alt+4)", 4),
+            (
+                "layout-single",
+                gpui_kit::assets::IconName::Square,
+                "Single pane (Ctrl+Alt+1)",
+                1,
+            ),
+            (
+                "layout-columns",
+                gpui_kit::assets::IconName::Columns2,
+                "Left / right (Ctrl+Alt+2)",
+                2,
+            ),
+            (
+                "layout-rows",
+                gpui_kit::assets::IconName::Rows2,
+                "Top / bottom (Ctrl+Alt+3)",
+                3,
+            ),
+            (
+                "layout-grid",
+                gpui_kit::assets::IconName::LayoutGrid,
+                "Grid (Ctrl+Alt+4)",
+                4,
+            ),
         ];
         for (id, icon, tip, preset) in presets {
             let workspace = layout_workspace.clone();
@@ -1234,7 +1375,8 @@ impl Render for Workspace {
                         IconName::PanelBottom
                     })
                     .on_click(move |_, window, cx| {
-                        let _ = console_workspace.update(cx, |ws, cx| ws.toggle_console(window, cx));
+                        let _ =
+                            console_workspace.update(cx, |ws, cx| ws.toggle_console(window, cx));
                     }),
             )
             .child(settings_button);
@@ -1309,7 +1451,10 @@ mod tests {
 
     #[test]
     fn grid_caps_at_four_panes_and_never_exceeds_tab_count() {
-        assert_eq!(preset_groups(4, 5), vec![vec![0, 4], vec![1], vec![2], vec![3]]);
+        assert_eq!(
+            preset_groups(4, 5),
+            vec![vec![0, 4], vec![1], vec![2], vec![3]]
+        );
         assert_eq!(preset_groups(4, 2), vec![vec![0], vec![1]]);
         assert_eq!(preset_groups(4, 1), vec![vec![0]]);
     }
