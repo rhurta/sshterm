@@ -83,6 +83,9 @@ pub struct ConnectionTree {
     // GPUI resets its click counter when the tree re-renders on selection, so
     // double-click is detected here from consecutive click timestamps instead.
     click_gate: std::rc::Rc<std::cell::RefCell<Option<(String, std::time::Instant)>>>,
+    /// Last row forwarded to the properties pane, so the render-time sync of
+    /// keyboard selection only reports real changes.
+    reported_selection: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -107,6 +110,7 @@ impl ConnectionTree {
             vault_empty: true,
             focus_handle: cx.focus_handle(),
             click_gate: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            reported_selection: std::rc::Rc::new(std::cell::RefCell::new(None)),
             _subscriptions: Vec::new(),
         };
         this._subscriptions.push(
@@ -604,7 +608,24 @@ fn drop_move(
 }
 
 impl Render for ConnectionTree {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keyboard navigation changes the tree's own selection; forward it so
+        // the properties pane follows a row chosen with the arrow keys too.
+        let selected = self
+            .tree_state
+            .read(cx)
+            .selected_entry()
+            .map(|entry| entry.item().id.to_string());
+        if let Some(id) = selected {
+            let changed = self.reported_selection.borrow().as_deref() != Some(id.as_str());
+            if changed {
+                *self.reported_selection.borrow_mut() = Some(id.clone());
+                let _ = self
+                    .workspace
+                    .update(cx, |ws, cx| ws.select_node(id, window, cx));
+            }
+        }
+
         let theme = cx.theme();
         let workspace = self.workspace.clone();
         let menu_workspace = self.workspace.clone();
@@ -707,6 +728,7 @@ impl Render for ConnectionTree {
                             let workspace = workspace.clone();
                             let click_workspace = workspace.clone();
                             let open_id = id.clone();
+                            let select_id = id.clone();
                             let gate = click_gate.clone();
                             let icon = if is_folder {
                                 if expanded { IconName::FolderOpen } else { IconName::Folder }
@@ -724,6 +746,11 @@ impl Render for ConnectionTree {
                                 .h(px(40.))
                                 .when_some(row.color, |item, color| item.bg(color.opacity(0.14)))
                                 .on_click(move |_, window, cx| {
+                                    // A single click selects the row for the
+                                    // properties pane; a double click opens it.
+                                    let _ = click_workspace.update(cx, |ws, cx| {
+                                        ws.select_node(select_id.clone(), window, cx)
+                                    });
                                     if is_folder {
                                         return;
                                     }

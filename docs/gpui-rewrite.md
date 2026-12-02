@@ -99,9 +99,27 @@ run-extend comparison; when spans overlap, later rules win
   on protected rows, built-in **PowerShell** and **WSL** rows that cannot be
   deleted, context menu (Connect, Edit…, Duplicate, New connection…, New
   folder…, Rename…, Delete…).
+- `properties_panel.rs` — selected connection or folder as a searchable,
+  editable property/value grid: no node id, every saved parameter (name, host,
+  port, user, auth method, keepalive, protection, terminal colors, SFTP port and
+  start folder, highlight sets), jump hosts and forwards as read-only rows,
+  identity-color swatches with inheritance plus a small color picker and a text
+  "Clear" action, and masked secrets behind an eye control. Text fields save on
+  Enter or blur through the store. The auth method is a gpui-kit combobox that
+  decides which credential row exists — password field, key file with a Browse
+  action, or neither for the agent — and switching it reloads that method's saved
+  secret so a passphrase never appears as a password. Highlight sets are a
+  searchable multi-select combobox. Edit opens the connection dialog from the
+  header for jump hosts and forwards.
+- `file_picker.rs` — thin wrapper over `rfd`: it opens the operating system's
+  file chooser on a blocking worker, starting in the saved key's folder, and
+  applies the chosen path on the UI thread. No browser of our own is shipped.
 - `connection_dialog.rs` — sections General / Auth / Advanced / Jumps /
-  Tunnels / Highlight / Colors; jump-hop rows with disable/reorder/remove;
-  add-hop dropdown lists other saved connections (self excluded).
+  Tunnels / SFTP / Highlight / Colors; the Auth section is an explicit method
+  combobox (no inference from filled fields) that shows the password field or the
+  key file with a Browse action; jump-hop rows with disable/reorder/remove;
+  add-hop dropdown lists other saved connections (self excluded); SFTP port and
+  start folder are edited here as well.
 - `terminal_panel.rs` — wraps `TerminalView`, owns the `HighlightLayer`
   (snapshot-compare cache: re-matches only when the visible buffer changes)
   and hex-color parsing for rule colors.
@@ -112,9 +130,13 @@ run-extend comparison; when spans overlap, later rules win
   appearance, and terminal behavior apply live; unsupported shell behavior is
   identified in the dialog and tracked in the parity checklist.
 - `lock_screen.rs` — vault unlock, themed from `config.toml` before unlock.
+- `dev_unlock.rs` — development-only lock-screen shortcut: submits
+  `SSHTERM_DEV_PASSWORD` once (compiled out of release builds; see Testing).
 - `theme.rs` — maps the 7 persisted `AppTheme` ids (dark, light, nord, mocha,
   macchiato, frappe, latte) to gpui-component theme mode + terminal
-  `ThemeChoice` palettes. Theme ids are persisted; never rename them.
+  `ThemeChoice` palettes. Theme ids are persisted; never rename them. It also
+  sets the description-list label tokens the properties grid uses, which would
+  otherwise keep the component's unthemed default.
 
 ## Feature semantics worth knowing
 
@@ -234,8 +256,33 @@ box. Independent tunnels (no session) are not wired in the GPUI app yet.
 ### Unit suites (most recently verified)
 
 - `sshterm-core`: 188 passed, 4 ignored E2E tests (below).
-- `sshterm-terminal`: 33 passed, 1 ignored.
-- `sshterm-gpui`: 25 passed (run with `--locked`).
+- `sshterm-terminal`: 34 passed, 1 ignored.
+- `sshterm-gpui`: 40 passed (run with `--locked`).
+
+### Development lock-screen shortcut
+
+Debug builds submit a master password once, when the lock screen first draws, so
+a development session does not retype it. The password comes from
+`SSHTERM_DEV_PASSWORD`, or from the file `config/dev-password` beside the
+executable (for the dev build: `target/debug/config/dev-password`, ignored by
+git together with the vault):
+
+```powershell
+$env:SSHTERM_DEV_PASSWORD = '<your dev vault password>'
+cargo run -p sshterm-gpui
+
+# or, once, so every launch picks it up:
+Set-Content target\debug\config\dev-password -Value '<your dev vault password>' -NoNewline
+```
+
+It creates the vault when none exists next to the executable
+(`config/sshterm.vault`) and unlocks it when one does; a wrong password just
+shows the usual error on the lock screen. The value is used once per process, so
+Lock still works afterwards. Release builds do not compile this path at all
+(`#[cfg(debug_assertions)]` in `dev_unlock.rs` and `lock_screen.rs`), and a
+launch without either source behaves exactly like the shipped app. The variable
+is inherited by the processes the app spawns (`ssh.exe`), so keep both sources to
+a development machine and never point them at a real vault.
 
 ### Ignored E2E tests (`transport/openssh.rs`)
 
@@ -292,6 +339,7 @@ desktop / screen saver.
 | alacritty_terminal (VT parser / grid) | 0.25.1 | Alacritty project contributors | Apache-2.0 |
 | portable-pty (local shells, ssh spawn) | 0.9 | Wez Furlong / WezTerm project | MIT |
 | russh / russh-sftp (core SSH/SFTP protocol) | 0.65.2 / 3.0.1 | russh contributors (Eugeny et al.) | Apache-2.0 |
+| rfd (native file chooser for SSH key fields) | 0.18 | PolyMeilex and contributors | MIT |
 | argon2, chacha20poly1305, hmac, sha1 (vault crypto) | — | RustCrypto project | MIT/Apache-2.0 |
 | Catppuccin palettes (mocha/macchiato/frappe/latte) | — | Catppuccin organization | MIT |
 | Nord palette | — | Sven Greb (arcticicestudio) | MIT |
@@ -305,8 +353,8 @@ Local modifications to vendored code are listed in the
 - Settings: English/Spanish localization across GPUI screens and expanded
   terminal diagnostics (buffer and redraw events). Independent-tunnel shutdown
   on vault lock depends on porting the independent tunnel manager.
-- Workspace / connection management: selected-connection properties pane,
-  import/export flows, and WSL distribution discovery/selection.
+- Workspace / connection management: connection import/export flows and WSL
+  distribution discovery/selection.
 - Tunnels / application shell: independent tunnel manager and lifecycle status,
   title-bar tunnel status, and confirmation of native window size/position
   persistence. The separate-password scripts-library unlock path is also

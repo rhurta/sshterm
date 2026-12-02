@@ -21,11 +21,11 @@ Folder expansion preferences are stored in `[workspace_panels].expanded_folders`
 
 ## Connection properties pane
 
-When a connection is selected, the properties pane displays its saved values in a compact property/value grid. The view includes the connection identity and endpoint, authentication method and credential state, jump-host route and enabled/disabled hops, keepalive, and the configured connection options such as SFTP and port forwarding.
+When a connection or folder is selected, the properties pane displays its saved values in a compact property/value grid. The grid never shows the internal node id; it lists the name, endpoint, authentication method, jump-host route and enabled/disabled hops, keepalive, broadcast protection, port forwards, terminal color overrides, the SFTP port and start folder, and the assigned highlight rule sets.
 
-Editable scalar values have a click-to-edit control in the grid itself; Enter or the check control saves the value, while Escape or the cancel control discards the edit. Compound settings such as jump chains and port-forward lists remain available through Edit, which opens the full connection editor and uses the same validation path.
+Plain values are edited in the grid itself: type in the field and press Enter or leave it to save. The whole node is validated through the same store path as the editor, and a rejected value reports its message above the grid. The auth method is a gpui-kit combobox that decides which credential row exists: **Password** shows a masked password field, **Private key** shows the key-file path with a native Browse action plus an optional passphrase, and **SSH agent** shows neither. Switching the method reloads that method's saved secret, so a passphrase is never shown as a password. Switching method is never inferred from which fields are filled in: an empty password or key file is reported as an error instead of silently falling back to the agent. Highlight rule sets use a searchable multi-select combobox. **Broadcast protected** is a bare checkbox (the row label names it), vertically centered in its cell. Compound settings such as the jump chain and the port-forward list stay in the full connection editor, which Edit opens.
 
-**Secrets are masked by default.** For password-authenticated connections, the grid includes a Password row with an eye control on the right. The saved password is revealed only while the eye is enabled, and the value is masked again when another connection is selected. Key passphrases remain represented as saved/not-saved state and are never revealed in the grid. Credentials can still be updated through the secure authentication fields in the editor.
+**Secrets are masked by default.** For password-authenticated connections the grid includes a Password row with an eye control on the right; for key authentication the same control guards the key passphrase. The saved secret is revealed only while the eye is enabled, and it is masked again when another node is selected.
 
 With no connection selected, the pane displays its empty state. Loading and retrieval errors are shown in the pane rather than silently presenting stale values.
 
@@ -44,10 +44,16 @@ theme: foreground text, ANSI palette, cursor and active-pane accent remain uncha
 Color changes refresh the tree and already-open tabs. Color values are part of the
 encrypted connection vault, not the plain config.toml.
 
-The editor offers preset colors and a custom color picker. The Properties pane
-indicates whether the displayed color is inherited or explicitly assigned and
-provides a clear action to return to inheritance. Folder properties also show the
-folder's direct item count and configured highlight rules.
+The editor offers the same method combobox as the properties pane, so the stored
+authentication is what the user picked and never an inference; its Advanced
+section labels the protected checkbox **Broadcast protected**. The Properties pane
+puts the state note on top of the color cell ("Custom color", "Inherited from
+parent folder" or "No identity color"), shows the 16 px preset swatches beneath
+it, and ends with an extra-small custom color picker next to a bordered "Clear"
+text action that returns to inheritance. Label cells in the grid use the themed
+description-list label tokens, which `theme.rs` sets for all seven themes so the
+column reads as part of the surface instead of a black box. Folder properties also
+show the folder's direct item count and configured highlight rules.
 
 ## Command-console send confirmation
 
@@ -107,4 +113,5 @@ The workspace remains keyboard-first. Search fields in lists and pickers receive
 - Panel visibility settings: `WorkspacePanelSettings` in `src-tauri/src/config.rs`.
 - Shared panel header and typography tokens: `src/routes/+page.svelte`.
 - Connection property grid and inline editing: `src/lib/ConnectionPropertiesPane.svelte` and `src/lib/ConnectionEditor.svelte`.
+- GPUI port: `crates/sshterm-gpui/src/properties_panel.rs` (searchable in-grid editing, gpui-kit auth and highlight comboboxes, identity-color swatches with inheritance plus a color picker and clear action, masked secrets with an eye control) and its toolbar toggle in `workspace.rs`. `crates/sshterm-gpui/src/file_picker.rs` hosts the themed local-file browser used by the key-file fields.
 - Design rules and accessibility requirements: `.agents/skills/sshterm-ui-design/SKILL.md`.

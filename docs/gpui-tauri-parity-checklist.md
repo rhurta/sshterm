@@ -29,15 +29,27 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 
 ## Workspace and connection management
 
-- [x] Apply connection identity colors to workspace tabs and terminal
+- [x] Apply connection identity colors to workspace and SFTP tabs and panel
   backgrounds, including inherited folder colors, while preserving readable
   contrast and terminal opacity. GPUI resolves explicit or inherited colors
   when opening a connection, shows a slim color marker beside the tab title,
-  and blends a subtle tint into the terminal background before applying
-  terminal opacity. Local shells have no marker or background tint.
-- [ ] Add the selected-connection properties pane with searchable, inline
-  editing of all saved connection parameters; GPUI currently edits through a
-  modal dialog.
+  and blends a subtle tint into terminal and SFTP backgrounds before applying
+  opacity. Local shells have no marker or background tint.
+- [x] Add the selected-connection properties pane: a searchable
+  property/value grid for the selected connection or folder with every saved
+  parameter, folder item count and rule sets, identity-color swatches that fall
+  back to inherited folder colors, and a saved secret masked behind an eye
+  control (masked again when another node is selected). The node id stays
+  internal, plain values are edited in the grid (Enter or blur saves through the
+  store), and the auth method is an explicit combobox in the pane **and** the
+  editor: password auth shows the password field, key auth shows the key file
+  (chosen in the operating system's file dialog) plus an optional passphrase, and
+  agent auth shows neither — the method is never inferred from filled fields.
+  Highlight rule sets are a searchable multi-select combobox, SFTP port and start
+  folder are editable, and the identity-color cell offers the presets, a small
+  color picker and a text Clear action. Jump chains and forwards stay in the
+  editor behind Edit. Visibility persists in `config.toml` and the vertical
+  toolbar toggles it.
 - [ ] Add connection import and export flows, including WinSSHTerm, PuTTY, and
   OpenSSH config import, plus JSON and OpenSSH config export.
 - [ ] Add WSL distribution discovery and selection; GPUI currently opens the

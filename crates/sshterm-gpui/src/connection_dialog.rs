@@ -9,37 +9,114 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, IconName, Selectable as _, Sizable as _, WindowExt, h_flex,
-    v_flex,
+    ActiveTheme, Disableable as _, IconName, IndexPath, Selectable as _, Sizable as _, WindowExt,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div, px,
 };
-use sshterm_core::vault::{Auth, Colors, Connection, Tunnel};
+use sshterm_core::vault::{Auth, Colors, Connection, SftpOptions, Tunnel};
 use sshterm_core::vault_service::{self, VaultState};
 use sshterm_core::{paths, store};
 
 use crate::theme::opaque_surface;
 use crate::workspace::Workspace;
 
-/// Muted identity tints, same order as src/lib/identityColors.ts.
-const IDENTITY_PRESETS: [&str; 8] = [
+/// Muted identity tints, same order as src/lib/identityColors.ts. Shared with
+/// the properties pane so both surfaces offer the same palette.
+pub(crate) const IDENTITY_PRESETS: [&str; 8] = [
     "#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#d3869b",
 ];
 
-const SECTIONS: [&str; 7] = [
+/// Auth methods offered by the auth combobox, in display order.
+pub(crate) const AUTH_METHODS: [&str; 3] = ["Password", "Private key", "SSH agent"];
+
+/// Authentication family picked in the auth combobox. The editor and the
+/// properties pane both follow it instead of inferring the method from which
+/// fields happen to be filled in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AuthKind {
+    Password,
+    Key,
+    Agent,
+}
+
+impl AuthKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            AuthKind::Password => AUTH_METHODS[0],
+            AuthKind::Key => AUTH_METHODS[1],
+            AuthKind::Agent => AUTH_METHODS[2],
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            AuthKind::Password => 0,
+            AuthKind::Key => 1,
+            AuthKind::Agent => 2,
+        }
+    }
+
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        AUTH_METHODS
+            .iter()
+            .position(|method| *method == label)
+            .map(|index| match index {
+                0 => AuthKind::Password,
+                1 => AuthKind::Key,
+                _ => AuthKind::Agent,
+            })
+    }
+
+    pub(crate) fn from_auth(auth: &Auth) -> Self {
+        match auth {
+            Auth::Password { .. } => AuthKind::Password,
+            Auth::Key { .. } => AuthKind::Key,
+            Auth::Agent => AuthKind::Agent,
+        }
+    }
+}
+
+/// The auth saved for the picked method, or the message shown when it is
+/// incomplete. Neither password nor key auth falls back to the agent silently.
+pub(crate) fn next_auth(
+    kind: AuthKind,
+    password: String,
+    key_path: String,
+) -> Result<Auth, String> {
+    match kind {
+        AuthKind::Password if password.is_empty() => {
+            Err("Type a password, or pick another auth method.".into())
+        }
+        AuthKind::Password => Ok(Auth::Password { password }),
+        AuthKind::Key if key_path.is_empty() => {
+            Err("Choose a key file, or pick another auth method.".into())
+        }
+        AuthKind::Key => Ok(Auth::Key {
+            path: key_path,
+            passphrase: (!password.is_empty()).then_some(password),
+        }),
+        AuthKind::Agent => Ok(Auth::Agent),
+    }
+}
+
+const SECTIONS: [&str; 8] = [
     "General",
     "Auth",
     "Advanced",
     "Jumps",
     "Tunnels",
+    "SFTP",
     "Highlight",
     "Colors",
 ];
@@ -62,11 +139,22 @@ struct Editor {
     host: Entity<InputState>,
     port: Entity<InputState>,
     user: Entity<InputState>,
+    /// Password, or the key passphrase for key authentication.
     password: Entity<InputState>,
     key_path: Entity<InputState>,
     keepalive: Entity<InputState>,
     fg: Entity<InputState>,
     bg: Entity<InputState>,
+    sftp_port: Entity<InputState>,
+    sftp_dir: Entity<InputState>,
+    /// Auth method picked in the combobox; it decides which credential fields
+    /// are shown and what is saved.
+    auth: Rc<Cell<AuthKind>>,
+    auth_picker: Entity<ComboboxState<SearchableVec<String>>>,
+    /// Secrets already in the vault, restored when the method is switched so a
+    /// passphrase never appears as a password (or the other way round).
+    saved_password: String,
+    saved_passphrase: String,
     protected: Rc<Cell<bool>>,
     identity: Rc<RefCell<Option<String>>>,
     jumps: Rc<RefCell<Vec<JumpRow>>>,
@@ -77,6 +165,7 @@ struct Editor {
     parent: Option<String>,
     available_sets: Vec<String>,
     connections: Vec<(String, String)>,
+    subscriptions: RefCell<Vec<Subscription>>,
 }
 
 pub fn open(
@@ -153,12 +242,38 @@ fn build_dialog(
         .map(|status| status.name)
         .collect();
 
-    let (auth_password, auth_key) = match existing.as_ref().map(|conn| &conn.auth) {
-        Some(Auth::Password { password }) => (password.clone(), String::new()),
-        Some(Auth::Key { path, passphrase }) => {
-            (passphrase.clone().unwrap_or_default(), path.clone())
-        }
-        _ => (String::new(), String::new()),
+    let saved_auth = existing
+        .as_ref()
+        .map(|conn| AuthKind::from_auth(&conn.auth))
+        .unwrap_or(AuthKind::Agent);
+    let (saved_password, saved_passphrase, auth_key) =
+        match existing.as_ref().map(|conn| &conn.auth) {
+            Some(Auth::Password { password }) => (password.clone(), String::new(), String::new()),
+            Some(Auth::Key { path, passphrase }) => (
+                String::new(),
+                passphrase.clone().unwrap_or_default(),
+                path.clone(),
+            ),
+            _ => (String::new(), String::new(), String::new()),
+        };
+    let auth = Rc::new(Cell::new(saved_auth));
+    let auth_picker = cx.new(|cx| {
+        ComboboxState::new(
+            SearchableVec::new(AUTH_METHODS.map(str::to_string).to_vec()),
+            vec![IndexPath::default().row(saved_auth.index())],
+            window,
+            cx,
+        )
+    });
+    let secret_default = match saved_auth {
+        AuthKind::Password => saved_password.clone(),
+        AuthKind::Key => saved_passphrase.clone(),
+        AuthKind::Agent => String::new(),
+    };
+    let secret_placeholder = if saved_auth == AuthKind::Key {
+        "Key passphrase (optional)"
+    } else {
+        "Password"
     };
     let editor = Rc::new(Editor {
         name: input(
@@ -199,9 +314,9 @@ fn build_dialog(
         ),
         password: cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Password (optional)")
+                .placeholder(secret_placeholder)
                 .masked(true)
-                .default_value(auth_password)
+                .default_value(secret_default)
         }),
         key_path: input(window, cx, "Key file path (optional)", auth_key),
         keepalive: input(
@@ -231,6 +346,27 @@ fn build_dialog(
                 .as_ref()
                 .and_then(|c| c.colors.as_ref())
                 .map(|c| c.bg.clone())
+                .unwrap_or_default(),
+        ),
+        sftp_port: input(
+            window,
+            cx,
+            "Inherits the SSH port",
+            existing
+                .as_ref()
+                .and_then(|c| c.sftp.as_ref())
+                .and_then(|options| options.port)
+                .map(|port| port.to_string())
+                .unwrap_or_default(),
+        ),
+        sftp_dir: input(
+            window,
+            cx,
+            "Start folder (optional)",
+            existing
+                .as_ref()
+                .and_then(|c| c.sftp.as_ref())
+                .map(|options| options.start_dir.clone())
                 .unwrap_or_default(),
         ),
         protected: Rc::new(Cell::new(existing.as_ref().is_some_and(|c| c.protected))),
@@ -290,12 +426,49 @@ fn build_dialog(
                 .map(|c| c.highlight.clone())
                 .unwrap_or_default(),
         )),
+        auth,
+        auth_picker,
+        saved_password,
+        saved_passphrase,
+        subscriptions: RefCell::new(Vec::new()),
         section: Rc::new(Cell::new(0)),
         editing_id,
         parent,
         available_sets,
         connections,
     });
+
+    // Switching the auth method swaps the credential fields and restores that
+    // method's saved secret, so nothing leaks from one to the other.
+    {
+        let editor_auth = editor.clone();
+        let handle = window.window_handle();
+        let subscription = cx.subscribe(
+            &editor.auth_picker,
+            move |_, event: &ComboboxEvent<SearchableVec<String>>, cx| {
+                // Reading the combobox here would re-enter the entity emitting.
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let choice = values
+                    .first()
+                    .and_then(|label| AuthKind::from_label(label))
+                    .unwrap_or(AuthKind::Agent);
+                editor_auth.auth.set(choice);
+                let secret = match choice {
+                    AuthKind::Password => editor_auth.saved_password.clone(),
+                    AuthKind::Key => editor_auth.saved_passphrase.clone(),
+                    AuthKind::Agent => String::new(),
+                };
+                let input = editor_auth.password.clone();
+                let _ = handle.update(cx, |_, window, cx| {
+                    input.update(cx, |input, cx| input.set_value(secret, window, cx));
+                });
+                refresh(&editor_auth, cx);
+            },
+        );
+        editor.subscriptions.borrow_mut().push(subscription);
+    }
 
     // The builder is Fn and re-runs on every render; focusing inside it would
     // yank focus back to Name on each keystroke and defeat Tab traversal.
@@ -385,20 +558,7 @@ fn section_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
             .child(field("Port", &editor.port, cx))
             .child(field("User", &editor.user, cx))
             .into_any_element(),
-        1 => v_flex()
-            .gap_3()
-            .child(field("Password", &editor.password, cx))
-            .child(field("Key file", &editor.key_path, cx))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Leave both secret fields empty to use the SSH agent. \
-                         A key file with a password uses the password as its passphrase.",
-                    ),
-            )
-            .into_any_element(),
+        1 => auth_body(editor, cx),
         2 => {
             let protected = editor.protected.clone();
             let editor_for_click = editor.clone();
@@ -407,7 +567,7 @@ fn section_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                 .child(field("Keepalive (seconds, 0-3600)", &editor.keepalive, cx))
                 .child(
                     Checkbox::new("protected")
-                        .label("Protected (ask before closing)")
+                        .label("Broadcast protected")
                         .checked(protected.get())
                         .on_click(move |checked, _, cx| {
                             protected.set(*checked);
@@ -418,9 +578,134 @@ fn section_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
         }
         3 => jumps_body(editor, cx),
         4 => tunnels_body(editor, window, cx),
-        5 => highlight_body(editor, cx),
+        5 => sftp_body(editor, cx),
+        6 => highlight_body(editor, cx),
         _ => colors_body(editor, cx),
     }
+}
+
+/// Password or key-passphrase plus the key file, which is picked with the file
+/// picker. An empty secret field with no key file means the SSH agent.
+/// Auth-method combobox plus only the fields that method uses: no credential
+/// fields for the agent, a password field for password auth, and a key file with
+/// an optional passphrase for key auth.
+fn auth_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+    let choice = editor.auth.get();
+    let mut body = v_flex().gap_3().child(
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Auth method"),
+            )
+            .child(Combobox::new(&editor.auth_picker).small()),
+    );
+    match choice {
+        AuthKind::Password => {
+            body = body
+                .child(field("Password", &editor.password, cx))
+                .child(note(
+                    "The saved password is handed to ssh through the askpass helper.",
+                    cx,
+                ));
+        }
+        AuthKind::Key => {
+            body = body
+                .child(key_file_row(editor, cx))
+                .child(field("Key passphrase (optional)", &editor.password, cx))
+                .child(note(
+                    "The key file stays on disk; a passphrase is saved with the connection.",
+                    cx,
+                ));
+        }
+        AuthKind::Agent => {
+            body = body.child(note(
+                "No secret is saved: ssh uses the keys already loaded in the agent.",
+                cx,
+            ));
+        }
+    }
+    body.into_any_element()
+}
+
+/// The key file path with its file-picker action.
+fn key_file_row(editor: &Rc<Editor>, cx: &App) -> impl IntoElement {
+    let picker = editor.clone();
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(cx.theme().muted_foreground)
+                .child("Key file"),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(Input::new(&editor.key_path)))
+                .child(
+                    Button::new("key-file-browse")
+                        .ghost()
+                        .small()
+                        .icon(IconName::FolderOpen)
+                        .label("Browse")
+                        .on_click(move |_, window, cx| {
+                            // The runtime context is entered on the UI thread for
+                            // the whole session (main.rs).
+                            let rt = tokio::runtime::Handle::current();
+                            let start = picker.key_path.read(cx).value().to_string();
+                            let editor = picker.clone();
+                            crate::file_picker::open(
+                                window,
+                                cx,
+                                rt,
+                                start,
+                                move |window, cx, chosen| {
+                                    let picked = editor.clone();
+                                    picked.key_path.update(cx, |input, cx| {
+                                        input.set_value(chosen, window, cx)
+                                    });
+                                    refresh(&picked, cx);
+                                },
+                            );
+                        }),
+                ),
+        )
+}
+
+/// A muted one-line hint under the auth fields.
+fn note(text: &'static str, cx: &App) -> impl IntoElement {
+    div()
+        .text_size(px(11.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
+/// SFTP overrides: the port and the folder the browser starts in.
+fn sftp_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+    v_flex()
+        .gap_3()
+        .child(field(
+            "SFTP port (empty inherits the SSH port)",
+            &editor.sftp_port,
+            cx,
+        ))
+        .child(field("SFTP start folder", &editor.sftp_dir, cx))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    "The SFTP browser uses these values. Leave both empty to \
+                     connect on the SSH port and start in the home folder.",
+                ),
+        )
+        .into_any_element()
 }
 
 fn connection_name(editor: &Editor, id: &str) -> String {
@@ -816,19 +1101,11 @@ fn save(
     };
     let password = editor.password.read(cx).value().to_string();
     let key_path = editor.key_path.read(cx).value().trim().to_string();
-    let auth = if !key_path.is_empty() {
-        Auth::Key {
-            path: key_path,
-            passphrase: if password.is_empty() {
-                None
-            } else {
-                Some(password)
-            },
-        }
-    } else if !password.is_empty() {
-        Auth::Password { password }
-    } else {
-        Auth::Agent
+    // The auth method comes from the combobox, never from which fields are
+    // filled in. An incomplete method is an error, not a silent fallback.
+    let auth = match next_auth(editor.auth.get(), password, key_path) {
+        Ok(auth) => auth,
+        Err(message) => return fail(window, cx, message),
     };
     let fg = editor.fg.read(cx).value().trim().to_string();
     let bg = editor.bg.read(cx).value().trim().to_string();
@@ -842,6 +1119,24 @@ fn save(
                 "Terminal overrides need two #RRGGBB colors (or none).".into(),
             );
         }
+    };
+    let sftp_port = editor.sftp_port.read(cx).value().trim().to_string();
+    let sftp_dir = editor.sftp_dir.read(cx).value().trim().to_string();
+    let sftp = if sftp_port.is_empty() && sftp_dir.is_empty() {
+        None
+    } else {
+        let port = if sftp_port.is_empty() {
+            None
+        } else {
+            match sftp_port.parse::<u16>() {
+                Ok(port) if port > 0 => Some(port),
+                _ => return fail(window, cx, "The SFTP port must be 1-65535.".into()),
+            }
+        };
+        Some(SftpOptions {
+            port,
+            start_dir: sftp_dir,
+        })
     };
     let mut tunnels = Vec::new();
     for row in editor.tunnels.borrow().iter() {
@@ -902,6 +1197,7 @@ fn save(
                 conn.protected = editor.protected.get();
                 conn.identity_color = editor.identity.borrow().clone();
                 conn.colors = colors;
+                conn.sftp = sftp;
                 conn.highlight = editor.highlight.borrow().clone();
                 conn.jump = jump;
                 conn.jump_disabled = jump_disabled;

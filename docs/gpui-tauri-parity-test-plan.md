@@ -6,17 +6,18 @@ code changes; restart the app for settings whose behavior is applied at startup.
 
 ## Connection identity colors
 
-1. Assign an explicit identity color to a connection and open it. Confirm a
-   slim color marker appears beside its workspace tab title and its default
-   terminal background shows a restrained tint matching the connection-tree row.
+1. Assign an explicit identity color to a connection and open its terminal and
+   SFTP panels. Confirm a slim color marker appears beside each tab title and
+   both panel backgrounds show a restrained tint matching the connection-tree row.
 2. Put an uncolored connection inside a colored folder and open it. Confirm the
-   folder color is inherited by the tab marker and terminal. Add an explicit
-   color to the connection and confirm it overrides the folder.
+   folder color is inherited by both tab markers and panel backgrounds. Add an
+   explicit color to the connection and confirm it overrides the folder.
 3. Move a live tab between dock groups. Confirm the marker, terminal tint,
    contents, scrollback, and running process remain intact.
 4. Test all seven app themes with terminal opacity at 20%, 85%, and 100%, both
-   with and without a configured background image. Confirm terminal text and
-   ANSI colors remain readable and opacity still follows the setting.
+   with and without a configured background image. Confirm terminal and SFTP
+   tints remain readable, terminal ANSI colors stay legible, and opacity follows
+   the setting.
 5. Open PowerShell and WSL tabs. Confirm local shells have no connection marker
    or terminal tint.
 

@@ -36,6 +36,7 @@ use crate::connection_dialog;
 use crate::connection_tree::{ConnectionTree, open_request};
 use crate::console::{ConsolePanel, ConsoleSession};
 use crate::lock_screen::{LockScreen, LockScreenEvent};
+use crate::properties_panel::PropertiesPanel;
 use crate::settings_dialog;
 use crate::sftp_panel::SftpPanel;
 use crate::terminal_panel::{EmptyPanel, TerminalPanel};
@@ -142,6 +143,7 @@ pub struct Workspace {
     focus_handle: FocusHandle,
     lock_screen: Option<Entity<LockScreen>>,
     tree: Option<Entity<ConnectionTree>>,
+    properties: Option<Entity<PropertiesPanel>>,
     dock: Option<Entity<DockArea>>,
     console: Option<Entity<ConsolePanel>>,
     panels: Vec<WeakEntity<TerminalPanel>>,
@@ -225,6 +227,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             lock_screen: Some(lock_screen.clone()),
             tree: None,
+            properties: None,
             dock: None,
             console: None,
             panels: Vec::new(),
@@ -385,10 +388,68 @@ impl Workspace {
         self.save_config();
     }
 
+    /// Rebuild the tree and refresh the properties pane after a vault change.
+    ///
+    /// Do not call this from inside a `PropertiesPanel` update: it refreshes that
+    /// pane, and updating an entity that is already on the stack panics. The pane
+    /// reloads itself after its own edits and defers this call to a later effect.
     pub fn refresh_tree(&self, cx: &mut Context<Self>) {
         if let Some(tree) = &self.tree {
             tree.update(cx, |tree, cx| tree.rebuild(cx));
         }
+        // The pane mirrors vault values, so an edit or rename made elsewhere
+        // shows up here without reopening the selection.
+        if let Some(properties) = &self.properties {
+            properties.update(cx, |properties, cx| properties.refresh(cx));
+        }
+    }
+
+    /// Point the properties pane at the tree row the user selected.
+    pub fn select_node(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(properties) = &self.properties {
+            properties.update(cx, |properties, cx| {
+                properties.set_selected(Some(id), window, cx);
+            });
+        }
+    }
+
+    /// Re-resolve identity colors after a color edit and push them to the tree
+    /// and every open tab, so no surface keeps the previous tint.
+    pub fn refresh_identity_colors(&mut self, cx: &mut Context<Self>) {
+        let resolved: std::collections::HashMap<String, Option<gpui_kit::Hsla>> = {
+            let guard = vault_service::lock_state(&self.vault);
+            match guard.as_ref() {
+                Some(vault) => vault
+                    .data
+                    .connections
+                    .values()
+                    .map(|conn| {
+                        let color = store::tree::resolve_identity_color(
+                            &vault.data.tree,
+                            &conn.id,
+                            conn.identity_color.as_deref(),
+                        )
+                        .as_deref()
+                        .and_then(parse_identity_color);
+                        (conn.id.clone(), color)
+                    })
+                    .collect(),
+                None => std::collections::HashMap::new(),
+            }
+        };
+        for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
+            let id = panel.read(cx).connection_id().map(str::to_string);
+            let color = id
+                .as_deref()
+                .and_then(|id| resolved.get(id).copied().flatten());
+            panel.update(cx, |panel, cx| panel.set_identity_color(color, cx));
+        }
+        for panel in self.sftp_panels.iter().filter_map(WeakEntity::upgrade) {
+            let id = panel.read(cx).connection_id().to_string();
+            let color = resolved.get(&id).copied().flatten();
+            panel.update(cx, |panel, cx| panel.set_identity_color(color, cx));
+        }
+        self.refresh_tree(cx);
     }
 
     /// Vault connection ids with a live session, for the tree's status dots.
@@ -429,6 +490,13 @@ impl Workspace {
 
     fn toggle_tree(&mut self, cx: &mut Context<Self>) {
         self.config.workspace_panels.tree_visible = !self.config.workspace_panels.tree_visible;
+        self.save_config();
+        cx.notify();
+    }
+
+    fn toggle_properties(&mut self, cx: &mut Context<Self>) {
+        self.config.workspace_panels.properties_visible =
+            !self.config.workspace_panels.properties_visible;
         self.save_config();
         cx.notify();
     }
@@ -531,6 +599,15 @@ impl Workspace {
                 self.config.workspace_panels.expanded_folders.clone(),
             )
         });
+        let properties = cx.new(|cx| {
+            PropertiesPanel::new(
+                window,
+                cx,
+                Arc::clone(&self.vault),
+                workspace.clone(),
+                self.rt.clone(),
+            )
+        });
         let (dock, skin) = DockSkin::dock_area("sshterm-main", Some(1), window, cx);
         skin.set_close_button_visible(true, cx);
         skin.set_panel_style(PanelStyle::TabBar, cx);
@@ -582,6 +659,7 @@ impl Workspace {
             )
         });
         self.tree = Some(tree);
+        self.properties = Some(properties);
         self.dock = Some(dock);
         self.console = Some(console);
         self.empty_panel = Some(empty);
@@ -751,16 +829,32 @@ impl Workspace {
         let Some(dock) = self.dock.clone() else {
             return;
         };
-        let (name, prepared) = {
+        let (name, prepared, identity_color) = {
             let guard = vault_service::lock_state(&self.vault);
             match guard.as_ref() {
-                Some(vault) => (
-                    store::find(vault, &connection_id)
+                Some(vault) => {
+                    let connection = store::find(vault, &connection_id);
+                    let name = connection
+                        .as_ref()
                         .map(|conn| conn.name.clone())
-                        .unwrap_or_else(|| "SSH".to_string()),
-                    Some(sftp::prepare(vault, &connection_id)),
-                ),
-                None => ("SSH".to_string(), None),
+                        .unwrap_or_else(|| "SSH".to_string());
+                    let identity_color = connection
+                        .as_ref()
+                        .and_then(|conn| {
+                            store::tree::resolve_identity_color(
+                                &vault.data.tree,
+                                &connection_id,
+                                conn.identity_color.as_deref(),
+                            )
+                        })
+                        .and_then(|value| parse_identity_color(&value));
+                    (
+                        name,
+                        Some(sftp::prepare(vault, &connection_id)),
+                        identity_color,
+                    )
+                }
+                None => ("SSH".to_string(), None, None),
             }
         };
         let workspace = cx.entity().downgrade();
@@ -773,6 +867,7 @@ impl Workspace {
                 connection_id.clone(),
                 format!("SFTP · {name}").into(),
                 self.term_settings.background_opacity,
+                identity_color,
                 workspace,
             )
         });
@@ -1296,9 +1391,11 @@ impl Render for Workspace {
         }
 
         let tree_visible = self.config.workspace_panels.tree_visible;
+        let properties_visible = self.config.workspace_panels.properties_visible;
         let console_visible = self.config.command_console.visible;
         let console_height = self.config.command_console.height as f32;
         let toggle_workspace = cx.entity().downgrade();
+        let properties_workspace = cx.entity().downgrade();
         let console_workspace = cx.entity().downgrade();
         let layout_workspace = cx.entity().downgrade();
         let mut toolbar = v_flex()
@@ -1321,6 +1418,22 @@ impl Render for Workspace {
                     })
                     .on_click(move |_, _, cx| {
                         let _ = toggle_workspace.update(cx, |ws, cx| ws.toggle_tree(cx));
+                    }),
+            )
+            .child(
+                Button::new("toggle-properties")
+                    .ghost()
+                    .small()
+                    .selected(properties_visible)
+                    .icon(if properties_visible {
+                        IconName::PanelRightOpen
+                    } else {
+                        IconName::PanelRight
+                    })
+                    .tooltip("Connection properties")
+                    .on_click(move |_, _, cx| {
+                        let _ =
+                            properties_workspace.update(cx, |ws, cx| ws.toggle_properties(cx));
                     }),
             );
         let presets: [(&str, gpui_kit::assets::IconName, &str, u8); 4] = [
@@ -1443,6 +1556,16 @@ impl Render for Workspace {
                     .size_range(px(200.)..px(400.))
                     .visible(tree_visible)
                     .child(tree.clone()),
+            );
+        }
+        // Between the tree and the terminal dock, like the reference workspace.
+        if let Some(properties) = &self.properties {
+            row = row.child(
+                resizable_panel()
+                    .size(px(300.))
+                    .size_range(px(250.)..px(450.))
+                    .visible(properties_visible)
+                    .child(properties.clone()),
             );
         }
         row = row.child(resizable_panel().child(right));

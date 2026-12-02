@@ -389,6 +389,12 @@ pub fn apply_ui_colors(
         c.scrollbar_thumb = p.border;
         c.scrollbar_thumb_hover = p.muted;
 
+        // The properties grid's label column: a raised band over the panel with
+        // muted text. Without this the token keeps the component's unthemed
+        // default and the labels render as solid black (or white) boxes.
+        c.description_list_label = raised;
+        c.description_list_label_foreground = p.muted;
+
         c.red = p.ansi_red;
         c.green = p.ansi_green;
         c.blue = p.ansi_blue;

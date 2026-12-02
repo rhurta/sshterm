@@ -147,7 +147,21 @@ impl Focusable for LockScreen {
 }
 
 impl Render for LockScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Development builds only: `SSHTERM_DEV_PASSWORD` submits the master
+        // password once, creating the vault on first use (see `dev_unlock`).
+        #[cfg(debug_assertions)]
+        if let Some(password) = crate::dev_unlock::take_password() {
+            eprintln!("[dev] Unlocking the vault with the development password");
+            self.password
+                .update(cx, |input, cx| input.set_value(password.clone(), window, cx));
+            if self.creating {
+                self.confirm
+                    .update(cx, |input, cx| input.set_value(password, window, cx));
+            }
+            self.submit(cx);
+        }
+
         let theme = cx.theme();
         let error = self.error.clone();
         let busy = self.busy;

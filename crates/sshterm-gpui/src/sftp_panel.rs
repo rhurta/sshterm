@@ -201,6 +201,7 @@ pub struct SftpPanel {
     connection_id: String,
     name: SharedString,
     background_opacity: f32,
+    identity_color: Option<gpui_kit::Hsla>,
     session: Option<SftpSessionInfo>,
     connecting: bool,
     error: Option<String>,
@@ -226,6 +227,7 @@ impl SftpPanel {
         connection_id: String,
         name: SharedString,
         background_opacity: f32,
+        identity_color: Option<gpui_kit::Hsla>,
         workspace: WeakEntity<Workspace>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
@@ -276,6 +278,7 @@ impl SftpPanel {
             connection_id,
             name,
             background_opacity: background_opacity.clamp(0.2, 1.0),
+            identity_color,
             session: None,
             connecting: true,
             error: None,
@@ -303,6 +306,15 @@ impl SftpPanel {
 
     pub fn set_background_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
         self.background_opacity = opacity.clamp(0.2, 1.0);
+        cx.notify();
+    }
+
+    /// Re-tint an open browser after the connection's identity color changed.
+    pub fn set_identity_color(&mut self, color: Option<gpui_kit::Hsla>, cx: &mut Context<Self>) {
+        if self.identity_color == color {
+            return;
+        }
+        self.identity_color = color;
         cx.notify();
     }
 
@@ -1697,7 +1709,17 @@ impl gpui_kit::component::dock::BasePanel for SftpPanel {
 
 impl gpui_kit::component::dock::Panel for SftpPanel {
     fn tab_name(&self, _: &App) -> Option<SharedString> {
-        Some(self.name.clone())
+        None
+    }
+
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::component::h_flex()
+            .items_center()
+            .gap_1p5()
+            .when_some(self.identity_color, |this, color| {
+                this.child(div().w(px(3.)).h(px(16.)).rounded_full().bg(color))
+            })
+            .child(self.name.clone())
     }
 
     fn inner_padding(&self, _: &App) -> bool {
@@ -1738,11 +1760,18 @@ impl Render for SftpPanel {
         } else {
             "Not connected".to_string()
         };
+        let mut background = gpui_kit::Rgba::from(theme.background);
+        if let Some(tint) = self.identity_color.map(gpui_kit::Rgba::from) {
+            let weight = 0.14;
+            background.r = background.r * (1.0 - weight) + tint.r * weight;
+            background.g = background.g * (1.0 - weight) + tint.g * weight;
+            background.b = background.b * (1.0 - weight) + tint.b * weight;
+        }
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
             .bg(background_with_opacity(
-                theme.background,
+                gpui_kit::Hsla::from(background),
                 self.background_opacity,
             ))
             .child(

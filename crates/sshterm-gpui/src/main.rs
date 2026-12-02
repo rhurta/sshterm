@@ -5,8 +5,12 @@ mod appearance;
 mod connection_dialog;
 mod connection_tree;
 mod console;
+#[cfg(debug_assertions)]
+mod dev_unlock;
+mod file_picker;
 mod highlight_dialog;
 mod lock_screen;
+mod properties_panel;
 mod scripts_dialog;
 mod scripts_tree;
 mod settings_dialog;

@@ -11,6 +11,9 @@ tokio.workspace = true
 serde.workspace = true
 futures = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Native file chooser for the SSH key fields: the OS dialog instead of shipping
+# a browser of our own.
+rfd = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
