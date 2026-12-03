@@ -157,6 +157,7 @@ pub struct Workspace {
     pending_closes: Vec<Entity<TerminalPanel>>,
     pending_drop: Option<(OpenRequest, DropTarget)>,
     pin_welcome_pending: bool,
+    welcome_visibility_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -290,6 +291,7 @@ impl Workspace {
             pending_closes: Vec::new(),
             pending_drop: None,
             pin_welcome_pending: false,
+            welcome_visibility_pending: false,
             _subscriptions: Vec::new(),
         };
         cx.bind_keys([KeyBinding::new("ctrl-alt-k", ToggleConsole, None)]);
@@ -724,7 +726,10 @@ impl Workspace {
         self._subscriptions
             .push(cx.subscribe(&dock, |ws, _, event: &DockEvent, cx| {
                 match event {
-                    DockEvent::LayoutChanged => cx.notify(),
+                    DockEvent::LayoutChanged => {
+                        ws.welcome_visibility_pending = true;
+                        cx.notify();
+                    },
                     DockEvent::DragDrop { item, target } => {
                         if let Some(conn) = item.value().downcast_ref::<DragConnection>() {
                             if !conn.folder {
@@ -1019,7 +1024,8 @@ impl Workspace {
                 dock.move_panel(PanelId::from(panel.entity_id()), insert, window, cx);
             }
         });
-        self.pin_welcome(window, cx);
+        self.welcome_visibility_pending = true;
+        self.sync_welcome_visibility(window, cx);
         // set_active no longer focuses (the dock syncs every group's displayed
         // tab each frame), so a newly opened tab claims focus itself.
         let new_view = panel.read(cx).view().clone();
@@ -1095,7 +1101,8 @@ impl Workspace {
                 cx,
             );
         });
-        self.pin_welcome(window, cx);
+        self.welcome_visibility_pending = true;
+        self.sync_welcome_visibility(window, cx);
         let prepared = match prepared {
             Some(Ok(prepared)) => prepared,
             Some(Err(code)) => {
@@ -1268,6 +1275,37 @@ impl Workspace {
             }
         });
         ordered
+    }
+
+    /// Keep the Welcome (+) panel only while the workspace has no real tabs.
+    /// Removing it while sessions exist lets the dock collapse its empty pane;
+    /// restoring the single-tab layout after the last close also removes stale
+    /// empty splits. LayoutChanged schedules this check for the next render so
+    /// dock mutations never happen recursively inside a dock event callback.
+    fn sync_welcome_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
+        let Some(empty) = self.empty_panel.clone() else {
+            return;
+        };
+        let empty_id = PanelId::from(empty.entity_id());
+        let has_real_tabs = !self.ordered_tabs(cx).is_empty();
+        let welcome_is_present = dock.read(cx)
+            .layout(DockPlacement::Center)
+            .is_some_and(|tree| tree.find_panel_node(empty_id).is_some());
+
+        if has_real_tabs && welcome_is_present {
+            dock.update(cx, |dock, cx| dock.remove_panel(empty.clone(), window, cx));
+        } else if !has_real_tabs && !welcome_is_present {
+            dock.update(cx, |dock, cx| {
+                dock.set_center(
+                    DockLayout::tabs().panel_view(panel_handle(empty.clone()), cx),
+                    window,
+                    cx,
+                );
+            });
+        }
     }
 
     /// The "+" tab is pinned as the last tab of its group: opens append
@@ -1804,6 +1842,10 @@ impl Render for Workspace {
         if self.pin_welcome_pending {
             self.pin_welcome_pending = false;
             self.pin_welcome(window, cx);
+        }
+        if self.welcome_visibility_pending {
+            self.welcome_visibility_pending = false;
+            self.sync_welcome_visibility(window, cx);
         }
 
         let theme = cx.theme();
