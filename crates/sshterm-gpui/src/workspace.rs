@@ -1456,6 +1456,18 @@ impl Workspace {
         self.remove_panels(&siblings, window, cx);
     }
 
+    /// Whether this is the only real tab in its pane. The dock intentionally
+    /// omits its built-in close affordance for a one-tab group, so panels add
+    /// a local close control in that case.
+    pub fn is_single_tab(&self, panel: EntityId, cx: &App) -> bool {
+        self.pane_siblings(PanelId::from(panel), cx).len() == 1
+    }
+
+    /// Close one terminal or SFTP tab by its entity id.
+    pub fn close_tab(&mut self, panel: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_panels(&[PanelId::from(panel)], window, cx);
+    }
+
     /// The panels sharing `panel`'s tab group, in strip order.
     fn pane_siblings(&self, panel: PanelId, cx: &App) -> Vec<PanelId> {
         let Some(dock) = &self.dock else {
