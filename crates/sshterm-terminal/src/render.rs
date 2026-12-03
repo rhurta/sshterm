@@ -564,14 +564,27 @@ impl TerminalView {
             1.0 - grid.display_offset() as f32 / history
         };
 
+        // Keep a visible, theme-aware track instead of drawing a faint
+        // thumb partly outside the terminal bounds. The terminal already
+        // routes wheel/trackpad input through handle_scroll; this indicator
+        // makes the current scrollback position discoverable.
         Some(
             div()
                 .absolute()
-                .right(px(-self.settings.padding.min(4.0)))
-                .top(px(progress * track_height))
+                .right_0()
+                .top_0()
+                .bottom_0()
                 .w(px(8.0))
-                .h(px(thumb_height))
-                .bg(cx.theme().border.alpha(0.65)),
+                .bg(cx.theme().muted.alpha(0.12))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(progress * track_height))
+                        .h(px(thumb_height))
+                        .bg(cx.theme().border),
+                ),
         )
     }
 }
