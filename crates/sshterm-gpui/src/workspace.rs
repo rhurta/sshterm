@@ -1326,6 +1326,7 @@ impl Workspace {
             .into_iter()
             .map(|group| group.into_iter().map(|ix| tabs[ix].clone()).collect())
             .collect();
+        let panes = groups.len();
         let mut take = |ix: usize| -> DockLayout {
             let group = std::mem::take(&mut groups[ix]);
             let mut layout = DockLayout::tabs();
