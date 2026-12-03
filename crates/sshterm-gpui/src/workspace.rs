@@ -156,7 +156,6 @@ pub struct Workspace {
     layout_pending: bool,
     pending_closes: Vec<Entity<TerminalPanel>>,
     pending_drop: Option<(OpenRequest, DropTarget)>,
-    pin_welcome_pending: bool,
     welcome_visibility_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -290,7 +289,6 @@ impl Workspace {
             layout_pending: false,
             pending_closes: Vec::new(),
             pending_drop: None,
-            pin_welcome_pending: false,
             welcome_visibility_pending: false,
             _subscriptions: Vec::new(),
         };
@@ -736,11 +734,6 @@ impl Workspace {
                                 ws.pending_drop = Some((open_request(conn.id.clone()), *target));
                                 cx.notify();
                             }
-                        } else {
-                            // A tab drag may have reordered the "+" tab; re-pin
-                            // it once the dock has finished the move.
-                            ws.pin_welcome_pending = true;
-                            cx.notify();
                         }
                     }
                 }
@@ -1024,7 +1017,6 @@ impl Workspace {
                 dock.move_panel(PanelId::from(panel.entity_id()), insert, window, cx);
             }
         });
-        self.welcome_visibility_pending = true;
         self.sync_welcome_visibility(window, cx);
         // set_active no longer focuses (the dock syncs every group's displayed
         // tab each frame), so a newly opened tab claims focus itself.
@@ -1101,7 +1093,6 @@ impl Workspace {
                 cx,
             );
         });
-        self.welcome_visibility_pending = true;
         self.sync_welcome_visibility(window, cx);
         let prepared = match prepared {
             Some(Ok(prepared)) => prepared,
@@ -1306,40 +1297,6 @@ impl Workspace {
                 );
             });
         }
-    }
-
-    /// The "+" tab is pinned as the last tab of its group: opens append
-    /// before it and tab drags re-pin it, so it never drifts mid-strip.
-    fn pin_welcome(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dock) = self.dock.clone() else {
-            return;
-        };
-        let Some(empty) = self.empty_panel.clone() else {
-            return;
-        };
-        let empty_id = PanelId::from(empty.entity_id());
-        dock.update(cx, |dock, cx| {
-            let target = dock.layout(DockPlacement::Center).and_then(|tree| {
-                let node = tree.find_panel_node(empty_id)?;
-                let already_last = matches!(
-                    tree.find_node(node).map(|n| n.kind()),
-                    Some(PaneRef::Tabs { panels, .. }) if panels.last() == Some(&empty_id)
-                );
-                (!already_last).then_some(node)
-            });
-            if let Some(node) = target {
-                dock.move_panel(
-                    empty_id,
-                    gpui_kit::component::dock::InsertTarget::Tabs {
-                        node,
-                        ix: None,
-                        activate: false,
-                    },
-                    window,
-                    cx,
-                );
-            }
-        });
     }
 
     /// Layout presets: 1 = single group, 2 = left/right, 3 = top/bottom,
@@ -1830,10 +1787,6 @@ impl Render for Workspace {
         // Drop events arrive without a Window; open the tab on the next frame.
         if let Some((request, target)) = self.pending_drop.take() {
             self.open_terminal_at(request, target, window, cx);
-        }
-        if self.pin_welcome_pending {
-            self.pin_welcome_pending = false;
-            self.pin_welcome(window, cx);
         }
         if self.welcome_visibility_pending {
             self.welcome_visibility_pending = false;
