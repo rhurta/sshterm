@@ -10,6 +10,7 @@ mod dev_unlock;
 mod file_picker;
 mod highlight_dialog;
 mod lock_screen;
+mod pane_nav;
 mod properties_panel;
 mod scripts_dialog;
 mod scripts_tree;

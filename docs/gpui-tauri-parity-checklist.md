@@ -1,5 +1,10 @@
 # GPUI / Tauri UI parity checklist
 
+> The full, current gap register (including items not listed below, such as the
+> missing vault-lock action, tab protection toggle, and pane keyboard
+> navigation) lives in [`gpui-port-gaps.md`](./gpui-port-gaps.md). Keep both in
+> sync when behavior changes.
+
 This checklist tracks user-visible Tauri features that are missing or
 incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 `src/lib/` and GPUI implementation under `crates/sshterm-gpui/src/`.

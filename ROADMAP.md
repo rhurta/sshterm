@@ -253,7 +253,10 @@ WinSSHTerm exports use one `<Node>` tag for everything, discriminated by `Type="
 
 - The connection editor has an ordered jump-host section with add, remove and move-up/down controls.
 - The editor checks for loops before saving; backend validation remains authoritative.
-- Session tabs show the expanded route as `hop1 → hop2 → target`; the terminal startup banner shows the same route.
+- GPUI (Phase A): terminal and SFTP tab titles open a **right-click context menu**
+  with "Close all but this tab" and "Close all tabs in this pane", matching Svelte.
+  See [`docs/gpui-port-gaps.md`](docs/gpui-port-gaps.md) §1.5.
+- Session tabs show the expanded route as `hop1 → hop2 → target`; the terminal startup banner shows the same route. (GPUI Phase A: a compact `↗ hop +N` badge on the tab, full route in the tab-menu tooltip.)
 
 ### Tests
 
@@ -287,7 +290,7 @@ WinSSHTerm exports use one `<Node>` tag for everything, discriminated by `Type="
 
 - Persistent bottom console with a searchable, vertically scrollable connection list on the left and a multiline command editor on the right.
 - Targets: Active session, Selected sessions, or All open sessions. Disconnected retained tabs are visible but are never eligible for dispatch.
-- Each open session tab has a quick lock/unlock control for its saved connection’s broadcast protection. The setting persists in the vault and updates all open tabs for that connection.
+- Each open session tab has a quick lock/unlock control for its saved connection’s broadcast protection. The setting persists in the vault and updates all open tabs for that connection. (GPUI Phase A ports this: the lock/unlock control sits in the terminal tab title.)
 - Protected sessions are excluded from Selected/All by default; an explicit opt-in is required to include them. Active mode remains a deliberate single-session target.
 - Multi-line payloads and sends to multiple sessions require a second confirmation with the target set shown.
 - Writes are sequential and preserve the exact UTF-8 bytes; no newline is appended and no automatic retry is performed.

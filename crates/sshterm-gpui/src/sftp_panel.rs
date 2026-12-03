@@ -15,7 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Sizable as _, WindowExt, h_flex, h_resizable,
     resizable_panel, v_flex, v_resizable,
@@ -200,6 +200,7 @@ pub struct SftpPanel {
     rt: Handle,
     connection_id: String,
     name: SharedString,
+    workspace: WeakEntity<Workspace>,
     background_opacity: f32,
     identity_color: Option<gpui_kit::Hsla>,
     session: Option<SftpSessionInfo>,
@@ -277,6 +278,7 @@ impl SftpPanel {
             rt,
             connection_id,
             name,
+            workspace,
             background_opacity: background_opacity.clamp(0.2, 1.0),
             identity_color,
             session: None,
@@ -1712,20 +1714,40 @@ impl gpui_kit::component::dock::Panel for SftpPanel {
         None
     }
 
-    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let close_workspace = self.workspace.clone();
+        let entity = cx.entity_id();
         gpui_kit::component::h_flex()
+            .id(("sftp-tab-context", entity))
             .items_center()
             .gap_1p5()
             .when_some(self.identity_color, |this, color| {
                 this.child(div().w(px(3.)).h(px(16.)).rounded_full().bg(color))
             })
             .child(self.name.clone())
+            .context_menu(move |menu, _, _| {
+                let close_others = close_workspace.clone();
+                let close_pane = close_workspace.clone();
+                menu.item(PopupMenuItem::new("Close all but this tab").on_click(
+                    move |_, window, cx| {
+                        let _ = close_others
+                            .update(cx, |ws, cx| ws.close_other_tabs(entity, window, cx));
+                    },
+                ))
+                .item(PopupMenuItem::new("Close all tabs in this pane").on_click(
+                    move |_, window, cx| {
+                        let _ =
+                            close_pane.update(cx, |ws, cx| ws.close_pane_tabs(entity, window, cx));
+                    },
+                ))
+            })
     }
 
     fn inner_padding(&self, _: &App) -> bool {
         false
     }
 
+    /// Right-click on the tab title opens the sibling-close context menu.
     fn title_bar(&self, _: &App) -> bool {
         false
     }

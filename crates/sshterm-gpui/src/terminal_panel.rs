@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled,
-    WeakEntity, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba, SharedString,
+    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
 };
 use sshterm_core::highlight::Matcher;
 use sshterm_core::paths;
@@ -40,6 +41,7 @@ pub struct TerminalPanel {
     protected: bool,
     connection_id: Option<String>,
     identity_color: Option<gpui_kit::Hsla>,
+    jump_names: Vec<SharedString>,
     exited: bool,
     is_active: bool,
     highlight: HighlightLayer,
@@ -87,6 +89,7 @@ impl TerminalPanel {
             protected: false,
             connection_id: None,
             identity_color: None,
+            jump_names: Vec::new(),
             exited: false,
             is_active: false,
             highlight: HighlightLayer {
@@ -136,6 +139,22 @@ impl TerminalPanel {
         self.view
             .update(cx, |view, cx| view.set_identity_tint(tint, cx));
         cx.notify();
+    }
+
+    /// The jump chain (outermost hop first), shown as a compact badge so a tab
+    /// opened through hops is distinguishable at a glance.
+    pub fn set_jump_route(&mut self, hops: Vec<String>, cx: &mut Context<Self>) {
+        self.jump_names = hops.into_iter().map(SharedString::from).collect();
+        cx.notify();
+    }
+
+    /// The connection's broadcast-protection flag. Shown only for saved
+    /// connections; the workspace fans a toggle out to every open tab.
+    pub fn set_protected(&mut self, protected: bool, cx: &mut Context<Self>) {
+        if self.protected != protected {
+            self.protected = protected;
+            cx.notify();
+        }
     }
 
     /// Rule sets are resolved once at open (folder inheritance included) and
@@ -217,8 +236,12 @@ impl Panel for TerminalPanel {
         None
     }
 
-    /// Status dot + name; only the workspace's active pane reads bold and
-    /// full-contrast, so with several panes tiled exactly one tab stands out.
+    /// Status dot + name + optional jump badge and protection toggle. A
+    /// right-click opens the tab context menu (close siblings). The dock's own
+    /// ellipsis menu only appears in single-panel title mode; a `context_menu`
+    /// on the title works because the base `Tab` stops propagation only for
+    /// left clicks, so right-clicks bubble here. The panel does not know its
+    /// siblings, so the workspace resolves them from the dock layout.
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let dot = if self.session_id.is_none() {
@@ -233,6 +256,68 @@ impl Panel for TerminalPanel {
         } else {
             (theme.muted_foreground, gpui_kit::FontWeight::NORMAL)
         };
+        let jump_badge = (!self.jump_names.is_empty()).then(|| {
+            let label = if self.jump_names.len() > 1 {
+                format!("↗ {} +{}", self.jump_names[0], self.jump_names.len() - 1)
+            } else {
+                format!("↗ {}", self.jump_names[0])
+            };
+            let route = self
+                .jump_names
+                .iter()
+                .map(SharedString::as_ref)
+                .collect::<Vec<_>>()
+                .join(" → ");
+            let entity = cx.entity_id();
+            div()
+                .id(("tab-jump", entity))
+                .text_size(px(10.))
+                .text_color(theme.accent)
+                .child(SharedString::from(label))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(route.clone()))
+                        .into()
+                })
+        });
+        let protect = self.connection_id.as_ref().map(|_| {
+            let workspace = self.workspace.clone();
+            let connection_id = self.connection_id.clone();
+            let protected = self.protected;
+            let entity = cx.entity_id();
+            div()
+                .id(("tab-protect", entity))
+                .cursor_pointer()
+                .text_color(if protected {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                })
+                .child(
+                    Icon::new(if protected {
+                        gpui_kit::assets::IconName::Lock
+                    } else {
+                        gpui_kit::assets::IconName::LockOpen
+                    })
+                    .size_3(),
+                )
+                .tooltip(move |_, cx| {
+                    cx.new(|_| {
+                        gpui_kit::component::tooltip::Tooltip::new(if protected {
+                            "Allow this session in broadcast"
+                        } else {
+                            "Protect this session from broadcast"
+                        })
+                    })
+                    .into()
+                })
+                .on_click(move |_, _, cx| {
+                    let Some(connection_id) = connection_id.clone() else {
+                        return;
+                    };
+                    let _ = workspace
+                        .update(cx, |ws, cx| ws.toggle_protection(connection_id.clone(), cx));
+                })
+        });
         let title = gpui_kit::component::h_flex()
             .flex_1()
             .h_full()
@@ -247,8 +332,31 @@ impl Panel for TerminalPanel {
                     .text_color(fg)
                     .font_weight(weight)
                     .child(self.name.clone()),
-            );
+            )
+            .when_some(jump_badge, |this, badge| this.child(badge))
+            .when_some(protect, |this, control| this.child(control));
+        // Svelte-style right-click menu. The Tab only stops propagation for
+        // left clicks, so a right mouse-down bubbles to this ContextMenu.
+        let close_workspace = self.workspace.clone();
+        let entity = cx.entity_id();
         title
+            .id(("tab-context", entity))
+            .context_menu(move |menu, _, _| {
+                let close_others = close_workspace.clone();
+                let close_pane = close_workspace.clone();
+                menu.item(PopupMenuItem::new("Close all but this tab").on_click(
+                    move |_, window, cx| {
+                        let _ = close_others
+                            .update(cx, |ws, cx| ws.close_other_tabs(entity, window, cx));
+                    },
+                ))
+                .item(PopupMenuItem::new("Close all tabs in this pane").on_click(
+                    move |_, window, cx| {
+                        let _ =
+                            close_pane.update(cx, |ws, cx| ws.close_pane_tabs(entity, window, cx));
+                    },
+                ))
+            })
     }
 
     fn inner_padding(&self, _: &App) -> bool {

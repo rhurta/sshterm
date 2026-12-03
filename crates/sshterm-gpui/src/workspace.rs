@@ -12,12 +12,12 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Placement, Sizable as _, Theme, TitleBar, h_flex, h_resizable,
-    resizable_panel, v_flex, v_resizable,
+    ActiveTheme, Icon, IconName, Placement, Sizable as _, Theme, TitleBar, WindowExt, h_flex,
+    h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, ObjectFit, ParentElement as _, Render,
     SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div, img, px,
 };
@@ -36,6 +36,7 @@ use crate::connection_dialog;
 use crate::connection_tree::{ConnectionTree, open_request};
 use crate::console::{ConsolePanel, ConsoleSession};
 use crate::lock_screen::{LockScreen, LockScreenEvent};
+use crate::pane_nav;
 use crate::properties_panel::PropertiesPanel;
 use crate::settings_dialog;
 use crate::sftp_panel::SftpPanel;
@@ -94,11 +95,13 @@ impl LocalShell {
     }
 }
 
+#[derive(Clone)]
 pub enum OpenRequest {
     Connection(String),
     Local(LocalShell),
+    /// A WSL terminal for a specific distribution, chosen in the picker.
+    WslDistro(String),
 }
-
 /// A connection tree row being dragged onto the dock or another tree row.
 /// The id is the tree row id; `folder` marks folder rows so a pane drop opens
 /// only connections, while tree drops can move folders too.
@@ -165,6 +168,55 @@ fn parse_identity_color(value: &str) -> Option<gpui_kit::Hsla> {
     u32::from_str_radix(hex, 16)
         .ok()
         .map(|value| gpui_kit::rgb(value).into())
+}
+
+/// Ctrl+Alt arrow keys address the pane in that direction.
+fn arrow_dir(key: &str) -> Option<pane_nav::Dir> {
+    match key {
+        "left" => Some(pane_nav::Dir::Left),
+        "right" => Some(pane_nav::Dir::Right),
+        "up" => Some(pane_nav::Dir::Up),
+        "down" => Some(pane_nav::Dir::Down),
+        _ => None,
+    }
+}
+
+/// Convert the dock's layout tree into the geometry `pane_nav` reasons about.
+/// Only the proportions of the split sizes matter, so the dock's own pixel
+/// units are passed straight through.
+fn layout_shape(
+    tree: &gpui_kit::component::dock::PaneTree,
+) -> pane_nav::Shape<gpui_kit::component::dock::NodeId> {
+    use gpui_kit::component::dock::{NodeId, PaneNode, PaneRef};
+    fn build(node: &PaneNode) -> pane_nav::Shape<NodeId> {
+        match node.kind() {
+            PaneRef::Tabs { .. } => pane_nav::Shape::Tabs(node.id()),
+            PaneRef::Split {
+                axis,
+                children,
+                sizes,
+            } => pane_nav::Shape::Split {
+                horizontal: axis == gpui_kit::Axis::Horizontal,
+                sizes: sizes
+                    .iter()
+                    .map(|size| size.map(|px| px.as_f32()))
+                    .collect(),
+                children: children.iter().map(build).collect(),
+            },
+        }
+    }
+    build(tree.root())
+}
+
+/// Tab-group node ids in walk order, used to cycle panes in a stable sequence.
+fn tab_nodes(tree: &gpui_kit::component::dock::PaneTree) -> Vec<gpui_kit::component::dock::NodeId> {
+    let mut nodes = Vec::new();
+    tree.root().walk(&mut |node| {
+        if let gpui_kit::component::dock::PaneRef::Tabs { .. } = node.kind() {
+            nodes.push(node.id());
+        }
+    });
+    nodes
 }
 
 fn terminal_app_settings(config: &Config, active_backdrop: WindowBackdrop) -> AppSettings {
@@ -241,16 +293,16 @@ impl Workspace {
             _subscriptions: Vec::new(),
         };
         cx.bind_keys([KeyBinding::new("ctrl-alt-k", ToggleConsole, None)]);
-        // Layout presets must not swallow AltGr characters: on Spanish and
-        // similar layouts AltGr+1..4 type | @ # ~ and arrive as ctrl+alt with
-        // a produced key_char. Intercept before the keymap and only claim the
-        // keystroke when it carries no typed character.
+        // Layout presets and pane navigation must not swallow AltGr characters:
+        // on Spanish and similar layouts AltGr+1..4 type | @ # ~ and arrive as
+        // ctrl+alt with a produced key_char. Intercept before the keymap and
+        // only claim the keystroke when it carries no typed character.
         let weak = cx.entity().downgrade();
         this._subscriptions
             .push(cx.intercept_keystrokes(move |event, _window, cx| {
                 let keystroke = &event.keystroke;
                 let mods = &keystroke.modifiers;
-                if !mods.control || !mods.alt || mods.shift || mods.platform || mods.function {
+                if !mods.control || !mods.alt || mods.platform || mods.function {
                     return;
                 }
                 if keystroke
@@ -260,15 +312,58 @@ impl Workspace {
                 {
                     return;
                 }
-                let preset = match keystroke.key.as_str() {
-                    "1" => 1,
-                    "2" => 2,
-                    "3" => 3,
-                    "4" => 4,
-                    _ => return,
+                let key = keystroke.key.as_str();
+                if !mods.shift {
+                    let preset = match key {
+                        "1" => Some(1),
+                        "2" => Some(2),
+                        "3" => Some(3),
+                        "4" => Some(4),
+                        _ => None,
+                    };
+                    if let Some(preset) = preset {
+                        if weak
+                            .update_in(cx, |this, window, cx| this.apply_layout(preset, window, cx))
+                            .is_ok()
+                        {
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                    if let Some(dir) = arrow_dir(key) {
+                        if weak
+                            .update_in(cx, |this, window, cx| this.focus_neighbor(dir, window, cx))
+                            .is_ok()
+                        {
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                    // Ctrl+Alt+Arrows can be taken by the OS or a graphics
+                    // driver, so comma/period always cycle panes.
+                    let next = match key {
+                        "," => Some(false),
+                        "." => Some(true),
+                        _ => None,
+                    };
+                    if let Some(next) = next {
+                        if weak
+                            .update_in(cx, |this, window, cx| this.cycle_pane(next, window, cx))
+                            .is_ok()
+                        {
+                            cx.stop_propagation();
+                        }
+                    }
+                    return;
+                }
+                // Ctrl+Alt+Shift+Arrows moves the active tab to the neighbor.
+                let Some(dir) = arrow_dir(key) else {
+                    return;
                 };
                 if weak
-                    .update_in(cx, |this, window, cx| this.apply_layout(preset, window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        this.move_active_to_neighbor(dir, window, cx)
+                    })
                     .is_ok()
                 {
                     cx.stop_propagation();
@@ -666,14 +761,106 @@ impl Workspace {
     }
 
     /// Opens a terminal tab immediately (showing "connecting" output once the
-    /// transport starts) and spawns the session on the tokio runtime.
+    /// transport starts) and spawns the session on the tokio runtime. A WSL
+    /// request with more than one installed distribution first asks which one
+    /// to use.
     pub fn open_terminal(
         &mut self,
         request: OpenRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(request, OpenRequest::Local(LocalShell::Wsl)) {
+            if let Some(request) = self.resolve_wsl(window, cx) {
+                self.open_terminal_inner(request, None, window, cx);
+            }
+            return;
+        }
         self.open_terminal_inner(request, None, window, cx);
+    }
+
+    /// Pick a WSL distribution: the request itself when there is at most one,
+    /// the default when discovery fails, or `None` after showing the picker.
+    /// Discovery runs on the tokio runtime because it spawns `wsl.exe`.
+    fn resolve_wsl(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<OpenRequest> {
+        let (tx, rx) = oneshot::channel();
+        self.rt.spawn(async move {
+            let distros = tokio::task::spawn_blocking(session::wsl_distros)
+                .await
+                .unwrap_or_else(|_| Err("wsl_unavailable".into()));
+            let _ = tx.send(distros);
+        });
+        let workspace = cx.entity().downgrade();
+        let window_handle = window.window_handle();
+        cx.spawn_in(
+            window,
+            async move |_, cx: &mut gpui_kit::AsyncWindowContext| {
+                let Ok(distros) = rx.await else { return };
+                // Discovery failed (WSL missing or not initialized): open the
+                // default distribution so `open_local` returns its own error.
+                let distros = distros.unwrap_or_default();
+                if distros.len() <= 1 {
+                    // Exactly one distribution, or none: open it/default directly.
+                    let request = distros
+                        .first()
+                        .cloned()
+                        .map(OpenRequest::WslDistro)
+                        .unwrap_or(OpenRequest::Local(LocalShell::Wsl));
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = workspace.update(cx, |ws, cx| {
+                            ws.open_terminal_inner(request.clone(), None, window, cx);
+                        });
+                    });
+                    return;
+                }
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let workspace = workspace.clone();
+                    window.open_dialog(cx, move |dialog, _window, cx| {
+                        let workspace = workspace.clone();
+                        let distros = distros.clone();
+                        let mut body = v_flex().gap_2().child(
+                            div()
+                                .text_size(px(13.))
+                                .child("Choose the WSL distribution to open:"),
+                        );
+                        for distro in distros {
+                            let workspace = workspace.clone();
+                            let label = distro.clone();
+                            body = body.child(
+                                Button::new(SharedString::from(format!("wsl-{distro}")))
+                                    .ghost()
+                                    .small()
+                                    .label(label)
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let _ = workspace.update(cx, |ws, cx| {
+                                            ws.open_terminal_inner(
+                                                OpenRequest::WslDistro(distro.clone()),
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            );
+                        }
+                        dialog
+                            .title("Open WSL distribution")
+                            .bg(theme::opaque_surface(cx.theme().popover))
+                            .width(px(420.))
+                            .footer(
+                                gpui_kit::component::dialog::DialogFooter::new().child(
+                                    gpui_kit::component::dialog::DialogClose::new()
+                                        .trigger(|button| button.label("Cancel")),
+                                ),
+                            )
+                            .child(body)
+                    });
+                });
+            },
+        )
+        .detach();
+        None
     }
 
     /// Opens a terminal tab in the group a tree row was dropped on, splitting
@@ -698,11 +885,12 @@ impl Workspace {
         let Some(dock) = self.dock.clone() else {
             return;
         };
-        let (name, local, protected, connection_id, highlight_sets): (
+        let (name, local, protected, connection_id, highlight_sets, jump_names): (
             SharedString,
             bool,
             bool,
             Option<String>,
+            Vec<String>,
             Vec<String>,
         ) = match &request {
             OpenRequest::Connection(id) => {
@@ -711,6 +899,14 @@ impl Workspace {
                     .as_ref()
                     .and_then(|vault| store::highlight_resolve(vault, id).ok())
                     .unwrap_or_default();
+                let jumps = guard
+                    .as_ref()
+                    .and_then(|vault| {
+                        store::resolve_jump_chain(&vault.data.connections, id)
+                            .ok()
+                            .map(|hops| hops.iter().map(|hop| hop.name.clone()).collect())
+                    })
+                    .unwrap_or_default();
                 match guard.as_ref().and_then(|vault| store::find(vault, id)) {
                     Some(conn) => (
                         conn.name.clone().into(),
@@ -718,6 +914,7 @@ impl Workspace {
                         conn.protected,
                         Some(id.clone()),
                         sets,
+                        jumps,
                     ),
                     None => (
                         "SSH".to_string().into(),
@@ -725,10 +922,26 @@ impl Workspace {
                         false,
                         Some(id.clone()),
                         sets,
+                        jumps,
                     ),
                 }
             }
-            OpenRequest::Local(shell) => (shell.tab_name().into(), true, false, None, Vec::new()),
+            OpenRequest::Local(shell) => (
+                shell.tab_name().into(),
+                true,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+            ),
+            OpenRequest::WslDistro(distro) => (
+                format!("WSL · {distro}").into(),
+                true,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+            ),
         };
         let identity_color = connection_id
             .as_deref()
@@ -762,6 +975,7 @@ impl Workspace {
             panel.set_origin(local, protected, connection_id);
             panel.set_highlight_rules(&highlight_sets);
             panel.set_identity_color(identity_color, cx);
+            panel.set_jump_route(jump_names, cx);
         });
         self.panels.push(panel.downgrade());
 
@@ -977,6 +1191,11 @@ impl Workspace {
                     let _ = tx.send(sessions.open_local(shell, None, 80, 24).await);
                 });
             }
+            OpenRequest::WslDistro(distro) => {
+                rt.spawn(async move {
+                    let _ = tx.send(sessions.open_local("wsl", Some(&distro), 80, 24).await);
+                });
+            }
         }
 
         let weak_panel = panel.downgrade();
@@ -1176,6 +1395,295 @@ impl Workspace {
             });
         });
         self.console_refresh(cx);
+    }
+
+    /// Flip a connection's broadcast-protection flag and push it to every open
+    /// tab for that connection, matching the Svelte tab control.
+    pub fn toggle_protection(&mut self, connection_id: String, cx: &mut Context<Self>) {
+        let next = {
+            let mut guard = vault_service::lock_state(&self.vault);
+            let Some(vault) = guard.as_mut() else {
+                return;
+            };
+            let Some(conn) = store::find(vault, &connection_id) else {
+                return;
+            };
+            let mut updated = conn.clone();
+            updated.protected = !updated.protected;
+            let protected = updated.protected;
+            if let Err(error) = store::conn_upsert(vault, updated, None) {
+                drop(guard);
+                eprintln!("Could not update broadcast protection: {error}");
+                return;
+            }
+            protected
+        };
+        for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
+            if panel.read(cx).connection_id() == Some(connection_id.as_str()) {
+                panel.update(cx, |panel, cx| panel.set_protected(next, cx));
+            }
+        }
+        self.refresh_tree(cx);
+        self.console_refresh(cx);
+    }
+
+    /// "Close all but this tab": every tab in the panel's pane except itself.
+    /// The Welcome tab stays, like the Svelte action.
+    pub fn close_other_tabs(
+        &mut self,
+        panel: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel_id = PanelId::from(panel);
+        let others: Vec<PanelId> = self
+            .pane_siblings(panel_id, cx)
+            .into_iter()
+            .filter(|id| *id != panel_id)
+            .collect();
+        self.remove_panels(&others, window, cx);
+    }
+
+    /// "Close all tabs in this pane": every tab in the panel's pane. The
+    /// Welcome tab is not closable, so the pane survives as an empty pane.
+    pub fn close_pane_tabs(
+        &mut self,
+        panel: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let siblings = self.pane_siblings(PanelId::from(panel), cx);
+        self.remove_panels(&siblings, window, cx);
+    }
+
+    /// The panels sharing `panel`'s tab group, in strip order.
+    fn pane_siblings(&self, panel: PanelId, cx: &App) -> Vec<PanelId> {
+        let Some(dock) = &self.dock else {
+            return Vec::new();
+        };
+        let Some(tree) = dock.read(cx).layout(DockPlacement::Center) else {
+            return Vec::new();
+        };
+        let Some(node) = tree.find_panel_node(panel) else {
+            return Vec::new();
+        };
+        match tree.find_node(node).map(|node| node.kind()) {
+            Some(PaneRef::Tabs { panels, .. }) => panels.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Remove terminal and SFTP panels by id in one pass. Dropping a panel
+    /// closes its session; the Welcome pane is not closable and stays.
+    fn remove_panels(&mut self, ids: &[PanelId], window: &mut Window, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
+        for id in ids {
+            if let Some(panel) = self
+                .panels
+                .iter()
+                .filter_map(WeakEntity::upgrade)
+                .find(|panel| PanelId::from(panel.entity_id()) == *id)
+            {
+                dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
+                continue;
+            }
+            if let Some(panel) = self
+                .sftp_panels
+                .iter()
+                .filter_map(WeakEntity::upgrade)
+                .find(|panel| PanelId::from(panel.entity_id()) == *id)
+            {
+                dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
+            }
+        }
+        self.panels.retain(|panel| panel.upgrade().is_some());
+        self.sftp_panels.retain(|panel| panel.upgrade().is_some());
+        if self
+            .active_panel
+            .as_ref()
+            .is_some_and(|panel| panel.upgrade().is_none())
+        {
+            self.apply_active(None, cx);
+        }
+        self.console_refresh(cx);
+    }
+
+    /// The tab-group node the active panel sits in, or the first group when no
+    /// terminal holds the active-pane flag (for example while the tree has
+    /// focus), so navigation still has a starting point.
+    fn active_group(
+        &self,
+        cx: &App,
+    ) -> Option<(
+        gpui_kit::component::dock::PaneTree,
+        gpui_kit::component::dock::NodeId,
+    )> {
+        let dock = self.dock.as_ref()?.read(cx);
+        let tree = dock.layout(DockPlacement::Center)?;
+        let active_id = self
+            .active_panel
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .map(|panel| PanelId::from(panel.entity_id()));
+        let mut first = None;
+        let mut active = None;
+        tree.root().walk(&mut |node| {
+            if let PaneRef::Tabs { panels, .. } = node.kind() {
+                let node = node.id();
+                first.get_or_insert(node);
+                if active_id.is_some_and(|id| panels.contains(&id)) {
+                    active.get_or_insert(node);
+                }
+            }
+        });
+        Some((tree.clone(), active.or(first)?))
+    }
+
+    /// Ctrl+Alt+Arrows: focus (select) the nearest pane in `dir`.
+    fn focus_neighbor(&mut self, dir: pane_nav::Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock_screen.is_some() {
+            return;
+        }
+        let Some((tree, node)) = self.active_group(cx) else {
+            return;
+        };
+        let mut rects = Vec::new();
+        pane_nav::collect(
+            &layout_shape(&tree),
+            pane_nav::PaneRect {
+                node,
+                x: 0.,
+                y: 0.,
+                width: 1.,
+                height: 1.,
+            },
+            &mut rects,
+        );
+        let Some(target) = pane_nav::neighbor(&rects, node, dir) else {
+            return;
+        };
+        self.select_pane_node(target, window, cx);
+    }
+
+    /// Ctrl+Alt+, / Ctrl+Alt+.: cycle to the previous/next pane.
+    fn cycle_pane(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock_screen.is_some() {
+            return;
+        }
+        let Some((tree, node)) = self.active_group(cx) else {
+            return;
+        };
+        let nodes = tab_nodes(&tree);
+        if nodes.len() < 2 {
+            return;
+        }
+        let Some(index) = nodes.iter().position(|id| *id == node) else {
+            return;
+        };
+        let target = if next {
+            nodes[(index + 1) % nodes.len()]
+        } else {
+            nodes[(index + nodes.len() - 1) % nodes.len()]
+        };
+        self.select_pane_node(target, window, cx);
+    }
+
+    /// Show `node`'s displayed tab and focus its panel. `DockArea` has no
+    /// public "focus group" call, so this selects the group's displayed tab by
+    /// id and then focuses that panel's view.
+    fn select_pane_node(
+        &mut self,
+        node: gpui_kit::component::dock::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
+        let target_entity = dock.update(cx, |dock, cx| {
+            let Some(tree) = dock.layout(DockPlacement::Center) else {
+                return None;
+            };
+            let panel_id = tree.find_node(node).and_then(|pane| match pane.kind() {
+                PaneRef::Tabs { panels, active_ix } => panels.get(active_ix).copied(),
+                PaneRef::Split { .. } => None,
+            })?;
+            dock.select_panel(panel_id, window, cx);
+            dock.panel(panel_id).map(|panel| panel.focus_handle(cx))
+        });
+        let Some(handle) = target_entity else {
+            return;
+        };
+        window.defer(cx, move |window, cx| handle.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Ctrl+Alt+Shift+Arrows: move the active tab into the neighboring pane.
+    fn move_active_to_neighbor(
+        &mut self,
+        dir: pane_nav::Dir,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lock_screen.is_some() {
+            return;
+        }
+        let Some(dock) = self.dock.clone() else {
+            return;
+        };
+        let Some(active) = self.active_panel.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let panel_id = PanelId::from(active.entity_id());
+        let target = dock.update(cx, |dock, _| {
+            let tree = dock.layout(DockPlacement::Center)?;
+            let mut rects = Vec::new();
+            let anchor = tab_nodes(tree).first().copied()?;
+            pane_nav::collect(
+                &layout_shape(tree),
+                pane_nav::PaneRect {
+                    node: anchor,
+                    x: 0.,
+                    y: 0.,
+                    width: 1.,
+                    height: 1.,
+                },
+                &mut rects,
+            );
+            let from = rects.iter().find(|rect| {
+                tree.find_node(rect.node)
+                    .and_then(|pane| match pane.kind() {
+                        PaneRef::Tabs { panels, .. } => Some(panels.contains(&panel_id)),
+                        PaneRef::Split { .. } => None,
+                    })
+                    .unwrap_or(false)
+            })?;
+            pane_nav::neighbor(&rects, from.node, dir)
+        });
+        let Some(target) = target else {
+            return;
+        };
+        dock.update(cx, |dock, cx| {
+            dock.move_panel(
+                panel_id,
+                gpui_kit::component::dock::InsertTarget::Tabs {
+                    node: target,
+                    ix: None,
+                    activate: true,
+                },
+                window,
+                cx,
+            );
+        });
+        self.apply_active(Some(active.downgrade()), cx);
+        let handle = active.read(cx).focus_handle(cx);
+        window.defer(cx, move |window, cx| handle.focus(window, cx));
+        cx.notify();
     }
 
     /// Move the active terminal tab into a new group beside its current one.
@@ -1432,8 +1940,7 @@ impl Render for Workspace {
                     })
                     .tooltip("Connection properties")
                     .on_click(move |_, _, cx| {
-                        let _ =
-                            properties_workspace.update(cx, |ws, cx| ws.toggle_properties(cx));
+                        let _ = properties_workspace.update(cx, |ws, cx| ws.toggle_properties(cx));
                     }),
             );
         let presets: [(&str, gpui_kit::assets::IconName, &str, u8); 4] = [

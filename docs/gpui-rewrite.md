@@ -251,13 +251,33 @@ box. Independent tunnels (no session) are not wired in the GPUI app yet.
 - Known quirk: dropping on empty workspace space appends a new pane at the
   end rather than splitting the nearest one.
 
+### Pane keyboard navigation and tab menus (Phase A)
+
+- `Ctrl+Alt+1..4` switch layout presets; `Ctrl+Alt+Left/Right/Up/Down` focus the
+  neighboring pane; `Ctrl+Alt+,` / `Ctrl+Alt+.` cycle panes; `Ctrl+Alt+Shift+Arrows`
+  move the active tab into the neighboring pane. All are handled in the
+  AltGr-aware `intercept_keystrokes` closure in `workspace.rs`; neighbor math
+  lives in `pane_nav.rs` (rect overlap over the dock `PaneTree`, unit-tested).
+- Saved-connection terminal tabs carry a lock/unlock **broadcast protection**
+  control in the title; toggling it writes `Connection.protected` through the
+  store and fans out to every open tab for that connection.
+- Terminal and SFTP tab titles open a **right-click context menu** with **Close
+  all but this tab** and **Close all tabs in this pane**, matching Svelte. The
+  base `Tab` only stops propagation for left clicks, so a `context_menu` on the
+  title bubbles correctly (the dock's own ellipsis menu appears only in
+  single-panel title mode).
+- Tabs opened through a jump chain show a compact **`↗ hop +N`** badge in the
+  accent color; the full route is the tab-menu tooltip.
+- Opening WSL asks which distribution to use when more than one is installed.
+
 ## Testing
 
 ### Unit suites (most recently verified)
 
 - `sshterm-core`: 188 passed, 4 ignored E2E tests (below).
 - `sshterm-terminal`: 34 passed, 1 ignored.
-- `sshterm-gpui`: 40 passed (run with `--locked`).
+- `sshterm-gpui`: 46 passed (run with `--locked`; includes the `pane_nav`
+  geometry tests).
 
 ### Development lock-screen shortcut
 

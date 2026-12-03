@@ -1,0 +1,304 @@
+# GPUI port — remaining work register
+
+A single, checkable list of everything still missing from the Rust + GPUI rewrite
+(`crates/sshterm-gpui`) relative to the Tauri/Svelte app (`src/`, `src-tauri/`)
+and relative to the project roadmap's own milestone claims.
+
+This register was produced by comparing three sources:
+
+- `docs/gpui-rewrite.md` and `docs/gpui-tauri-parity-checklist.md` (what the
+  port already claims),
+- the Svelte UI under `src/lib/` and the Tauri commands under `src-tauri/src/`
+  (the reference behavior),
+- the current code under `crates/` (what the port actually does).
+
+Items are grouped by status, not by milestone. Each row names the evidence so a
+reader can confirm the gap without re-auditing the tree.
+
+**Legend:** `P1` = user-visible correctness/security, `P2` = parity feature,
+`P3` = polish / follow-up. Check a box only after the behavior is verified in a
+running build (see *How to verify*).
+
+---
+
+## 1. Blocking gaps (not currently tracked anywhere)
+
+### 1.1 Vault lock action — `P1`
+
+There is no way to lock the vault once it is unlocked. `vault_service::lock`
+(`crates/sshterm-core/src/vault_service.rs:93`) exists but has **no caller**
+anywhere in `crates/sshterm-gpui`. No title-bar button, menu item, tray action,
+or keyboard shortcut triggers it. The vault therefore stays decrypted for the
+whole process lifetime, and vault-lock-dependent behavior cannot run.
+
+- [ ] Add a **Lock** control (title bar, toolbar, or tray menu) reachable while unlocked.
+- [ ] On lock: close all terminal sessions, close all SFTP sessions, close the
+      scripts library, drop the vault via `vault_service::lock`, then show
+      `LockScreen` again (`workspace.rs:278` already handles the unlock event;
+      the reverse transition does not exist).
+- [ ] Decide and document session handling on lock: current Svelte behavior stops
+      tunnels per `stop_tunnels_on_lock` and keeps the UI shell; GPUI must choose
+      whether open terminals are killed or kept (they hold vault-held credentials).
+- [ ] Make "Stop independent tunnels when locking the vault" meaningful once 1.2/2.4 land.
+- [ ] Verify: unlock → open a session → Lock → session gone, lock screen shown →
+      unlock again works without restart.
+
+Reference: Tauri title-bar Lock button, `src/lib/TitleBar.svelte:191`; lock flow
+`src/routes/+page.svelte:91-95`.
+
+### 1.2 Independent tunnel manager + title-bar status — `P1`/`P2`
+
+Only session-bound forwarding is wired (`-L/-R/-D` on the terminal's `ssh`
+command). The independent tunnel process API in core is dead code, and the Tauri
+lifecycle/status manager was not ported.
+
+- [ ] Port the tunnel lifecycle (`src-tauri/src/tunnels.rs`): one non-interactive
+      `ssh -N` process per saved connection grouping its enabled forwards; states
+      Starting/Active/Stopping/Stopped/Failed; per-forward status and errors.
+- [ ] Wire the existing core helpers: `build_tunnel_command` and
+      `spawn_tunnel_process` (`crates/sshterm-core/src/transport/openssh.rs:170,285`).
+- [ ] Add start / stop / stop-all controls and a Tunnel Manager reachable from the
+      connections side (Svelte: `src/lib/TunnelManager.svelte`).
+- [ ] Show a live tunnel indicator in the GPUI title bar (Svelte:
+      `TitleBar.svelte:176-186`), visible while the vault is locked if tunnels run.
+- [ ] Stop tunnel process trees on app exit (Svelte uses `taskkill /T /F` on Windows).
+- [ ] Verify: local/reverse/SOCKS forwards start, report Active, stop cleanly, and
+      restart without overlapping the prior process.
+
+### 1.3 Pane keyboard navigation — `P1` — ✅ done
+
+> **Done (Phase A).** `workspace.rs` now handles `Ctrl+Alt+Left/Right/Up/Down`
+> (focus neighbor), `Ctrl+Alt+,` / `Ctrl+Alt+.` (cycle panes) and
+> `Ctrl+Alt+Shift+Arrows` (move the active tab) in the existing AltGr-aware
+> `intercept_keystrokes` closure. Neighbor detection lives in the unit-tested
+> `pane_nav.rs` (rect-overlap over the dock's `PaneTree`). Verified live: 2-pane
+> focus moves and a tab move. The Settings claim at `settings_dialog.rs:275`
+> is now accurate.
+
+- [x] Implement `Ctrl+Alt+Left/Right/Up/Down` → focus the neighboring pane.
+- [x] Implement `Ctrl+Alt+,` / `Ctrl+Alt+.` → previous / next pane (wrap-around).
+- [x] Implement `Ctrl+Alt+Shift+Arrows` → move the active tab to the neighbor pane.
+- [x] Respect AltGr: do not swallow keystrokes that carry a produced `key_char`.
+- [x] Keep the Settings shortcut row (now implemented).
+- [x] Verify keyboard-only navigation across a 2-pane layout.
+
+Reference: `src/lib/Workspace.svelte:858-885`, docs `docs/pane-targets.md`.
+
+### 1.4 Per-tab broadcast-protection toggle — `P2` — ✅ done
+
+> **Done (Phase A).** Saved-connection tabs render a lock/unlock control in
+> `TerminalPanel::title`; clicking it calls `workspace.toggle_protection`,
+> which flips `protected` through `store::conn_upsert`, persists, and pushes the
+> value to every open tab for that connection. Verified live: toggling updated
+> the tab icon and the properties grid ("Broadcast protected: Yes") and
+> persisted across a restart.
+
+Svelte renders a lock/unlock control on every session tab that flips
+`Connection.protected` through the store, updating all open tabs for that
+connection (`src/lib/Workspace.svelte:1199-1204`, handler at `:940-950`). GPUI
+only edits `protected` from the properties pane; the tab has no toggle, though
+ROADMAP M6 claims "Each open session tab has a quick lock/unlock control."
+
+- [x] Add a protect/unprotect control to the GPUI terminal tab title row
+      (`terminal_panel.rs`), shown only for saved connections.
+- [x] On toggle: `store::conn_upsert` with the new `protected` value, persist,
+      then refresh every open panel whose connection matches.
+- [x] Reflect the state visually (lock vs open icon, warning tint) and keep the
+      console's protected filtering (`console.rs:104-116`) in sync.
+- [x] Verify: toggling updated the tab icon and properties grid, and persisted.
+
+### 1.5 Tab context menu — `P2` — ✅ done
+
+> **Done (Phase A).** Terminal and SFTP tabs open a **right-click context
+> menu** on the tab title with "Close all but this tab" and "Close all tabs in
+> this pane" — matching Svelte. The dock's own ellipsis `dropdown_menu`/`context_menu`
+> only renders in single-panel title mode, but a `context_menu` attached to the
+> tab title itself works: the base `Tab` only stops propagation for **left**
+> mouse-down (`gpui-base-0.11.0/src/tabs.rs`), so a right-click bubbles to the
+> `ContextMenu`. `workspace.close_other_tabs` / `close_pane_tabs` resolve
+> siblings from the dock `PaneTree` and reuse `remove_panels`. The Welcome `+`
+> tab is not closable and survives. Verified live: right-click opened the menu
+> and "Close all but this tab" closed the sibling tab.
+
+Svelte offers "Close all but this tab" and "Close all tabs in this pane"
+(`src/lib/Workspace.svelte:1296-1312`, handlers `:1113-1120`). GPUI's dock tab
+strip only has the component's built-in Close (`gpui-component tab_panel.rs:367`).
+
+- [x] Add a right-click context menu on terminal and SFTP tab titles.
+- [x] "Close all but this tab".
+- [x] "Close all tabs in this pane" — reuses the normal close path
+      (`remove_panels`), dropping panels closes their sessions.
+- [x] Keep the Welcome/`+` tab pinning behavior intact (not closable).
+- [x] Verified live: menu opens on right-click; "Close all but this tab" works.
+
+### 1.6 Jump-route indicator on tabs — `P3` — ✅ done
+
+> **Done (Phase A).** `open_terminal_inner` resolves the jump chain via
+> `store::resolve_jump_chain` and passes hop names to
+> `TerminalPanel::set_jump_route`; the tab title renders a compact `↗ hop +N`
+> badge in the accent color. The full route is available as the tab-menu tooltip.
+
+Svelte shows `↗ hop +N` on tabs and the full `hop1 → hop2 → target` route as the
+tab title (`src/lib/Workspace.svelte:1177-1183`). GPUI tab titles render only a
+status dot and the name (`terminal_panel.rs:222-252`), even though ROADMAP M5 says
+"Session tabs show the expanded route."
+
+- [x] Resolve the jump chain route per connection when opening a tab.
+- [x] Render a compact jump badge on the tab (`↗ hop +N` in accent color).
+- [ ] Verify with a saved 2-hop chain (badge renders only when hops exist).
+
+---
+
+## 2. Gaps already tracked in the parity checklist
+
+These are listed in `docs/gpui-tauri-parity-checklist.md`; repeated here so this
+register is the single place to track progress.
+
+### 2.1 English / Spanish localization — `P2`
+
+`Config.language` persists, but GPUI screens are English-only string literals.
+Svelte has ~600 keys in `src/lib/i18n/en.ts` / `es.ts`.
+
+- [ ] Introduce a GPUI string layer keyed like the Svelte `i18n` catalogs.
+- [ ] Port `en.ts` and `es.ts` keys used by ported screens.
+- [ ] Translate: lock screen, workspace/tabs, connection tree, properties pane,
+      connection editor, console, SFTP panel, settings, scripts dialogs,
+      highlight tester, tray menu, empty states, validation messages, keyboard hints.
+- [ ] Add a language selector to the lock screen (Svelte: `LockScreen.svelte:62`)
+      and to Settings; apply immediately and persist.
+- [ ] Remove the Settings hint at `settings_dialog.rs:186` once live.
+- [ ] Verify every screen after switching to Spanish and restarting.
+
+### 2.2 Terminal diagnostics: buffer & redraw events — `P3`
+
+Core logs only 5 typed events (`logger/mod.rs:31-45`). Tauri also emits
+`terminal.created`, `terminal.buffer.change`, and `terminal.csi.erase_display`
+from `TerminalPane.svelte:112-174`.
+
+- [ ] Add allowlisted `DebugEvent` variants for buffer change and screen erase
+      (reuse the `terminal.rs` snapshot machinery that already feeds highlighting).
+- [ ] Emit them only while `debug_logging` is enabled; never log terminal text,
+      commands, credentials, or keys (keep the typed-event guarantee).
+- [ ] Update the Settings hint (`settings_dialog.rs:338`) to match the new coverage.
+- [ ] Verify `logs/debug.log` content on connect / scroll / resize / erase.
+
+### 2.3 Connection import / export — `P2`
+
+Fully implemented in core and **completely unused** by GPUI:
+`store::import_preview` (`store/mod.rs:720`), `store::import_apply` (`:727`),
+`conn_export` (`:564`), `conn_export_ssh_config` (`:580`). Import parsers for
+`~/.ssh/config`, PuTTY, and WinSSHTerm are in `crates/sshterm-core/src/store/import/`.
+
+- [ ] Add an Import dialog: choose source → read-only preview (candidates, skips,
+      notices) → apply with `skip` / `copy` policy and optional parent folder.
+- [ ] Offer sources: `ssh_config`, `putty` (Windows), `winsshterm` (with file picker).
+- [ ] Add an Export dialog: choose JSON (full decrypted payload, warn about
+      plaintext secrets) or OpenSSH config (no secrets), native save dialog.
+- [ ] Surface the skipped/warning reasons already returned by core.
+- [ ] Entry points: connection-tree header or context menu (Svelte:
+      `ConnectionSidebar.svelte:246,310-319`).
+- [ ] Verify round-trip export→import and a malformed sample.
+
+### 2.4 WSL distribution selection — `P3` — ✅ code done, live check pending
+
+> **Done (Phase A).** `workspace.open_terminal` intercepts
+> `OpenRequest::Local(Wsl)`, runs `session::wsl_distros()` on the tokio runtime,
+> and shows a picker dialog when several distros exist; one/zero/error opens the
+> default (`OpenRequest::WslDistro` threads the name into `open_local`). Live
+> verification needs a machine with more than one installed distribution.
+
+`session::wsl_distros()` exists; GPUI opened the default distro via
+`open_local(shell, None, …)`. Tauri has a picker dialog
+(`src/lib/Workspace.svelte:1437`).
+
+- [x] Show a distribution picker before opening WSL when more than one exists
+      (reuse `wsl_distros()`, handle no-distro and error states).
+- [x] Pass the chosen distro through `open_local` (`OpenRequest::WslDistro`).
+- [x] Keep the default-distro and drag-to-pane paths working.
+- [ ] Verify with multiple distros, a single distro, and WSL absent (needs a
+      multi-distro machine).
+
+### 2.5 Scripts library with its own password — `P3`
+
+`script_store::unlock` (`crates/sshterm-core/src/script_store.rs:91`) exists;
+GPUI reports "not ported yet" (`scripts_dialog.rs:861`), while Tauri shows an
+unlock form (`src/lib/ScriptsDialog.svelte:340-373`).
+
+- [ ] Show the unlock form when `status == "needs_password"`.
+- [ ] Call `script_store::unlock`, surface wrong-password errors, refocus on open.
+- [ ] Verify wrong password, cancel, lock, and relaunch.
+
+### 2.6 Window size & position persistence — `P3` (scope decision needed)
+
+Tauri saves/restores physical geometry (`src-tauri/src/lib.rs:70-118`). GPUI's
+`Config` (`crates/sshterm-core/src/config.rs:184-206`) has no geometry fields and
+`main.rs` never restores.
+
+- [ ] Decide whether native window geometry persistence is in scope for GPUI.
+- [ ] If yes: add non-secret config fields, restore on startup (clamped to the
+      visible desktop), save on move/resize.
+- [ ] Verify restore within desktop bounds and on multi-monitor setups.
+
+---
+
+## 3. Doc / code contradictions to fix in the same commits
+
+- [ ] `settings_dialog.rs:275` — remove or implement the pane-navigation shortcut claim (1.3).
+- [ ] `ROADMAP.md` M6 — "Each open session tab has a quick lock/unlock control" (1.4).
+- [ ] `ROADMAP.md` M5 — "Session tabs show the expanded route" (1.6).
+- [ ] `docs/gpui-rewrite.md:351-361` — add the vault lock, tab protection, tab
+      context menu, and pane keyboard navigation to "Deferred / not yet ported".
+- [ ] `.agents/skills/sshterm-gpui-ui/SKILL.md:132-139` — add the missing lock
+      action and the false shortcut claim to "Known deviations".
+- [ ] `docs/gpui-tauri-parity-checklist.md` — link this register and fold these
+      items in (or mark it as the checklist that this register supersedes).
+
+---
+
+## 4. Roadmap M9 / M10 items (both apps lack these)
+
+Not Tauri parity — they are still-open roadmap work.
+
+- [ ] **Per-connection `fg`/`bg` colors** applied to the terminal theme and tab
+      accent. Editable and stored in GPUI (`connection_dialog.rs:1006-1199`,
+      `properties_panel.rs:816-856`) but never applied; `set_identity_tint` covers
+      only the identity color. (ROADMAP M9.)
+- [ ] **Host-key change confirmation UI** with old and new fingerprints.
+      SFTP already detects changes (`sftp.rs:156-180`); the terminal path relies on
+      `accept-new` and surfaces only failure text.
+- [ ] **Auto-reconnect with exponential backoff**, shown in the tab title.
+- [ ] **Idle lock**: configurable timeout; sessions stay open, new connections need
+      the password. Depends on 1.1.
+- [ ] **Release packaging / signing**: code-stripped binary, installer.
+- [ ] **M10 native `russh` transport** reaching parity with the OpenSSH phase-1
+      engine, with a per-connection `engine` selector.
+
+---
+
+## 5. Suggested order
+
+1. **Vault lock (1.1)** — security-critical and unblocks lock semantics.
+2. **Pane keyboard navigation (1.3)** — small, and removes a false claim.
+3. **Jump-route tab indicator (1.6)** — small parity win.
+4. **Per-tab protection toggle (1.4)** and **tab context menu (1.5)**.
+5. **Import/export (2.3)** and **WSL picker (2.4)** — core is already done.
+6. **Independent tunnel manager (1.2)** — largest remaining item.
+7. **Localization (2.1)** and **diagnostic coverage (2.2)**.
+8. **Window geometry (2.6)** — after a scope decision.
+9. **M9/M10 items (section 4)** as the roadmap dictates.
+
+---
+
+## 6. How to verify
+
+- Build and run: `cargo run -p sshterm-gpui`; tests `cargo test --workspace --locked`;
+  release `cargo build --workspace --locked --release`.
+- Use a disposable vault and non-production credentials. The development
+  lock-screen shortcut (`SSHTERM_DEV_PASSWORD` or `config/dev-password`) speeds up
+  iteration; it compiles out of release builds.
+- Walk each checked item in a running build, including keyboard-only operation,
+  focus return, empty states, and persistence after restart.
+- Run the Windows CI GPUI job (`.github/workflows/windows.yml`,
+  `validate-and-build-gpui`) and fix regressions before declaring an item done.
+- Keep `docs/gpui-rewrite.md`, `docs/gpui-tauri-parity-checklist.md`, and this
+  register consistent in the same commit that changes behavior.

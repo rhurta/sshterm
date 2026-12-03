@@ -136,5 +136,11 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
 - The GPUI app is still English-only; the language setting is saved but unused.
 - The native file chooser is opened ownerless (a modal loop inside a GPUI update is
   a re-entrancy hazard); it appears above the window but is not strictly modal.
+- Tab-level "close others / close all in pane" are a right-click `context_menu`
+  on the tab title (matches Svelte). The base `Tab` only stops propagation for
+  left clicks, so right-clicks bubble; do not route these through the dock's
+  ellipsis menu, which only renders in single-panel title mode.
+- There is no vault-lock control yet (the register's §1.1); the app locks by
+  quitting. Pane keyboard navigation and tab protection are ported (Phase A).
 
   by label and current value; always provide a "No … match “query”" state.
