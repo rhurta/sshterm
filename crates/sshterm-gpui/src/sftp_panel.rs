@@ -1717,11 +1717,11 @@ impl gpui_kit::component::dock::Panel for SftpPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let close_workspace = self.workspace.clone();
         let entity = cx.entity_id();
-        let theme = cx.theme();
         let single_tab = self
             .workspace
             .update(cx, |ws, cx| ws.is_single_tab(entity, cx))
             .unwrap_or(false);
+        let theme = cx.theme();
         let single_close_workspace = self.workspace.clone();
         gpui_kit::component::h_flex()
             .id(("sftp-tab-context", entity))
@@ -1738,7 +1738,7 @@ impl gpui_kit::component::dock::Panel for SftpPanel {
                         .cursor_pointer()
                         .text_color(theme.muted_foreground)
                         .hover(|style| style.text_color(theme.foreground))
-                        .child(Icon::new(IconName::X).size_3())
+                        .child("×")
                         .on_click(move |_, window, cx| {
                             let _ = single_close_workspace.update(cx, |ws, cx| {
                                 ws.close_tab(entity, window, cx);
