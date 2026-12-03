@@ -351,7 +351,7 @@ impl Panel for TerminalPanel {
                     .cursor_pointer()
                     .text_color(theme.muted_foreground)
                     .hover(|style| style.text_color(theme.foreground))
-                    .child(Icon::new(IconName::X).size_3())
+                    .child("×")
                     .on_click(move |_, window, cx| {
                         let _ = single_close_workspace.update(cx, |ws, cx| {
                             ws.close_tab(entity, window, cx);
