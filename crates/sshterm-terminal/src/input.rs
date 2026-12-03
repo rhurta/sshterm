@@ -177,6 +177,28 @@ impl TerminalView {
             self.is_selecting = false;
             return;
         }
+        // Dragging a selection to the top or bottom edge should scroll the
+        // scrollback, just like native terminal widgets. Use the edge zone
+        // rather than requiring the pointer to leave the view: GPUI continues
+        // delivering mouse-move events while the left button is held.
+        if let Some(bounds) = self.last_bounds {
+            let y: f32 = (event.position.y - bounds.origin.y).into();
+            let height: f32 = bounds.size.height.into();
+            const EDGE: f32 = 18.0;
+            let scroll = if y < EDGE {
+                Some(Scroll::Delta(3))
+            } else if y > height - EDGE {
+                Some(Scroll::Delta(-3))
+            } else {
+                None
+            };
+            if let Some(scroll) = scroll {
+                self.scroll(scroll, cx);
+            }
+        }
+
+        // Resolve the grid point after scrolling so the selection endpoint
+        // tracks the newly exposed rows, not the previous viewport.
         if let Some((point, side)) = self.grid_point(event.position) {
             if let Some(selection) = self.term.lock().selection.as_mut() {
                 selection.update(point, side);
