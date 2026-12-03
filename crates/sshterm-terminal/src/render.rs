@@ -607,7 +607,7 @@ impl TerminalView {
         Some((viewport_height, thumb_height, history))
     }
 
-    fn set_scrollbar_from_y(&mut self, y: f32, cx: &mut Context<Self>) {
+    pub(super) fn set_scrollbar_from_y(&mut self, y: f32, cx: &mut Context<Self>) {
         let Some((viewport_height, thumb_height, history)) = self.scrollbar_geometry() else {
             return;
         };
