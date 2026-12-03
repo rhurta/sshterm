@@ -20,7 +20,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
@@ -577,7 +577,7 @@ impl TerminalView {
                 .bottom_0()
                 .w(px(10.0))
                 // The scrollbar is a navigation control, not terminal text.
-                .cursor_arrow()
+                .cursor(CursorStyle::Arrow)
                 .bg(cx.theme().muted.alpha(0.12))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_scrollbar_mouse_down))
                 .on_mouse_move(cx.listener(Self::handle_scrollbar_mouse_move))
