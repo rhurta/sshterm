@@ -220,6 +220,9 @@ impl Render for TerminalView {
                 .id(("line", line as u32))
                 .relative()
                 .w_full()
+                // Every terminal row must retain the exact grid cell height.
+                // Flex shrink would accumulate vertical drift across the viewport.
+                .flex_shrink(0.)
                 .h(px(cell_height));
 
             // Painted first so it sits behind the text. Cells using the default
