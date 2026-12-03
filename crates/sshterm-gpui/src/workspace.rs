@@ -1343,9 +1343,8 @@ impl Workspace {
     }
 
     /// Layout presets: 1 = single group, 2 = left/right, 3 = top/bottom,
-    /// 4 = 2x2 grid. The active tab lands first in the first group; the
-    /// "+" tab rides last in the last group, so it never sits alone while
-    /// terminals exist and never jumps to the front. Panels are re-installed,
+    /// 4 = 2x2 grid. The active tab lands first in the first group. The
+    /// Welcome panel is excluded while any real tabs exist. Panels are re-installed,
     /// not recreated, so sessions survive.
     fn apply_layout(&mut self, preset: u8, window: &mut Window, cx: &mut Context<Self>) {
         if self.lock_screen.is_some() {
@@ -1370,8 +1369,6 @@ impl Workspace {
             .into_iter()
             .map(|group| group.into_iter().map(|ix| tabs[ix].clone()).collect())
             .collect();
-        let panes = groups.len();
-        let welcome = self.empty_panel.clone();
         let mut take = |ix: usize| -> DockLayout {
             let group = std::mem::take(&mut groups[ix]);
             let mut layout = DockLayout::tabs();
@@ -1380,11 +1377,6 @@ impl Workspace {
                     DockTab::Terminal(panel) => layout.panel_view(panel_handle(panel), cx),
                     DockTab::Sftp(panel) => layout.panel_view(panel_handle(panel), cx),
                 };
-            }
-            if ix == panes - 1 {
-                if let Some(empty) = &welcome {
-                    layout = layout.panel_view(panel_handle(empty.clone()), cx);
-                }
             }
             layout.active_index(0)
         };
