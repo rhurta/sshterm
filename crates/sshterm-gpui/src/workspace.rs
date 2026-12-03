@@ -1436,9 +1436,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let panel_id = PanelId::from(panel);
+        // "But this tab" is workspace-wide: collect every live terminal and
+        // SFTP tab, regardless of which dock group currently owns it. The
+        // Welcome panel is intentionally excluded and remains as the empty
+        // drop target after the other tabs are removed.
         let others: Vec<PanelId> = self
-            .pane_siblings(panel_id, cx)
-            .into_iter()
+            .panels
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .map(|panel| PanelId::from(panel.entity_id()))
+            .chain(
+                self.sftp_panels
+                    .iter()
+                    .filter_map(WeakEntity::upgrade)
+                    .map(|panel| PanelId::from(panel.entity_id())),
+            )
             .filter(|id| *id != panel_id)
             .collect();
         self.remove_panels(&others, window, cx);
