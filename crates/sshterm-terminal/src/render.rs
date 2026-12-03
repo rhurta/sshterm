@@ -576,6 +576,8 @@ impl TerminalView {
                 .top_0()
                 .bottom_0()
                 .w(px(10.0))
+                // The scrollbar is a navigation control, not terminal text.
+                .cursor_arrow()
                 .bg(cx.theme().muted.alpha(0.12))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_scrollbar_mouse_down))
                 .on_mouse_move(cx.listener(Self::handle_scrollbar_mouse_move))
