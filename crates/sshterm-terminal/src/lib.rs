@@ -77,8 +77,6 @@ pub struct TerminalView {
     cell_metrics_measured: bool,
     /// The left button is held after starting a selection (drag extends it).
     is_selecting: bool,
-    /// Pointer offset within the scrollbar thumb while it is being dragged.
-    scrollbar_drag_grab: Option<f32>,
     /// Button (xterm code) reported as pressed to the program, if any.
     mouse_button_down: Option<u8>,
     last_mouse_cell: Option<CellPosition>,
@@ -300,7 +298,6 @@ impl TerminalView {
             cursor_visible: true,
             cell_metrics_measured: false,
             is_selecting: false,
-            scrollbar_drag_grab: None,
             mouse_button_down: None,
             last_mouse_cell: None,
             scroll_lines_remainder: 0.0,

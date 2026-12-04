@@ -11,14 +11,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::carousel::{
+    Carousel, CarouselContent, CarouselItem, CarouselState,
+};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::{
-    div, px, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, px, relative, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+    Bounds, Pixels, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
 use sshterm_core::script_store::{self, ScriptsState};
 use sshterm_core::session::SessionManager;
@@ -29,7 +32,9 @@ use crate::workspace::Workspace;
 
 gpui_kit::actions!(console, [SendCurrentLine]);
 
-const FAVORITES_HEIGHT: f32 = 44.;
+const FAVORITES_HEIGHT: f32 = 32.;
+const FAVORITE_MIN_WIDTH: f32 = 120.;
+const FAVORITE_GAP: f32 = 4.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TargetMode {
@@ -63,6 +68,23 @@ pub struct ConsoleSession {
 pub struct TargetResolution {
     pub targets: Vec<ConsoleSession>,
     pub excluded_protected: usize,
+}
+
+/// Returns the number of favorite buttons that fit and each item's fractional basis.
+/// `width` is the measured CarouselContent viewport, after the star and arrow controls.
+fn favorites_layout(width: f32, favorite_count: usize) -> (usize, f32) {
+    if favorite_count == 0 {
+        return (0, 1.);
+    }
+
+    let width = width.max(1.);
+    let visible_count = (((width + FAVORITE_GAP) / (FAVORITE_MIN_WIDTH + FAVORITE_GAP)).floor()
+        as usize)
+        .max(1)
+        .min(favorite_count);
+    let gaps = FAVORITE_GAP * visible_count.saturating_sub(1) as f32;
+    let item_basis = ((width - gaps).max(0.) / width) / visible_count as f32;
+    (visible_count, item_basis)
 }
 
 pub fn resolve_targets(
@@ -178,6 +200,14 @@ pub struct ConsolePanel {
     pending_load: Option<ScriptDetail>,
     /// Favorites shown as quick-load buttons under the console.
     favorites: Vec<FavoriteScript>,
+    /// Carousel navigation state for the favorites row.
+    favorites_carousel: Entity<CarouselState>,
+    /// Number of favorite buttons that fit in the measured carousel viewport.
+    favorites_visible_count: usize,
+    /// Fractional item width after accounting for the gaps between buttons.
+    favorites_item_basis: f32,
+    /// Last measured width, used when favorites are added or removed without a resize.
+    favorites_viewport_width: f32,
     loaded: Option<LoadedScript>,
     status: SharedString,
     status_error: bool,
@@ -206,6 +236,7 @@ impl ConsolePanel {
             Some("CommandConsole > Input"),
         )]);
         let favorites = script_store::favorites(&scripts).unwrap_or_default();
+        let favorites_carousel = cx.new(|_| CarouselState::new(favorites.len()));
         let mut this = Self {
             workspace,
             sessions,
@@ -218,6 +249,10 @@ impl ConsolePanel {
             pending: None,
             pending_load: None,
             favorites,
+            favorites_carousel,
+            favorites_visible_count: 1,
+            favorites_item_basis: 1.,
+            favorites_viewport_width: 0.,
             loaded: None,
             status: SharedString::default(),
             status_error: false,
@@ -395,11 +430,20 @@ impl ConsolePanel {
 
     /// The library may have changed elsewhere; reload the quick-access row.
     pub fn refresh_favorites(&mut self, cx: &mut Context<Self>) {
-        let was_empty = self.favorites.is_empty();
+        let previous_count = self.favorites.len();
         self.favorites = script_store::favorites(&self.scripts).unwrap_or_default();
-        if was_empty != self.favorites.is_empty() {
+        if previous_count != self.favorites.len() {
+            let count = self.favorites.len();
+            self.favorites_carousel = cx.new(|_| CarouselState::new(count));
+            let (visible_count, item_basis) =
+                favorites_layout(self.favorites_viewport_width, count);
+            self.favorites_visible_count = visible_count.max(1);
+            self.favorites_item_basis = item_basis;
+        }
+        if previous_count != self.favorites.len() {
             self.refresh_layout(cx);
         }
+        cx.notify();
     }
 
     pub fn set_loaded(&mut self, loaded: LoadedScript) {
@@ -544,14 +588,14 @@ impl Render for ConsolePanel {
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(theme.muted_foreground)
                     .child("SEND TO"),
             );
         for mode in [TargetMode::Active, TargetMode::Selected, TargetMode::All] {
             header = header.child(
                 Button::new(("console-mode", mode as usize))
-                    .small()
+                    .xsmall()
                     .ghost()
                     .selected(self.mode == mode)
                     .label(mode.label())
@@ -564,7 +608,7 @@ impl Render for ConsolePanel {
         header = header
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(if target_count == 0 {
                         theme.danger
                     } else {
@@ -584,7 +628,7 @@ impl Render for ConsolePanel {
         if has_protected && self.mode != TargetMode::Active {
             header = header.child(
                 Button::new("console-include-protected")
-                    .small()
+                    .xsmall()
                     .ghost()
                     .selected(self.include_protected)
                     .icon(if self.include_protected {
@@ -602,7 +646,7 @@ impl Render for ConsolePanel {
         header = header.child(
             Button::new("console-send")
                 .primary()
-                .small()
+                .xsmall()
                 .icon(IconName::ArrowUp)
                 .label("Send")
                 .disabled(!can_send)
@@ -903,37 +947,95 @@ impl Render for ConsolePanel {
                     .child(right),
             )
             .children((!self.favorites.is_empty()).then(|| {
-                let mut row = h_flex()
-                    .w_full()
-                    .h(px(FAVORITES_HEIGHT))
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .pb(px(16.))
-                    .overflow_x_scrollbar()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().text_size(px(11.)).text_color(theme.warning).child("★"));
-                for (ix, favorite) in self.favorites.iter().enumerate() {
+                let carousel = self.favorites_carousel.clone();
+                let visible_count = self.favorites_visible_count.max(1).min(self.favorites.len());
+                let item_basis = self.favorites_item_basis;
+                let items = self.favorites.iter().enumerate().map(|(ix, favorite)| {
                     let id = favorite.id.clone();
                     let tip = if favorite.folder_path.is_empty() {
                         favorite.name.clone()
                     } else {
                         format!("{} / {}", favorite.folder_path, favorite.name)
                     };
-                    row = row.child(
-                        Button::new(("console-favorite", ix))
-                            .ghost()
-                            .xsmall()
-                            .label(favorite.name.clone())
-                            .tooltip(tip)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.use_favorite(id.clone(), window, cx);
-                            })),
-                    );
-                }
-                row
+                    CarouselItem::new(("console-favorite", ix), ix, &carousel)
+                        .flex_basis(relative(item_basis))
+                        .max_w(px(220.))
+                        .child(
+                            Button::new(("console-favorite-button", ix))
+                                .ghost()
+                                .xsmall()
+                                .w_full()
+                                .label(favorite.name.clone())
+                                .tooltip(tip)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.use_favorite(id.clone(), window, cx);
+                                })),
+                        )
+                });
+                let previous_state = self.favorites_carousel.clone();
+                let next_state = self.favorites_carousel.clone();
+                let previous = Button::new("console-favorites-previous")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronLeft)
+                    .tooltip("Previous favorite")
+                    .on_click(move |_, _, cx| {
+                        previous_state.update(cx, |state, cx| state.select_previous(cx));
+                    });
+                let next = Button::new("console-favorites-next")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronRight)
+                    .tooltip("Next favorite")
+                    .on_click(move |_, _, cx| {
+                        next_state.update(cx, |state, cx| state.select_next(cx));
+                    });
+                let carousel_view =
+                    Carousel::new("console-favorites-carousel", &self.favorites_carousel)
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .on_children_prepainted(cx.processor(|this, bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                    let Some(viewport) = bounds.first() else {
+                                        return;
+                                    };
+                                    let width = f32::from(viewport.size.width);
+                                    let (visible_count, item_basis) =
+                                        favorites_layout(width, this.favorites.len());
+                                    if (this.favorites_viewport_width - width).abs() > 0.5
+                                        || this.favorites_visible_count != visible_count
+                                        || (this.favorites_item_basis - item_basis).abs() > 0.001
+                                    {
+                                        this.favorites_viewport_width = width;
+                                        this.favorites_visible_count = visible_count;
+                                        this.favorites_item_basis = item_basis;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(
+                                    CarouselContent::new(&self.favorites_carousel)
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .children(items),
+                                ),
+                        );
+                h_flex()
+                    .w_full()
+                    .h(px(FAVORITES_HEIGHT))
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().text_size(px(11.)).text_color(theme.warning).child("★"))
+                    .child(previous)
+                    .child(carousel_view)
+                    .child(next)
             }))
             .into_any_element()
     }
@@ -955,6 +1057,24 @@ mod tests {
 
     fn ids(resolution: &TargetResolution) -> Vec<&str> {
         resolution.targets.iter().map(|s| s.session_id.as_str()).collect()
+    }
+
+    #[test]
+    fn favorites_layout_adapts_to_the_available_viewport_width() {
+        assert_eq!(favorites_layout(500., 10).0, 4);
+        assert_eq!(favorites_layout(900., 10).0, 7);
+        assert_eq!(favorites_layout(500., 2).0, 2);
+        assert_eq!(favorites_layout(80., 5).0, 1);
+        assert_eq!(favorites_layout(500., 0), (0, 1.));
+    }
+
+    #[test]
+    fn favorites_layout_accounts_for_item_gaps() {
+        let (count, basis) = favorites_layout(500., 4);
+        assert_eq!(count, 4);
+        let used_fraction = basis * count as f32;
+        let expected_fraction = (500. - FAVORITE_GAP * 3.) / 500.;
+        assert!((used_fraction - expected_fraction).abs() < 0.0001);
     }
 
     #[test]
