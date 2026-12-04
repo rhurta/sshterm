@@ -995,7 +995,7 @@ impl Render for ConsolePanel {
                             let Some(viewport) = bounds.first() else {
                                 return;
                             };
-                            let width = viewport.size.width.0;
+                            let width = f32::from(viewport.size.width);
                             let (visible_count, item_basis) =
                                 favorites_layout(width, this.favorites.len());
                             if (this.favorites_viewport_width - width).abs() > 0.5
