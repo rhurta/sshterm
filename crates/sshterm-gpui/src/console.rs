@@ -21,7 +21,7 @@ use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::{
     div, px, relative, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+    Bounds, Pixels, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
 use sshterm_core::script_store::{self, ScriptsState};
 use sshterm_core::session::SessionManager;
@@ -991,7 +991,7 @@ impl Render for ConsolePanel {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .on_children_prepainted(cx.processor(|this, bounds, _, cx| {
+                        .on_children_prepainted(cx.processor(|this, bounds: Vec<Bounds<Pixels>>, _, cx| {
                             let Some(viewport) = bounds.first() else {
                                 return;
                             };
