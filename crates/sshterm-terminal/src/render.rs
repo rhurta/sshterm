@@ -168,7 +168,11 @@ impl Render for TerminalView {
         let weak = cx.entity().downgrade();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.capture() && event.button == MouseButton::Left {
-                let _ = weak.update(cx, |view, cx| view.handle_mouse_up(event, window, cx));
+                let _ = weak.update(cx, |view, cx| {
+                    if view.is_selecting || view.scrollbar_drag_grab.is_some() {
+                        view.handle_mouse_up(event, window, cx);
+                    }
+                });
             }
         });
 
