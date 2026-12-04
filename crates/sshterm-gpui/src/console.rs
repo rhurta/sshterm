@@ -15,7 +15,7 @@ use gpui_kit::component::carousel::{
     Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious, CarouselState,
 };
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Size, Sizable as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::{
@@ -408,7 +408,7 @@ impl ConsolePanel {
             let count = self.favorites.len();
             self.favorites_carousel = cx.new(|_| CarouselState::new(count));
         }
-        if previous_count == 0 || self.favorites.is_empty() || previous_count != self.favorites.len() {
+        if previous_count != self.favorites.len() {
             self.refresh_layout(cx);
         }
         cx.notify();
@@ -957,7 +957,7 @@ impl Render for ConsolePanel {
                             .child(
                                 CarouselPrevious::new(&self.favorites_carousel)
                                     .accessibility_label("Previous favorite")
-                                    .xsmall(),
+                                    .with_size(Size::XSmall),
                             )
                             .child(
                                 CarouselContent::new(&self.favorites_carousel)
@@ -968,7 +968,7 @@ impl Render for ConsolePanel {
                             .child(
                                 CarouselNext::new(&self.favorites_carousel)
                                     .accessibility_label("Next favorite")
-                                    .xsmall(),
+                                    .with_size(Size::XSmall),
                             ),
                     )
             }))
