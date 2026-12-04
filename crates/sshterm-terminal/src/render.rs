@@ -156,6 +156,22 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_cell_metrics(window, cx);
 
+        // Keep selection and scrollbar drags alive even when the pointer leaves
+        // the terminal hitbox. Element-level mouse handlers stop receiving
+        // events outside their bounds, while window listeners continue to run.
+        let weak = cx.entity().downgrade();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase.capture() {
+                let _ = weak.update(cx, |view, cx| view.handle_mouse_move(event, window, cx));
+            }
+        });
+        let weak = cx.entity().downgrade();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase.capture() && event.button == MouseButton::Left {
+                let _ = weak.update(cx, |view, cx| view.handle_mouse_up(event, window, cx));
+            }
+        });
+
         // One consistent snapshot under a single lock: the PTY thread may be
         // parsing more output concurrently.
         let (buffer, selection, history, hovered_link) = {
@@ -368,8 +384,6 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::handle_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_mouse_down))
-            .on_mouse_move(cx.listener(Self::handle_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .child(content)
             .children(self.render_scrollbar(cx))
             .children(self.render_link_preview(hovered_link.as_ref(), cx))
