@@ -15,7 +15,7 @@ use gpui_kit::component::carousel::{
     Carousel, CarouselContent, CarouselItem, CarouselState,
 };
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::{
