@@ -206,6 +206,8 @@ pub struct ConsolePanel {
     favorites_visible_count: usize,
     /// Fractional item width after accounting for the gaps between buttons.
     favorites_item_basis: f32,
+    /// Last measured width, used when favorites are added or removed without a resize.
+    favorites_viewport_width: f32,
     loaded: Option<LoadedScript>,
     status: SharedString,
     status_error: bool,
@@ -250,6 +252,7 @@ impl ConsolePanel {
             favorites_carousel,
             favorites_visible_count: 1,
             favorites_item_basis: 1.,
+            favorites_viewport_width: 0.,
             loaded: None,
             status: SharedString::default(),
             status_error: false,
@@ -432,7 +435,10 @@ impl ConsolePanel {
         if previous_count != self.favorites.len() {
             let count = self.favorites.len();
             self.favorites_carousel = cx.new(|_| CarouselState::new(count));
-            self.favorites_visible_count = self.favorites_visible_count.max(1).min(count.max(1));
+            let (visible_count, item_basis) =
+                favorites_layout(self.favorites_viewport_width, count);
+            self.favorites_visible_count = visible_count.max(1);
+            self.favorites_item_basis = item_basis;
         }
         if previous_count != self.favorites.len() {
             self.refresh_layout(cx);
@@ -985,9 +991,12 @@ impl Render for ConsolePanel {
                     CarouselContent::new(&self.favorites_carousel)
                         .flex_1()
                         .min_w_0()
+                        .gap_1()
                         .on_resize(cx.listener(|this, event, _, cx| {
+                            let width = event.size.width.0;
+                            this.favorites_viewport_width = width;
                             let (visible_count, item_basis) =
-                                favorites_layout(event.size.width.0, this.favorites.len());
+                                favorites_layout(width, this.favorites.len());
                             if this.favorites_visible_count != visible_count
                                 || (this.favorites_item_basis - item_basis).abs() > 0.001
                             {
