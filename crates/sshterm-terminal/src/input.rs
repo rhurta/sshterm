@@ -197,15 +197,19 @@ impl TerminalView {
             let y: f32 = (event.position.y - bounds.origin.y).into();
             let height: f32 = bounds.size.height.into();
             const EDGE: f32 = 18.0;
-            let scroll = if y < EDGE {
-                Some(Scroll::Delta(3))
+            let (direction, edge_distance) = if y < EDGE {
+                (Some(1), EDGE - y)
             } else if y > height - EDGE {
-                Some(Scroll::Delta(-3))
+                (Some(-1), y - (height - EDGE))
             } else {
-                None
+                (None, 0.0)
             };
-            if let Some(scroll) = scroll {
-                self.scroll(scroll, cx);
+            if let Some(direction) = direction {
+                // Accelerate as the pointer moves farther into or beyond the
+                // edge zone: 3 lines at the inner edge, about 8 at the view
+                // boundary, and up to 20 when dragging well outside it.
+                let lines = (3 + (edge_distance / 4.0).ceil() as i32).clamp(3, 20);
+                self.scroll(Scroll::Delta(direction * lines), cx);
             }
         }
 
