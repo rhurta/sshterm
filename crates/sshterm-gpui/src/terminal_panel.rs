@@ -243,6 +243,13 @@ impl Panel for TerminalPanel {
     /// left clicks, so right-clicks bubble here. The panel does not know its
     /// siblings, so the workspace resolves them from the dock layout.
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Resolve workspace state before borrowing the theme from cx. The
+        // workspace update needs mutable access to cx.
+        let entity = cx.entity_id();
+        let single_tab = self
+            .workspace
+            .update(cx, |ws, cx| ws.is_single_tab(entity, cx))
+            .unwrap_or(false);
         let theme = cx.theme();
         let dot = if self.session_id.is_none() {
             theme.muted_foreground
@@ -335,10 +342,28 @@ impl Panel for TerminalPanel {
             )
             .when_some(jump_badge, |this, badge| this.child(badge))
             .when_some(protect, |this, control| this.child(control));
+        // The dock's built-in close affordance is omitted for a one-tab
+        // group. Keep the final tab closable after the Welcome (+) tab is
+        // removed from the dock.
+        let single_close_workspace = self.workspace.clone();
+        let title = title.when(single_tab, |this| {
+            this.child(
+                div()
+                    .id(("tab-close-single", entity))
+                    .cursor_pointer()
+                    .text_color(theme.muted_foreground)
+                    .hover(|style| style.text_color(theme.foreground))
+                    .child("×")
+                    .on_click(move |_, window, cx| {
+                        let _ = single_close_workspace.update(cx, |ws, cx| {
+                            ws.close_tab(entity, window, cx);
+                        });
+                    }),
+            )
+        });
         // Svelte-style right-click menu. The Tab only stops propagation for
         // left clicks, so a right mouse-down bubbles to this ContextMenu.
         let close_workspace = self.workspace.clone();
-        let entity = cx.entity_id();
         title
             .id(("tab-context", entity))
             .context_menu(move |menu, _, _| {

@@ -156,7 +156,7 @@ pub struct Workspace {
     layout_pending: bool,
     pending_closes: Vec<Entity<TerminalPanel>>,
     pending_drop: Option<(OpenRequest, DropTarget)>,
-    pin_welcome_pending: bool,
+    welcome_visibility_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -289,7 +289,7 @@ impl Workspace {
             layout_pending: false,
             pending_closes: Vec::new(),
             pending_drop: None,
-            pin_welcome_pending: false,
+            welcome_visibility_pending: false,
             _subscriptions: Vec::new(),
         };
         cx.bind_keys([KeyBinding::new("ctrl-alt-k", ToggleConsole, None)]);
@@ -724,18 +724,16 @@ impl Workspace {
         self._subscriptions
             .push(cx.subscribe(&dock, |ws, _, event: &DockEvent, cx| {
                 match event {
-                    DockEvent::LayoutChanged => cx.notify(),
+                    DockEvent::LayoutChanged => {
+                        ws.welcome_visibility_pending = true;
+                        cx.notify();
+                    },
                     DockEvent::DragDrop { item, target } => {
                         if let Some(conn) = item.value().downcast_ref::<DragConnection>() {
                             if !conn.folder {
                                 ws.pending_drop = Some((open_request(conn.id.clone()), *target));
                                 cx.notify();
                             }
-                        } else {
-                            // A tab drag may have reordered the "+" tab; re-pin
-                            // it once the dock has finished the move.
-                            ws.pin_welcome_pending = true;
-                            cx.notify();
                         }
                     }
                 }
@@ -1019,7 +1017,7 @@ impl Workspace {
                 dock.move_panel(PanelId::from(panel.entity_id()), insert, window, cx);
             }
         });
-        self.pin_welcome(window, cx);
+        self.sync_welcome_visibility(window, cx);
         // set_active no longer focuses (the dock syncs every group's displayed
         // tab each frame), so a newly opened tab claims focus itself.
         let new_view = panel.read(cx).view().clone();
@@ -1095,7 +1093,7 @@ impl Workspace {
                 cx,
             );
         });
-        self.pin_welcome(window, cx);
+        self.sync_welcome_visibility(window, cx);
         let prepared = match prepared {
             Some(Ok(prepared)) => prepared,
             Some(Err(code)) => {
@@ -1270,9 +1268,12 @@ impl Workspace {
         ordered
     }
 
-    /// The "+" tab is pinned as the last tab of its group: opens append
-    /// before it and tab drags re-pin it, so it never drifts mid-strip.
-    fn pin_welcome(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keep the Welcome (+) panel only while the workspace has no real tabs.
+    /// Removing it while sessions exist lets the dock collapse its empty pane;
+    /// restoring the single-tab layout after the last close also removes stale
+    /// empty splits. LayoutChanged schedules this check for the next render so
+    /// dock mutations never happen recursively inside a dock event callback.
+    fn sync_welcome_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dock) = self.dock.clone() else {
             return;
         };
@@ -1280,34 +1281,27 @@ impl Workspace {
             return;
         };
         let empty_id = PanelId::from(empty.entity_id());
-        dock.update(cx, |dock, cx| {
-            let target = dock.layout(DockPlacement::Center).and_then(|tree| {
-                let node = tree.find_panel_node(empty_id)?;
-                let already_last = matches!(
-                    tree.find_node(node).map(|n| n.kind()),
-                    Some(PaneRef::Tabs { panels, .. }) if panels.last() == Some(&empty_id)
-                );
-                (!already_last).then_some(node)
-            });
-            if let Some(node) = target {
-                dock.move_panel(
-                    empty_id,
-                    gpui_kit::component::dock::InsertTarget::Tabs {
-                        node,
-                        ix: None,
-                        activate: false,
-                    },
+        let has_real_tabs = !self.ordered_tabs(cx).is_empty();
+        let welcome_is_present = dock.read(cx)
+            .layout(DockPlacement::Center)
+            .is_some_and(|tree| tree.find_panel_node(empty_id).is_some());
+
+        if has_real_tabs && welcome_is_present {
+            dock.update(cx, |dock, cx| dock.remove_panel(empty.clone(), window, cx));
+        } else if !has_real_tabs && !welcome_is_present {
+            dock.update(cx, |dock, cx| {
+                dock.set_center(
+                    DockLayout::tabs().panel_view(panel_handle(empty.clone()), cx),
                     window,
                     cx,
                 );
-            }
-        });
+            });
+        }
     }
 
     /// Layout presets: 1 = single group, 2 = left/right, 3 = top/bottom,
-    /// 4 = 2x2 grid. The active tab lands first in the first group; the
-    /// "+" tab rides last in the last group, so it never sits alone while
-    /// terminals exist and never jumps to the front. Panels are re-installed,
+    /// 4 = 2x2 grid. The active tab lands first in the first group. The
+    /// Welcome panel is excluded while any real tabs exist. Panels are re-installed,
     /// not recreated, so sessions survive.
     fn apply_layout(&mut self, preset: u8, window: &mut Window, cx: &mut Context<Self>) {
         if self.lock_screen.is_some() {
@@ -1333,7 +1327,6 @@ impl Workspace {
             .map(|group| group.into_iter().map(|ix| tabs[ix].clone()).collect())
             .collect();
         let panes = groups.len();
-        let welcome = self.empty_panel.clone();
         let mut take = |ix: usize| -> DockLayout {
             let group = std::mem::take(&mut groups[ix]);
             let mut layout = DockLayout::tabs();
@@ -1342,11 +1335,6 @@ impl Workspace {
                     DockTab::Terminal(panel) => layout.panel_view(panel_handle(panel), cx),
                     DockTab::Sftp(panel) => layout.panel_view(panel_handle(panel), cx),
                 };
-            }
-            if ix == panes - 1 {
-                if let Some(empty) = &welcome {
-                    layout = layout.panel_view(panel_handle(empty.clone()), cx);
-                }
             }
             layout.active_index(0)
         };
@@ -1436,9 +1424,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let panel_id = PanelId::from(panel);
+        // "But this tab" is workspace-wide: collect every live terminal and
+        // SFTP tab, regardless of which dock group currently owns it. The
+        // Welcome panel is intentionally excluded and remains as the empty
+        // drop target after the other tabs are removed.
         let others: Vec<PanelId> = self
-            .pane_siblings(panel_id, cx)
-            .into_iter()
+            .panels
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .map(|panel| PanelId::from(panel.entity_id()))
+            .chain(
+                self.sftp_panels
+                    .iter()
+                    .filter_map(WeakEntity::upgrade)
+                    .map(|panel| PanelId::from(panel.entity_id())),
+            )
             .filter(|id| *id != panel_id)
             .collect();
         self.remove_panels(&others, window, cx);
@@ -1454,6 +1454,18 @@ impl Workspace {
     ) {
         let siblings = self.pane_siblings(PanelId::from(panel), cx);
         self.remove_panels(&siblings, window, cx);
+    }
+
+    /// Whether this is the only real tab in its pane. The dock intentionally
+    /// omits its built-in close affordance for a one-tab group, so panels add
+    /// a local close control in that case.
+    pub fn is_single_tab(&self, panel: EntityId, cx: &App) -> bool {
+        self.pane_siblings(PanelId::from(panel), cx).len() == 1
+    }
+
+    /// Close one terminal or SFTP tab by its entity id.
+    pub fn close_tab(&mut self, panel: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_panels(&[PanelId::from(panel)], window, cx);
     }
 
     /// The panels sharing `panel`'s tab group, in strip order.
@@ -1789,9 +1801,9 @@ impl Render for Workspace {
         if let Some((request, target)) = self.pending_drop.take() {
             self.open_terminal_at(request, target, window, cx);
         }
-        if self.pin_welcome_pending {
-            self.pin_welcome_pending = false;
-            self.pin_welcome(window, cx);
+        if self.welcome_visibility_pending {
+            self.welcome_visibility_pending = false;
+            self.sync_welcome_visibility(window, cx);
         }
 
         let theme = cx.theme();

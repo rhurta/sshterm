@@ -1717,6 +1717,12 @@ impl gpui_kit::component::dock::Panel for SftpPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let close_workspace = self.workspace.clone();
         let entity = cx.entity_id();
+        let single_tab = self
+            .workspace
+            .update(cx, |ws, cx| ws.is_single_tab(entity, cx))
+            .unwrap_or(false);
+        let theme = cx.theme();
+        let single_close_workspace = self.workspace.clone();
         gpui_kit::component::h_flex()
             .id(("sftp-tab-context", entity))
             .items_center()
@@ -1725,6 +1731,21 @@ impl gpui_kit::component::dock::Panel for SftpPanel {
                 this.child(div().w(px(3.)).h(px(16.)).rounded_full().bg(color))
             })
             .child(self.name.clone())
+            .when(single_tab, |this| {
+                this.child(
+                    div()
+                        .id(("sftp-tab-close-single", entity))
+                        .cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        .hover(|style| style.text_color(theme.foreground))
+                        .child("×")
+                        .on_click(move |_, window, cx| {
+                            let _ = single_close_workspace.update(cx, |ws, cx| {
+                                ws.close_tab(entity, window, cx);
+                            });
+                        }),
+                )
+            })
             .context_menu(move |menu, _, _| {
                 let close_others = close_workspace.clone();
                 let close_pane = close_workspace.clone();
