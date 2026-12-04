@@ -988,24 +988,33 @@ impl Render for ConsolePanel {
                     );
                 }
                 carousel_view = carousel_view.child(
-                    CarouselContent::new(&self.favorites_carousel)
+                    div()
                         .flex_1()
                         .min_w_0()
-                        .gap_1()
-                        .on_resize(cx.listener(|this, event, _, cx| {
-                            let width = event.size.width.0;
-                            this.favorites_viewport_width = width;
+                        .on_children_prepainted(cx.processor(|this, bounds, _, cx| {
+                            let Some(viewport) = bounds.first() else {
+                                return;
+                            };
+                            let width = viewport.size.width.0;
                             let (visible_count, item_basis) =
                                 favorites_layout(width, this.favorites.len());
-                            if this.favorites_visible_count != visible_count
+                            if (this.favorites_viewport_width - width).abs() > 0.5
+                                || this.favorites_visible_count != visible_count
                                 || (this.favorites_item_basis - item_basis).abs() > 0.001
                             {
+                                this.favorites_viewport_width = width;
                                 this.favorites_visible_count = visible_count;
                                 this.favorites_item_basis = item_basis;
                                 cx.notify();
                             }
                         }))
-                        .children(items),
+                        .child(
+                            CarouselContent::new(&self.favorites_carousel)
+                                .w_full()
+                                .min_w_0()
+                                .gap_1()
+                                .children(items),
+                        ),
                 );
                 if show_navigation {
                     carousel_view = carousel_view.child(
