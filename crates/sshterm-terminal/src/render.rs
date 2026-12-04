@@ -20,8 +20,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
+    Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 
 pub const DEFAULT_COLS: usize = 80;
@@ -541,7 +542,7 @@ impl TerminalView {
         )
     }
 
-    /// A thumb showing where the viewport is in the scrollback (display only).
+    /// A draggable thumb showing the viewport's position in the scrollback.
     fn render_scrollbar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let viewport_height: f32 = self.last_bounds?.size.height.into();
         let term = self.term.lock();
@@ -563,16 +564,128 @@ impl TerminalView {
         } else {
             1.0 - grid.display_offset() as f32 / history
         };
+        drop(term);
 
         Some(
             div()
                 .absolute()
-                .right(px(-self.settings.padding.min(4.0)))
-                .top(px(progress * track_height))
-                .w(px(8.0))
-                .h(px(thumb_height))
-                .bg(cx.theme().border.alpha(0.65)),
+                .right_0()
+                .top_0()
+                .bottom_0()
+                .w(px(10.0))
+                // The scrollbar is a navigation control, not terminal text.
+                .cursor(CursorStyle::Arrow)
+                .bg(cx.theme().muted.alpha(0.12))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_scrollbar_mouse_down))
+                .on_mouse_move(cx.listener(Self::handle_scrollbar_mouse_move))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_scrollbar_mouse_up))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(progress * track_height))
+                        .h(px(thumb_height))
+                        .bg(cx.theme().border),
+                ),
         )
+    }
+
+    fn scrollbar_geometry(&self) -> Option<(f32, f32, f32)> {
+        let bounds = self.last_bounds?;
+        let viewport_height: f32 = bounds.size.height.into();
+        if viewport_height <= 0.5 {
+            return None;
+        }
+        let term = self.term.lock();
+        let grid = term.grid();
+        let screen = grid.screen_lines() as f32;
+        let history = grid.total_lines().saturating_sub(grid.screen_lines()) as f32;
+        if history <= 0.0 {
+            return None;
+        }
+        let thumb_height =
+            (screen / (screen + history) * viewport_height).clamp(20.0, viewport_height);
+        Some((viewport_height, thumb_height, history))
+    }
+
+    pub(super) fn set_scrollbar_from_y(&mut self, y: f32, cx: &mut Context<Self>) {
+        let Some((viewport_height, thumb_height, history)) = self.scrollbar_geometry() else {
+            return;
+        };
+        let track_height = (viewport_height - thumb_height).max(0.0);
+        if track_height <= 0.0 {
+            return;
+        }
+        let grab = self.scrollbar_drag_grab.unwrap_or(thumb_height / 2.0);
+        let thumb_top = (y - grab).clamp(0.0, track_height);
+        let progress = thumb_top / track_height;
+        let target_offset = ((1.0 - progress) * history).round() as isize;
+        let current_offset = self.term.lock().grid().display_offset() as isize;
+        let delta = target_offset - current_offset;
+        if delta != 0 {
+            self.term.lock().scroll_display(alacritty_terminal::grid::Scroll::Delta(delta as i32));
+            cx.notify();
+        }
+    }
+
+    fn handle_scrollbar_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(bounds) = self.last_bounds else {
+            return;
+        };
+        let y: f32 = (event.position.y - bounds.origin.y).into();
+        let Some((viewport_height, thumb_height, history)) = self.scrollbar_geometry() else {
+            return;
+        };
+        let track_height = (viewport_height - thumb_height).max(0.0);
+        let current = self.term.lock().grid().display_offset() as f32;
+        let progress = if history > 0.0 { 1.0 - current / history } else { 1.0 };
+        let thumb_top = progress * track_height;
+        self.scrollbar_drag_grab = Some(if y >= thumb_top && y <= thumb_top + thumb_height {
+            y - thumb_top
+        } else {
+            thumb_height / 2.0
+        });
+        self.set_scrollbar_from_y(y, cx);
+        cx.stop_propagation();
+    }
+
+    fn handle_scrollbar_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scrollbar_drag_grab.is_none()
+            || event.pressed_button != Some(MouseButton::Left)
+        {
+            return;
+        }
+        let Some(bounds) = self.last_bounds else {
+            return;
+        };
+        let y: f32 = (event.position.y - bounds.origin.y).into();
+        self.set_scrollbar_from_y(y, cx);
+        cx.stop_propagation();
+    }
+
+    fn handle_scrollbar_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Left && self.scrollbar_drag_grab.take().is_some() {
+            cx.stop_propagation();
+        }
     }
 }
 
