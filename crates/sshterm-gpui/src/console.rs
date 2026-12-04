@@ -32,7 +32,7 @@ use crate::workspace::Workspace;
 
 gpui_kit::actions!(console, [SendCurrentLine]);
 
-const FAVORITES_HEIGHT: f32 = 44.;
+const FAVORITES_HEIGHT: f32 = 32.;
 const FAVORITE_MIN_WIDTH: f32 = 120.;
 const FAVORITE_GAP: f32 = 4.;
 
@@ -950,7 +950,6 @@ impl Render for ConsolePanel {
                 let carousel = self.favorites_carousel.clone();
                 let visible_count = self.favorites_visible_count.max(1).min(self.favorites.len());
                 let item_basis = self.favorites_item_basis;
-                let show_navigation = self.favorites.len() > visible_count;
                 let items = self.favorites.iter().enumerate().map(|(ix, favorite)| {
                     let id = favorite.id.clone();
                     let tip = if favorite.folder_path.is_empty() {
@@ -980,13 +979,11 @@ impl Render for ConsolePanel {
                         .flex_row()
                         .items_center()
                         .gap_1();
-                if show_navigation {
-                    carousel_view = carousel_view.child(
-                        CarouselPrevious::new(&self.favorites_carousel)
-                            .accessibility_label("Previous favorite")
-                            .with_size(Size::XSmall),
-                    );
-                }
+                carousel_view = carousel_view.child(
+                    CarouselPrevious::new(&self.favorites_carousel)
+                        .accessibility_label("Previous favorite")
+                        .with_size(Size::XSmall),
+                );
                 carousel_view = carousel_view.child(
                     div()
                         .flex_1()
@@ -1016,13 +1013,11 @@ impl Render for ConsolePanel {
                                 .children(items),
                         ),
                 );
-                if show_navigation {
-                    carousel_view = carousel_view.child(
-                        CarouselNext::new(&self.favorites_carousel)
-                            .accessibility_label("Next favorite")
-                            .with_size(Size::XSmall),
-                    );
-                }
+                carousel_view = carousel_view.child(
+                    CarouselNext::new(&self.favorites_carousel)
+                        .accessibility_label("Next favorite")
+                        .with_size(Size::XSmall),
+                );
                 h_flex()
                     .w_full()
                     .h(px(FAVORITES_HEIGHT))
