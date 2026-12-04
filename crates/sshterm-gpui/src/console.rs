@@ -588,14 +588,14 @@ impl Render for ConsolePanel {
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(theme.muted_foreground)
                     .child("SEND TO"),
             );
         for mode in [TargetMode::Active, TargetMode::Selected, TargetMode::All] {
             header = header.child(
                 Button::new(("console-mode", mode as usize))
-                    .small()
+                    .xsmall()
                     .ghost()
                     .selected(self.mode == mode)
                     .label(mode.label())
@@ -608,7 +608,7 @@ impl Render for ConsolePanel {
         header = header
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(if target_count == 0 {
                         theme.danger
                     } else {
@@ -628,7 +628,7 @@ impl Render for ConsolePanel {
         if has_protected && self.mode != TargetMode::Active {
             header = header.child(
                 Button::new("console-include-protected")
-                    .small()
+                    .xsmall()
                     .ghost()
                     .selected(self.include_protected)
                     .icon(if self.include_protected {
@@ -646,7 +646,7 @@ impl Render for ConsolePanel {
         header = header.child(
             Button::new("console-send")
                 .primary()
-                .small()
+                .xsmall()
                 .icon(IconName::ArrowUp)
                 .label("Send")
                 .disabled(!can_send)
