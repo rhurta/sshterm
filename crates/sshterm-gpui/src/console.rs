@@ -33,6 +33,8 @@ use crate::workspace::Workspace;
 gpui_kit::actions!(console, [SendCurrentLine]);
 
 const FAVORITES_HEIGHT: f32 = 44.;
+const FAVORITE_MIN_WIDTH: f32 = 120.;
+const FAVORITE_GAP: f32 = 4.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TargetMode {
@@ -66,6 +68,23 @@ pub struct ConsoleSession {
 pub struct TargetResolution {
     pub targets: Vec<ConsoleSession>,
     pub excluded_protected: usize,
+}
+
+/// Returns the number of favorite buttons that fit and each item's fractional basis.
+/// `width` is the measured CarouselContent viewport, after the star and arrow controls.
+fn favorites_layout(width: f32, favorite_count: usize) -> (usize, f32) {
+    if favorite_count == 0 {
+        return (0, 1.);
+    }
+
+    let width = width.max(1.);
+    let visible_count = (((width + FAVORITE_GAP) / (FAVORITE_MIN_WIDTH + FAVORITE_GAP)).floor()
+        as usize)
+        .max(1)
+        .min(favorite_count);
+    let gaps = FAVORITE_GAP * visible_count.saturating_sub(1) as f32;
+    let item_basis = ((width - gaps).max(0.) / width) / visible_count as f32;
+    (visible_count, item_basis)
 }
 
 pub fn resolve_targets(
@@ -183,6 +202,10 @@ pub struct ConsolePanel {
     favorites: Vec<FavoriteScript>,
     /// Carousel navigation state for the favorites row.
     favorites_carousel: Entity<CarouselState>,
+    /// Number of favorite buttons that fit in the measured carousel viewport.
+    favorites_visible_count: usize,
+    /// Fractional item width after accounting for the gaps between buttons.
+    favorites_item_basis: f32,
     loaded: Option<LoadedScript>,
     status: SharedString,
     status_error: bool,
@@ -225,6 +248,8 @@ impl ConsolePanel {
             pending_load: None,
             favorites,
             favorites_carousel,
+            favorites_visible_count: 1,
+            favorites_item_basis: 1.,
             loaded: None,
             status: SharedString::default(),
             status_error: false,
@@ -407,6 +432,7 @@ impl ConsolePanel {
         if previous_count != self.favorites.len() {
             let count = self.favorites.len();
             self.favorites_carousel = cx.new(|_| CarouselState::new(count));
+            self.favorites_visible_count = self.favorites_visible_count.max(1).min(count.max(1));
         }
         if previous_count != self.favorites.len() {
             self.refresh_layout(cx);
@@ -916,6 +942,9 @@ impl Render for ConsolePanel {
             )
             .children((!self.favorites.is_empty()).then(|| {
                 let carousel = self.favorites_carousel.clone();
+                let visible_count = self.favorites_visible_count.max(1).min(self.favorites.len());
+                let item_basis = self.favorites_item_basis;
+                let show_navigation = self.favorites.len() > visible_count;
                 let items = self.favorites.iter().enumerate().map(|(ix, favorite)| {
                     let id = favorite.id.clone();
                     let tip = if favorite.folder_path.is_empty() {
@@ -924,7 +953,8 @@ impl Render for ConsolePanel {
                         format!("{} / {}", favorite.folder_path, favorite.name)
                     };
                     CarouselItem::new(("console-favorite", ix), ix, &carousel)
-                        .flex_basis(relative(1. / 5.))
+                        .flex_basis(relative(item_basis))
+                        .max_w(px(220.))
                         .child(
                             Button::new(("console-favorite-button", ix))
                                 .ghost()
@@ -937,6 +967,44 @@ impl Render for ConsolePanel {
                                 })),
                         )
                 });
+                let mut carousel_view =
+                    Carousel::new("console-favorites-carousel", &self.favorites_carousel)
+                        .flex_1()
+                        .min_w_0()
+                        .flex_row()
+                        .items_center()
+                        .gap_1();
+                if show_navigation {
+                    carousel_view = carousel_view.child(
+                        CarouselPrevious::new(&self.favorites_carousel)
+                            .accessibility_label("Previous favorite")
+                            .with_size(Size::XSmall),
+                    );
+                }
+                carousel_view = carousel_view.child(
+                    CarouselContent::new(&self.favorites_carousel)
+                        .flex_1()
+                        .min_w_0()
+                        .on_resize(cx.listener(|this, event, _, cx| {
+                            let (visible_count, item_basis) =
+                                favorites_layout(event.size.width.0, this.favorites.len());
+                            if this.favorites_visible_count != visible_count
+                                || (this.favorites_item_basis - item_basis).abs() > 0.001
+                            {
+                                this.favorites_visible_count = visible_count;
+                                this.favorites_item_basis = item_basis;
+                                cx.notify();
+                            }
+                        }))
+                        .children(items),
+                );
+                if show_navigation {
+                    carousel_view = carousel_view.child(
+                        CarouselNext::new(&self.favorites_carousel)
+                            .accessibility_label("Next favorite")
+                            .with_size(Size::XSmall),
+                    );
+                }
                 h_flex()
                     .w_full()
                     .h(px(FAVORITES_HEIGHT))
@@ -947,30 +1015,7 @@ impl Render for ConsolePanel {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(div().text_size(px(11.)).text_color(theme.warning).child("★"))
-                    .child(
-                        Carousel::new("console-favorites-carousel", &self.favorites_carousel)
-                            .flex_1()
-                            .min_w_0()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                CarouselPrevious::new(&self.favorites_carousel)
-                                    .accessibility_label("Previous favorite")
-                                    .with_size(Size::XSmall),
-                            )
-                            .child(
-                                CarouselContent::new(&self.favorites_carousel)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .children(items),
-                            )
-                            .child(
-                                CarouselNext::new(&self.favorites_carousel)
-                                    .accessibility_label("Next favorite")
-                                    .with_size(Size::XSmall),
-                            ),
-                    )
+                    .child(carousel_view)
             }))
             .into_any_element()
     }
@@ -992,6 +1037,24 @@ mod tests {
 
     fn ids(resolution: &TargetResolution) -> Vec<&str> {
         resolution.targets.iter().map(|s| s.session_id.as_str()).collect()
+    }
+
+    #[test]
+    fn favorites_layout_adapts_to_the_available_viewport_width() {
+        assert_eq!(favorites_layout(500., 10).0, 4);
+        assert_eq!(favorites_layout(900., 10).0, 7);
+        assert_eq!(favorites_layout(500., 2).0, 2);
+        assert_eq!(favorites_layout(80., 5).0, 1);
+        assert_eq!(favorites_layout(500., 0), (0, 1.));
+    }
+
+    #[test]
+    fn favorites_layout_accounts_for_item_gaps() {
+        let (count, basis) = favorites_layout(500., 4);
+        assert_eq!(count, 4);
+        let used_fraction = basis * count as f32;
+        let expected_fraction = (500. - FAVORITE_GAP * 3.) / 500.;
+        assert!((used_fraction - expected_fraction).abs() < 0.0001);
     }
 
     #[test]
