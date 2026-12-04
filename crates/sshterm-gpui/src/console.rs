@@ -11,12 +11,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::carousel::{
+    Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious, CarouselState,
+};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::{
-    div, px, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, px, relative, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     KeyBinding, KeyDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
@@ -178,6 +181,8 @@ pub struct ConsolePanel {
     pending_load: Option<ScriptDetail>,
     /// Favorites shown as quick-load buttons under the console.
     favorites: Vec<FavoriteScript>,
+    /// Carousel navigation state for the favorites row.
+    favorites_carousel: Entity<CarouselState>,
     loaded: Option<LoadedScript>,
     status: SharedString,
     status_error: bool,
@@ -206,6 +211,7 @@ impl ConsolePanel {
             Some("CommandConsole > Input"),
         )]);
         let favorites = script_store::favorites(&scripts).unwrap_or_default();
+        let favorites_carousel = cx.new(|_| CarouselState::new(favorites.len()));
         let mut this = Self {
             workspace,
             sessions,
@@ -218,6 +224,7 @@ impl ConsolePanel {
             pending: None,
             pending_load: None,
             favorites,
+            favorites_carousel,
             loaded: None,
             status: SharedString::default(),
             status_error: false,
@@ -395,11 +402,16 @@ impl ConsolePanel {
 
     /// The library may have changed elsewhere; reload the quick-access row.
     pub fn refresh_favorites(&mut self, cx: &mut Context<Self>) {
-        let was_empty = self.favorites.is_empty();
+        let previous_count = self.favorites.len();
         self.favorites = script_store::favorites(&self.scripts).unwrap_or_default();
-        if was_empty != self.favorites.is_empty() {
+        if previous_count != self.favorites.len() {
+            let count = self.favorites.len();
+            self.favorites_carousel = cx.new(|_| CarouselState::new(count));
+        }
+        if previous_count == 0 || self.favorites.is_empty() || previous_count != self.favorites.len() {
             self.refresh_layout(cx);
         }
+        cx.notify();
     }
 
     pub fn set_loaded(&mut self, loaded: LoadedScript) {
@@ -903,37 +915,62 @@ impl Render for ConsolePanel {
                     .child(right),
             )
             .children((!self.favorites.is_empty()).then(|| {
-                let mut row = h_flex()
-                    .w_full()
-                    .h(px(FAVORITES_HEIGHT))
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .pb(px(16.))
-                    .overflow_x_scrollbar()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().text_size(px(11.)).text_color(theme.warning).child("★"));
-                for (ix, favorite) in self.favorites.iter().enumerate() {
+                let carousel = self.favorites_carousel.clone();
+                let items = self.favorites.iter().enumerate().map(|(ix, favorite)| {
                     let id = favorite.id.clone();
                     let tip = if favorite.folder_path.is_empty() {
                         favorite.name.clone()
                     } else {
                         format!("{} / {}", favorite.folder_path, favorite.name)
                     };
-                    row = row.child(
-                        Button::new(("console-favorite", ix))
-                            .ghost()
-                            .xsmall()
-                            .label(favorite.name.clone())
-                            .tooltip(tip)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.use_favorite(id.clone(), window, cx);
-                            })),
-                    );
-                }
-                row
+                    CarouselItem::new(("console-favorite", ix), ix, &carousel)
+                        .flex_basis(relative(1. / 5.))
+                        .child(
+                            Button::new(("console-favorite-button", ix))
+                                .ghost()
+                                .xsmall()
+                                .w_full()
+                                .label(favorite.name.clone())
+                                .tooltip(tip)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.use_favorite(id.clone(), window, cx);
+                                })),
+                        )
+                });
+                h_flex()
+                    .w_full()
+                    .h(px(FAVORITES_HEIGHT))
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().text_size(px(11.)).text_color(theme.warning).child("★"))
+                    .child(
+                        Carousel::new("console-favorites-carousel", &self.favorites_carousel)
+                            .flex_1()
+                            .min_w_0()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                CarouselPrevious::new(&self.favorites_carousel)
+                                    .accessibility_label("Previous favorite")
+                                    .xsmall(),
+                            )
+                            .child(
+                                CarouselContent::new(&self.favorites_carousel)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .children(items),
+                            )
+                            .child(
+                                CarouselNext::new(&self.favorites_carousel)
+                                    .accessibility_label("Next favorite")
+                                    .xsmall(),
+                            ),
+                    )
             }))
             .into_any_element()
     }
