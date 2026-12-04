@@ -168,6 +168,18 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Continue a scrollbar drag even after the pointer leaves the narrow
+        // scrollbar strip; the terminal view remains the drag target.
+        if self.scrollbar_drag_grab.is_some()
+            && event.pressed_button == Some(MouseButton::Left)
+        {
+            if let Some(bounds) = self.last_bounds {
+                let y: f32 = (event.position.y - bounds.origin.y).into();
+                self.set_scrollbar_from_y(y, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if !self.is_selecting {
             return;
         }
@@ -177,6 +189,32 @@ impl TerminalView {
             self.is_selecting = false;
             return;
         }
+        // Dragging a selection to the top or bottom edge should scroll the
+        // scrollback, just like native terminal widgets. Use the edge zone
+        // rather than requiring the pointer to leave the view: GPUI continues
+        // delivering mouse-move events while the left button is held.
+        if let Some(bounds) = self.last_bounds {
+            let y: f32 = (event.position.y - bounds.origin.y).into();
+            let height: f32 = bounds.size.height.into();
+            const EDGE: f32 = 18.0;
+            let (direction, edge_distance) = if y < EDGE {
+                (Some(1), EDGE - y)
+            } else if y > height - EDGE {
+                (Some(-1), y - (height - EDGE))
+            } else {
+                (None, 0.0)
+            };
+            if let Some(direction) = direction {
+                // Accelerate as the pointer moves farther into or beyond the
+                // edge zone: 3 lines at the inner edge, about 8 at the view
+                // boundary, and up to 20 when dragging well outside it.
+                let lines = (3 + (edge_distance / 4.0).ceil() as i32).clamp(3, 20);
+                self.scroll(Scroll::Delta(direction * lines), cx);
+            }
+        }
+
+        // Resolve the grid point after scrolling so the selection endpoint
+        // tracks the newly exposed rows, not the previous viewport.
         if let Some((point, side)) = self.grid_point(event.position) {
             if let Some(selection) = self.term.lock().selection.as_mut() {
                 selection.update(point, side);
@@ -193,6 +231,10 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         if event.button != MouseButton::Left {
+            return;
+        }
+        if self.scrollbar_drag_grab.take().is_some() {
+            cx.stop_propagation();
             return;
         }
         // A dock drag ends on this mouse-up; swallowing it here would keep
