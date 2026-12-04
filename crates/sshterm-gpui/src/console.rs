@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::carousel::{
-    Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious, CarouselState,
+    Carousel, CarouselContent, CarouselItem, CarouselState,
 };
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Size, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::{
@@ -972,52 +972,57 @@ impl Render for ConsolePanel {
                                 })),
                         )
                 });
-                let mut carousel_view =
+                let previous_state = self.favorites_carousel.clone();
+                let next_state = self.favorites_carousel.clone();
+                let previous = Button::new("console-favorites-previous")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronLeft)
+                    .tooltip("Previous favorite")
+                    .on_click(move |_, _, cx| {
+                        previous_state.update(cx, |state, cx| state.select_previous(cx));
+                    });
+                let next = Button::new("console-favorites-next")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronRight)
+                    .tooltip("Next favorite")
+                    .on_click(move |_, _, cx| {
+                        next_state.update(cx, |state, cx| state.select_next(cx));
+                    });
+                let carousel_view =
                     Carousel::new("console-favorites-carousel", &self.favorites_carousel)
                         .flex_1()
                         .min_w_0()
-                        .flex_row()
-                        .items_center()
-                        .gap_1();
-                carousel_view = carousel_view.child(
-                    CarouselPrevious::new(&self.favorites_carousel)
-                        .accessibility_label("Previous favorite")
-                        .with_size(Size::XSmall),
-                );
-                carousel_view = carousel_view.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .on_children_prepainted(cx.processor(|this, bounds: Vec<Bounds<Pixels>>, _, cx| {
-                            let Some(viewport) = bounds.first() else {
-                                return;
-                            };
-                            let width = f32::from(viewport.size.width);
-                            let (visible_count, item_basis) =
-                                favorites_layout(width, this.favorites.len());
-                            if (this.favorites_viewport_width - width).abs() > 0.5
-                                || this.favorites_visible_count != visible_count
-                                || (this.favorites_item_basis - item_basis).abs() > 0.001
-                            {
-                                this.favorites_viewport_width = width;
-                                this.favorites_visible_count = visible_count;
-                                this.favorites_item_basis = item_basis;
-                                cx.notify();
-                            }
-                        }))
                         .child(
-                            CarouselContent::new(&self.favorites_carousel)
+                            div()
                                 .w_full()
                                 .min_w_0()
-                                .gap_1()
-                                .children(items),
-                        ),
-                );
-                carousel_view = carousel_view.child(
-                    CarouselNext::new(&self.favorites_carousel)
-                        .accessibility_label("Next favorite")
-                        .with_size(Size::XSmall),
-                );
+                                .on_children_prepainted(cx.processor(|this, bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                    let Some(viewport) = bounds.first() else {
+                                        return;
+                                    };
+                                    let width = f32::from(viewport.size.width);
+                                    let (visible_count, item_basis) =
+                                        favorites_layout(width, this.favorites.len());
+                                    if (this.favorites_viewport_width - width).abs() > 0.5
+                                        || this.favorites_visible_count != visible_count
+                                        || (this.favorites_item_basis - item_basis).abs() > 0.001
+                                    {
+                                        this.favorites_viewport_width = width;
+                                        this.favorites_visible_count = visible_count;
+                                        this.favorites_item_basis = item_basis;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(
+                                    CarouselContent::new(&self.favorites_carousel)
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .children(items),
+                                ),
+                        );
                 h_flex()
                     .w_full()
                     .h(px(FAVORITES_HEIGHT))
@@ -1028,7 +1033,9 @@ impl Render for ConsolePanel {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(div().text_size(px(11.)).text_color(theme.warning).child("★"))
+                    .child(previous)
                     .child(carousel_view)
+                    .child(next)
             }))
             .into_any_element()
     }
