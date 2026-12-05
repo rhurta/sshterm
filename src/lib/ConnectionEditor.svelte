@@ -107,6 +107,7 @@
   let newTunnelKind = $state<"local" | "remote" | "dynamic">("local");
   let tunnelBind = $state("127.0.0.1:15432");
   let tunnelDestination = $state("127.0.0.1:5432");
+  let tunnelDescription = $state("");
 
   /** Suggested listen/destination endpoints for each forward type. */
   function tunnelDefaults(kind: "local" | "remote" | "dynamic") {
@@ -128,9 +129,10 @@
       return;
     }
     const tunnel: Tunnel = dynamic
-      ? { kind: "dynamic", bind: tunnelBind.trim(), enabled: true }
-      : { kind: newTunnelKind as "local" | "remote", bind: tunnelBind.trim(), dest: tunnelDestination.trim(), enabled: true };
+      ? { kind: "dynamic", bind: tunnelBind.trim(), description: tunnelDescription.trim(), enabled: true }
+      : { kind: newTunnelKind as "local" | "remote", bind: tunnelBind.trim(), dest: tunnelDestination.trim(), description: tunnelDescription.trim(), enabled: true };
     form.tunnels = [...form.tunnels, tunnel];
+    tunnelDescription = "";
     resetTunnelDefaults();
     validation = "";
   }
@@ -147,6 +149,12 @@
   function toggleTunnel(index: number) {
     form.tunnels = form.tunnels.map((tunnel, i) =>
       i === index ? { ...tunnel, enabled: !tunnel.enabled } : tunnel,
+    );
+  }
+
+  function setTunnelDescription(index: number, description: string) {
+    form.tunnels = form.tunnels.map((tunnel, i) =>
+      i === index ? { ...tunnel, description } : tunnel,
     );
   }
 
@@ -479,6 +487,12 @@
                   <span class="hint">{t("editor.tunnel.bind")}: {tunnel.bind}</span>
                   <span class="hint">{t("editor.tunnel.destination")}: {tunnel.dest}</span>
                 {/if}
+                <input
+                  value={tunnel.description ?? ""}
+                  aria-label={t("editor.tunnel.description")}
+                  placeholder={t("editor.tunnel.description")}
+                  oninput={(event) => setTunnelDescription(index, event.currentTarget.value)}
+                />
               </div>
               <button
                 type="button"
@@ -514,6 +528,10 @@
           <input bind:value={tunnelDestination} placeholder="127.0.0.1:5432" autocomplete="off" spellcheck="false" />
         </label>
       {/if}
+      <label>
+        {t("editor.tunnel.description")}
+        <input bind:value={tunnelDescription} autocomplete="off" />
+      </label>
       <p class="hint">{tunnelHint(newTunnelKind)}</p>
       <button type="button" class="add-tunnel" onclick={addTunnel}>{t("editor.tunnel.add")}</button>
     {/if}

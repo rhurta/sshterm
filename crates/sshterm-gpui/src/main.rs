@@ -21,6 +21,7 @@ mod sftp_panel;
 mod terminal_panel;
 mod terminal_session;
 mod theme;
+mod tunnel_manager;
 #[cfg(windows)]
 mod tray;
 mod workspace;
@@ -31,6 +32,7 @@ use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::{AppContext as _, TitlebarOptions, px, size};
 use sshterm_core::config::{Config, WindowBackdrop};
 use sshterm_core::session::SessionManager;
+use sshterm_core::tunnel::TunnelManager;
 use sshterm_core::{crash, paths};
 use workspace::Workspace;
 
@@ -55,6 +57,8 @@ fn main() {
     let shutdown_sessions = Arc::clone(&sessions);
     let sftp = Arc::new(sshterm_core::sftp::SftpManager::default());
     let shutdown_sftp = Arc::clone(&sftp);
+    let tunnels = Arc::new(TunnelManager::default());
+    let shutdown_tunnels = Arc::clone(&tunnels);
     let rt_handle = rt.handle().clone();
 
     gpui_kit::application()
@@ -98,7 +102,9 @@ fn main() {
                             }
                         }
                     });
-                    cx.new(|cx| Workspace::new(window, cx, config, rt_handle, sessions, sftp))
+                    cx.new(|cx| {
+                        Workspace::new(window, cx, config, rt_handle, sessions, sftp, tunnels)
+                    })
                 })
                 .expect("failed to open the main window");
             #[cfg(windows)]
@@ -116,5 +122,6 @@ fn main() {
     rt.block_on(async {
         let _ = shutdown_sessions.close_all().await;
         let _ = shutdown_sftp.close_all().await;
+        shutdown_tunnels.close_all();
     });
 }

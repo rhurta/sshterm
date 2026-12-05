@@ -960,10 +960,29 @@ fn connection_view(data: &VaultData, conn: &Connection) -> ConnectionView {
     ));
 
     for (index, tunnel) in conn.tunnels.iter().enumerate() {
-        let (value, enabled) = match tunnel {
-            Tunnel::Local { bind, dest, enabled } => (format!("Local {bind} → {dest}"), *enabled),
-            Tunnel::Remote { bind, dest, enabled } => (format!("Remote {bind} → {dest}"), *enabled),
-            Tunnel::Dynamic { bind, enabled } => (format!("SOCKS {bind}"), *enabled),
+        let (value, description, enabled) = match tunnel {
+            Tunnel::Local {
+                bind,
+                dest,
+                description,
+                enabled,
+            } => (format!("Local {bind} → {dest}"), description, *enabled),
+            Tunnel::Remote {
+                bind,
+                dest,
+                description,
+                enabled,
+            } => (format!("Remote {bind} → {dest}"), description, *enabled),
+            Tunnel::Dynamic {
+                bind,
+                description,
+                enabled,
+            } => (format!("SOCKS {bind}"), description, *enabled),
+        };
+        let value = if description.is_empty() {
+            value
+        } else {
+            format!("{value} · {description}")
         };
         rows.push(PropertyRow::read_only(
             format!("Forward {}", index + 1),
@@ -1572,10 +1591,12 @@ mod tests {
                     Tunnel::Local {
                         bind: "127.0.0.1:8080".into(),
                         dest: "web:80".into(),
+                        description: String::new(),
                         enabled: true,
                     },
                     Tunnel::Dynamic {
                         bind: "127.0.0.1:1080".into(),
+                        description: String::new(),
                         enabled: false,
                     },
                 ],

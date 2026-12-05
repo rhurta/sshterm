@@ -64,9 +64,9 @@ export type Auth =
   | { type: "agent" };
 
 export type Tunnel =
-  | { kind: "local"; bind: string; dest: string; enabled: boolean }
-  | { kind: "remote"; bind: string; dest: string; enabled: boolean }
-  | { kind: "dynamic"; bind: string; enabled: boolean };
+  | { kind: "local"; bind: string; dest: string; description?: string; enabled: boolean }
+  | { kind: "remote"; bind: string; dest: string; description?: string; enabled: boolean }
+  | { kind: "dynamic"; bind: string; description?: string; enabled: boolean };
 
 /** Runtime-only tunnel status returned by tunnel_list and tunnel:status. */
 export type TunnelLifecycle = "starting" | "active" | "stopping" | "stopped" | "failed";
@@ -160,6 +160,7 @@ export interface ConnectionSummary {
   jump: string[];
   jump_disabled: string[];
   tunnel_count: number;
+  tunnels: Tunnel[];
   /** Whether the saved connection is protected from broadcast by default. */
   protected: boolean;
   /** Effective identity color, inherited from the nearest colored folder. */

@@ -131,6 +131,7 @@ struct TunnelRow {
     kind: Rc<Cell<u8>>,
     bind: Entity<InputState>,
     dest: Entity<InputState>,
+    description: Entity<InputState>,
     enabled: Rc<Cell<bool>>,
 }
 
@@ -394,25 +395,35 @@ fn build_dialog(
                     conn.tunnels
                         .iter()
                         .map(|tunnel| {
-                            let (kind, bind, dest, enabled) = match tunnel {
+                            let (kind, bind, dest, description, enabled) = match tunnel {
                                 Tunnel::Local {
                                     bind,
                                     dest,
+                                    description,
                                     enabled,
-                                } => (0, bind, dest, *enabled),
+                                } => (0, bind, dest, description, *enabled),
                                 Tunnel::Remote {
                                     bind,
                                     dest,
+                                    description,
                                     enabled,
-                                } => (1, bind, dest, *enabled),
-                                Tunnel::Dynamic { bind, enabled } => {
-                                    (2, bind, &String::new(), *enabled)
-                                }
+                                } => (1, bind, dest, description, *enabled),
+                                Tunnel::Dynamic {
+                                    bind,
+                                    description,
+                                    enabled,
+                                } => (2, bind, &String::new(), description, *enabled),
                             };
                             TunnelRow {
                                 kind: Rc::new(Cell::new(kind)),
                                 bind: input(window, cx, "127.0.0.1:8080", bind.clone()),
                                 dest: input(window, cx, "host:port", dest.clone()),
+                                description: input(
+                                    window,
+                                    cx,
+                                    "Description (optional)",
+                                    description.clone(),
+                                ),
                                 enabled: Rc::new(Cell::new(enabled)),
                             }
                         })
@@ -917,7 +928,8 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                         .when(current_kind != 2, |this| {
                             this.child(div().flex_1().child(Input::new(&row.dest)))
                         }),
-                ),
+                )
+                .child(div().child(Input::new(&row.description))),
         );
     }
     drop(tunnels);
@@ -948,6 +960,7 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                             kind: Rc::new(Cell::new(value)),
                             bind: input(window, cx, "127.0.0.1:8080", String::new()),
                             dest: input(window, cx, "host:port", String::new()),
+                            description: input(window, cx, "Description (optional)", String::new()),
                             enabled: Rc::new(Cell::new(true)),
                         });
                         refresh(&editor, cx);
@@ -1142,6 +1155,7 @@ fn save(
     for row in editor.tunnels.borrow().iter() {
         let bind = row.bind.read(cx).value().trim().to_string();
         let dest = row.dest.read(cx).value().trim().to_string();
+        let description = row.description.read(cx).value().trim().to_string();
         let enabled = row.enabled.get();
         if bind.is_empty() || (row.kind.get() != 2 && dest.is_empty()) {
             return fail(
@@ -1155,14 +1169,20 @@ fn save(
             0 => Tunnel::Local {
                 bind,
                 dest,
+                description,
                 enabled,
             },
             1 => Tunnel::Remote {
                 bind,
                 dest,
+                description,
                 enabled,
             },
-            _ => Tunnel::Dynamic { bind, enabled },
+            _ => Tunnel::Dynamic {
+                bind,
+                description,
+                enabled,
+            },
         });
     }
     let jumps = editor.jumps.borrow();

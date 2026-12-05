@@ -17,5 +17,6 @@ pub mod session;
 pub mod sftp;
 pub mod store;
 pub mod transport;
+pub mod tunnel;
 pub mod vault;
 pub mod vault_service;

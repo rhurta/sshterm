@@ -91,17 +91,23 @@ pub enum Tunnel {
     Local {
         bind: String,
         dest: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
         #[serde(default = "default_enabled")]
         enabled: bool,
     },
     Remote {
         bind: String,
         dest: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
         #[serde(default = "default_enabled")]
         enabled: bool,
     },
     Dynamic {
         bind: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
         #[serde(default = "default_enabled")]
         enabled: bool,
     },
@@ -459,7 +465,7 @@ mod tests {
             "jump": ["bastion"],
             "tunnels": [
                 { "kind": "local", "bind": "127.0.0.1:15432", "dest": "db:5432" },
-                { "kind": "remote", "bind": "18080", "dest": "web:8080" }
+                { "kind": "remote", "bind": "18080", "dest": "web:8080", "description": "Web admin" }
             ]
         }"#;
         let connection: Connection = serde_json::from_str(raw).unwrap();
@@ -471,11 +477,12 @@ mod tests {
         ));
         assert!(matches!(
             connection.tunnels.get(1),
-            Some(Tunnel::Remote { enabled: true, .. })
+            Some(Tunnel::Remote { enabled: true, description, .. }) if description == "Web admin"
         ));
 
         let saved = serde_json::to_value(&connection).unwrap();
         assert_eq!(saved["tunnels"][0]["enabled"], true);
+        assert_eq!(saved["tunnels"][1]["description"], "Web admin");
         assert_eq!(saved["jump_disabled"], serde_json::json!([]));
     }
 

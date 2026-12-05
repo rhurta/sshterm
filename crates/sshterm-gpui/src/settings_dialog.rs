@@ -299,7 +299,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 |config, value| config.app_behavior.stop_tunnels_on_lock = value,
             ));
             rows.push(hint(
-                "Independent tunnel processes are not supported yet; session-bound forwards stop with their terminal session.",
+                "Independent tunnel processes run separately from terminal sessions.",
                 cx,
             ));
         }

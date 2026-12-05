@@ -58,10 +58,12 @@ console, are not run by this job.
 - `transport/openssh.rs` — builds the `ssh.exe` command line, generates the
   per-session `-F` config (ProxyJump hops, known-hosts with spaces), spawns
   via `portable-pty`, askpass wiring. Also contains an independent-tunnel API
-  (`build_tunnel_command` / `spawn_tunnel_process`) that is **currently dead
-  code**: in the GPUI app forwards ride the session's ssh command
-  (`-L/-R/-D` + `ExitOnForwardFailure=yes`), there is no separate tunnel
-  process or title-bar tunnel status yet.
+  (`build_tunnel_command` / `spawn_tunnel_process`) for application-owned
+  tunnel processes. Session forwards ride the session's ssh command
+  (`-L/-R/-D` + `ExitOnForwardFailure=yes`); independent forwards are managed
+  by `TunnelManager` and exposed in the GPUI Tunnel Manager/title-bar status.
+  The manager shows saved descriptions and endpoints for enabled and disabled
+  forwards; only enabled forwards are sent to OpenSSH.
 - `sftp.rs`, `local_fs.rs` — ported from the Tauri backend (M2); drive the
   GPUI SFTP dual-pane panel (`sftp_panel.rs`).
 - `highlight.rs` — TOML rule sets → compiled `Matcher` (regex cache). Limits:
@@ -248,11 +250,14 @@ run-extend comparison; when spans overlap, later rules win
 
 ### Forwarding
 
-Forwards are appended to the session ssh command (`-L/-R/-D`) with
-`ExitOnForwardFailure=yes`, so a failed bind kills the session with a visible
-error instead of silently continuing. Verified live: `127.0.0.1:8080`
+Session-bound forwards are appended to the session ssh command (`-L/-R/-D`)
+with `ExitOnForwardFailure=yes`, so a failed bind kills the session with a
+visible error instead of silently continuing. Verified live: `127.0.0.1:8080`
 LISTENING owned by the ssh child, HTTP request forwarded through the remote
-box. Independent tunnels (no session) are not wired in the GPUI app yet.
+box. Independent tunnels (no terminal session) are managed separately: the
+Tunnel Manager lists all saved forwards, including disabled ones, and shows
+their descriptions, endpoints and runtime states. Only enabled forwards start;
+stopping releases the SSH process and allows a later restart.
 
 ### Drag & drop / tiling
 
@@ -383,15 +388,14 @@ Local modifications to vendored code are listed in the
 
 - Settings: English/Spanish localization across GPUI screens and expanded
   terminal diagnostics (buffer and redraw events). Independent-tunnel shutdown
-  on vault lock depends on porting the independent tunnel manager.
+  on vault lock remains pending the vault-lock action.
 - Workspace / connection management: connection import/export flows and WSL
   distribution discovery/selection. **Correction:** GPUI import/export dialogs
   and connection-tree header actions are now implemented; manual parity and
   round-trip verification remain tracked in the parity test plan/checklist.
-- Tunnels / application shell: independent tunnel manager and lifecycle status,
-  title-bar tunnel status, and confirmation of native window size/position
-  persistence. The separate-password scripts-library unlock path is also
-  unported.
+- Tunnels / application shell: live SSH verification of independent tunnel
+  start/stop and confirmation of native window size/position persistence remain.
+  The separate-password scripts-library unlock path is also unported.
 - See the [Tauri parity checklist](./gpui-tauri-parity-checklist.md) for the
   complete pending list and agreed implementation order.
 - The old Svelte app's docs (`docs/*.md`, `.agents/skills/sshterm-ui-design`)

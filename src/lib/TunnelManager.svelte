@@ -23,7 +23,7 @@
   let loading = $state(true);
   let statusEventVersions: Record<string, number> = {};
 
-  const configured = $derived(connections.filter((connection) => connection.tunnel_count > 0));
+  const configured = $derived(connections.filter((connection) => connection.tunnels.length > 0));
   const filtered = $derived.by(() => {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return configured;
@@ -36,6 +36,7 @@
     item.status === "starting" || item.status === "active" || item.status === "stopping",
   ));
   const canStartAll = $derived(configured.some((connection) => {
+    if (connection.tunnel_count === 0) return false;
     const status = statuses[connection.id]?.status;
     return status !== "starting" && status !== "active" && status !== "stopping";
   }));
@@ -138,7 +139,7 @@
     bulkBusy = true;
     error = "";
     try {
-      for (const connection of configured) {
+      for (const connection of configured.filter((item) => item.tunnel_count > 0)) {
         const status = statuses[connection.id]?.status;
         if (status === "starting" || status === "active" || status === "stopping") continue;
         try {
@@ -248,7 +249,7 @@
                 {statusLabel(connection.id)}
               </span>
               <div class="actions">
-                <button class="primary" disabled={busy[connection.id] || bulkBusy || isRunning(connection.id)} onclick={() => start(connection)}>
+                <button class="primary" title={connection.tunnel_count === 0 ? t("tunnels.noEnabled") : undefined} disabled={busy[connection.id] || bulkBusy || isRunning(connection.id) || connection.tunnel_count === 0} onclick={() => start(connection)}>
                   {t("tunnels.start")}
                 </button>
                 <button class="ghost" disabled={busy[connection.id] || bulkBusy || !isRunning(connection.id)} onclick={() => stop(connection)}>
@@ -261,22 +262,26 @@
             </div>
 
             <div class="forwards">
-              {#if tunnel}
-                {#each tunnel.forwards as forward (forward.index)}
+              {#each connection.tunnels as forward, index (index)}
+                {@const runtimeForward = tunnel?.forwards.find((item) => item.index === index)}
+                {@const kind = forward.kind}
+                {@const destination = forward.kind === "dynamic" ? null : forward.dest}
                   <div class="forward">
-                    <span class="kind">{t(`editor.tunnel.${forward.kind}`)}</span>
-                    <code>{forward.bind}{forward.destination ? ` → ${forward.destination}` : ""}</code>
-                    <span class="forward-status" class:active={forward.status === "active"} class:failed={forward.status === "failed"}>
-                      {t(`tunnels.forwardStatus.${forward.status}`)}
+                    <span class="kind">{t(`editor.tunnel.${kind}`)}</span>
+                    <code>{forward.bind}{destination ? ` → ${destination}` : ""}</code>
+                    <span class="forward-status" class:active={runtimeForward?.status === "active"} class:failed={runtimeForward?.status === "failed"}>
+                      {forward.enabled
+                        ? runtimeForward
+                          ? t(`tunnels.forwardStatus.${runtimeForward.status}`)
+                          : t("tunnels.forwardStatus.stopped")
+                        : t("editor.disabled")}
                     </span>
-                    {#if forward.error}<span class="forward-error">{forward.error}</span>{/if}
+                    {#if forward.description}<span class="forward-description">{forward.description}</span>{/if}
+                    {#if runtimeForward?.error}<span class="forward-error">{runtimeForward.error}</span>{/if}
                   </div>
-                {/each}
-                {#if tunnel.error}
-                  <p class="tunnel-error">{tunnel.error}</p>
-                {/if}
-              {:else}
-                <p class="hint">{t("tunnels.notStarted", { count: connection.tunnel_count })}</p>
+              {/each}
+              {#if tunnel?.error}
+                <p class="tunnel-error">{tunnel.error}</p>
               {/if}
             </div>
           </article>
@@ -327,6 +332,7 @@
   .forward-status.active { color:#78bfa5; }
   .forward-status.failed,.forward-error,.tunnel-error { color:var(--danger); }
   .forward-error { grid-column:2 / -1; overflow-wrap:anywhere; font-size: var(--ui-font-meta); }
+  .forward-description { grid-column:2 / -1; color:var(--muted); overflow-wrap:anywhere; }
   .tunnel-error { margin:0; padding-top:.2rem; overflow-wrap:anywhere; font-size: var(--ui-font-meta); }
   .error { margin:0; padding:.5rem .6rem; color:var(--danger); background:var(--danger-bg); border-radius:4px; font-size: var(--ui-font-control); white-space:pre-wrap; overflow-wrap:anywhere; }
   .foot { justify-content:space-between; padding-top:.45rem; border-top:1px solid var(--border); }

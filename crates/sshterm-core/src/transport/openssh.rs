@@ -282,7 +282,7 @@ fn build_command_mode(
 /// Starts a non-interactive OpenSSH process for independent tunnels.
 /// The caller owns the returned child and must retain the askpass server for
 /// the process lifetime. A generated jump config is returned for cleanup.
-pub(crate) fn spawn_tunnel_process(
+pub fn spawn_tunnel_process(
     cfg: &SshConfig,
     askpass: Option<&AskpassServer>,
 ) -> Result<(std::process::Child, Option<PathBuf>), TransportError> {

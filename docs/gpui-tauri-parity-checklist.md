@@ -25,9 +25,9 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 - [ ] Expand GPUI diagnostic coverage to match Tauri's terminal lifecycle,
   buffer, and redraw events. Session start/end and PTY resize request/result
   events are logged when enabled; terminal text and IDs are excluded.
-- [ ] Make “Stop independent tunnels when locking the vault” effective once
-  independent tunnel processes are ported; GPUI currently only supports
-  forwards tied to terminal sessions.
+- [ ] When vault locking is implemented, honor “Stop independent tunnels when
+  locking the vault” and stop independent tunnel processes before dropping the
+  vault.
 - [x] Port the global highlight-rule tester. It lists available rule sets,
   tests sample text, and reports invalid rule sets; rule editing remains
   through the portable TOML files.
@@ -66,10 +66,14 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 
 ## Tunnels and application shell
 
-- [ ] Port the independent tunnel manager, including per-forward lifecycle
-  status and start/stop controls.
-- [ ] Show live tunnel status in the title bar and expose the tunnel manager
+- [x] Port the independent tunnel manager, including per-forward lifecycle
+  status and start/stop controls. Tunnel descriptions are saved with
+  backward-compatible defaults; the manager shows every configured forward, including
+  disabled ones, with its description and endpoints. Start uses enabled forwards
+  only, and stop completes the process lifecycle so the connection can restart.
+- [x] Show live tunnel status in the title bar and expose the tunnel manager
   from the shell.
+- [ ] Verify local, reverse and SOCKS tunnel start/stop against live SSH servers.
 - [ ] Persist and restore native window size and position if this remains part
   of the Tauri experience; confirm desired GPUI behavior before implementation.
 
@@ -82,16 +86,17 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 ## Agreed implementation order
 
 1. **Finish settings gaps:** add English/Spanish localization and complete
-   terminal diagnostic coverage. Stop-independent-tunnels-on-lock depends on
-   the independent tunnel manager.
+   terminal diagnostic coverage. Stop-independent-tunnels-on-lock remains
+   dependent on implementing vault locking.
 2. **Apply connection colors:** show identity colors beside tabs and in
    terminal backgrounds, with readable contrast and correct opacity behavior.
 3. **Workspace and connection management:** add the selected-connection
    properties pane; import/export flows are implemented, with manual parity
    verification remaining; add WSL distribution selection.
-4. **Tunnels and application shell:** port the independent tunnel manager and
-   lifecycle status, expose live tunnel status in the title bar, and confirm
-   whether native window size/position persistence is required.
+
+Independent tunnel management and title-bar status are implemented; live SSH
+verification remains open. Confirm whether native window size/position
+persistence is required.
 
 ## Settings already working in GPUI
 

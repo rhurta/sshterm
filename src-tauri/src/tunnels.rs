@@ -165,6 +165,19 @@ fn resolve_tunnel(vault: &Vault, connection_id: &str) -> Result<ResolvedTunnel, 
 
     let program = paths::ssh_program().map_err(str::to_string)?;
     let jump_names = hops.iter().map(|hop| hop.name.clone()).collect::<Vec<_>>();
+    let forward_indices = conn
+        .tunnels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, tunnel)| {
+            let enabled = match tunnel {
+                crate::vault::Tunnel::Local { enabled, .. }
+                | crate::vault::Tunnel::Remote { enabled, .. }
+                | crate::vault::Tunnel::Dynamic { enabled, .. } => *enabled,
+            };
+            enabled.then_some(index)
+        })
+        .collect::<Vec<_>>();
     let config = SshConfig {
         program,
         askpass_program: paths::askpass_program(),
@@ -198,7 +211,11 @@ fn resolve_tunnel(vault: &Vault, connection_id: &str) -> Result<ResolvedTunnel, 
             user: conn.user,
             jump_names,
             status: TunnelLifecycle::Starting,
-            forwards: forwards.iter().enumerate().map(|(index, forward)| forward_info(index, forward)).collect(),
+            forwards: forwards
+                .iter()
+                .zip(forward_indices)
+                .map(|(forward, index)| forward_info(index, forward))
+                .collect(),
             error: None,
             started_at: now_seconds(),
         },

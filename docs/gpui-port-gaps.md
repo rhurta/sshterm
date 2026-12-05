@@ -39,7 +39,8 @@ whole process lifetime, and vault-lock-dependent behavior cannot run.
 - [ ] Decide and document session handling on lock: current Svelte behavior stops
       tunnels per `stop_tunnels_on_lock` and keeps the UI shell; GPUI must choose
       whether open terminals are killed or kept (they hold vault-held credentials).
-- [ ] Make "Stop independent tunnels when locking the vault" meaningful once 1.2/2.4 land.
+- [ ] When vault locking is implemented, honor `stop_tunnels_on_lock` and stop
+      independent tunnel processes before dropping the vault.
 - [ ] Verify: unlock → open a session → Lock → session gone, lock screen shown →
       unlock again works without restart.
 
@@ -48,22 +49,19 @@ Reference: Tauri title-bar Lock button, `src/lib/TitleBar.svelte:191`; lock flow
 
 ### 1.2 Independent tunnel manager + title-bar status — `P1`/`P2`
 
-Only session-bound forwarding is wired (`-L/-R/-D` on the terminal's `ssh`
-command). The independent tunnel process API in core is dead code, and the Tauri
-lifecycle/status manager was not ported.
+Independent tunnel processes now use one non-interactive `ssh -N` process per
+connection, with start/stop/stop-all controls, a GPUI manager and title-bar
+indicator. The manager lists every configured forward, including disabled ones,
+and shows each forward's description, endpoint and runtime state. Descriptions
+are saved with the tunnel and remain optional for existing vault entries.
 
-- [ ] Port the tunnel lifecycle (`src-tauri/src/tunnels.rs`): one non-interactive
-      `ssh -N` process per saved connection grouping its enabled forwards; states
-      Starting/Active/Stopping/Stopped/Failed; per-forward status and errors.
-- [ ] Wire the existing core helpers: `build_tunnel_command` and
-      `spawn_tunnel_process` (`crates/sshterm-core/src/transport/openssh.rs:170,285`).
-- [ ] Add start / stop / stop-all controls and a Tunnel Manager reachable from the
-      connections side (Svelte: `src/lib/TunnelManager.svelte`).
-- [ ] Show a live tunnel indicator in the GPUI title bar (Svelte:
-      `TitleBar.svelte:176-186`), visible while the vault is locked if tunnels run.
-- [ ] Stop tunnel process trees on app exit (Svelte uses `taskkill /T /F` on Windows).
-- [ ] Verify: local/reverse/SOCKS forwards start, report Active, stop cleanly, and
-      restart without overlapping the prior process.
+- [x] Port the independent tunnel lifecycle and wire the core OpenSSH process
+      helpers.
+- [x] Add start / stop / stop-all controls and the Tunnel Manager.
+- [x] Show the running tunnel count in the GPUI title bar.
+- [x] Stop tunnel process trees on app exit and report stopped state after a
+      process is taken by the stop path.
+- [ ] Verify local/reverse/SOCKS start and stop against live SSH servers.
 
 ### 1.3 Pane keyboard navigation — `P1` — ✅ done
 
@@ -289,10 +287,9 @@ Not Tauri parity — they are still-open roadmap work.
 3. **Jump-route tab indicator (1.6)** — small parity win.
 4. **Per-tab protection toggle (1.4)** and **tab context menu (1.5)**.
 5. **Import/export (2.3)** and **WSL picker (2.4)** — core is already done.
-6. **Independent tunnel manager (1.2)** — largest remaining item.
-7. **Localization (2.1)** and **diagnostic coverage (2.2)**.
-8. **Window geometry (2.6)** — after a scope decision.
-9. **M9/M10 items (section 4)** as the roadmap dictates.
+6. **Localization (2.1)** and **diagnostic coverage (2.2)**.
+7. **Window geometry (2.6)** — after a scope decision.
+8. **M9/M10 items (section 4)** as the roadmap dictates.
 
 ---
 

@@ -29,6 +29,7 @@ pub struct ConnectionSummary {
     /// Configured jump IDs currently disabled by the user.
     pub jump_disabled: Vec<String>,
     pub tunnel_count: usize,
+    pub tunnels: Vec<Tunnel>,
     pub protected: bool,
     pub identity_color: Option<String>,
 }
@@ -48,6 +49,7 @@ impl From<&Connection> for ConnectionSummary {
                 | Tunnel::Remote { enabled, .. }
                 | Tunnel::Dynamic { enabled, .. } => *enabled,
             }).count(),
+            tunnels: c.tunnels.clone(),
             protected: c.protected,
             identity_color: c.identity_color.clone(),
         }
@@ -240,7 +242,7 @@ fn normalize_tunnels(tunnels: &mut [Tunnel]) -> Result<(), &'static str> {
     let mut listeners = std::collections::HashSet::<(&str, String)>::new();
     for tunnel in tunnels {
         match tunnel {
-            Tunnel::Local { bind, dest, enabled } => {
+            Tunnel::Local { bind, dest, enabled, .. } => {
                 if !*enabled {
                     continue;
                 }
@@ -250,7 +252,7 @@ fn normalize_tunnels(tunnels: &mut [Tunnel]) -> Result<(), &'static str> {
                     return Err("tunnel_duplicate_listener");
                 }
             }
-            Tunnel::Dynamic { bind, enabled } => {
+            Tunnel::Dynamic { bind, enabled, .. } => {
                 if !*enabled {
                     continue;
                 }
@@ -260,7 +262,7 @@ fn normalize_tunnels(tunnels: &mut [Tunnel]) -> Result<(), &'static str> {
                     return Err("tunnel_duplicate_listener");
                 }
             }
-            Tunnel::Remote { bind, dest, enabled } => {
+            Tunnel::Remote { bind, dest, enabled, .. } => {
                 if !*enabled {
                     continue;
                 }
@@ -554,13 +556,13 @@ fn serialize_ssh_config(data: &VaultData) -> (String, usize) {
                 continue;
             }
             match tunnel {
-                Tunnel::Local { bind, dest, enabled: true } => {
+                Tunnel::Local { bind, dest, enabled: true, .. } => {
                     let _ = writeln!(output, "    LocalForward {bind} {dest}");
                 }
-                Tunnel::Remote { bind, dest, enabled: true } => {
+                Tunnel::Remote { bind, dest, enabled: true, .. } => {
                     let _ = writeln!(output, "    RemoteForward {bind} {dest}");
                 }
-                Tunnel::Dynamic { bind, enabled: true } => {
+                Tunnel::Dynamic { bind, enabled: true, .. } => {
                     let _ = writeln!(output, "    DynamicForward {bind}");
                 }
                 _ => {}
@@ -831,6 +833,7 @@ mod tests {
                 tunnels: vec![Tunnel::Local {
                     bind: "15432".into(),
                     dest: "db.internal:5432".into(),
+                    description: String::new(),
                     enabled: true,
                 }],
                 protected: true,
@@ -885,10 +888,10 @@ mod tests {
                 keepalive_secs: 15,
                 jump: vec!["bastion".into()],
                 tunnels: vec![
-                    Tunnel::Local { bind: "127.0.0.1:15432".into(), dest: "db.internal:5432".into(), enabled: true },
-                    Tunnel::Remote { bind: "18080".into(), dest: "127.0.0.1:8080".into(), enabled: true },
-                    Tunnel::Dynamic { bind: "1080".into(), enabled: true },
-                    Tunnel::Local { bind: "15433".into(), dest: "db.internal:5432".into(), enabled: false },
+                    Tunnel::Local { bind: "127.0.0.1:15432".into(), dest: "db.internal:5432".into(), description: String::new(), enabled: true },
+                    Tunnel::Remote { bind: "18080".into(), dest: "127.0.0.1:8080".into(), description: String::new(), enabled: true },
+                    Tunnel::Dynamic { bind: "1080".into(), description: String::new(), enabled: true },
+                    Tunnel::Local { bind: "15433".into(), dest: "db.internal:5432".into(), description: String::new(), enabled: false },
                 ],
                 ..Connection::default()
             },
@@ -970,14 +973,14 @@ mod tests {
             host: "server".into(),
             user: "user".into(),
             tunnels: vec![
-                Tunnel::Local { bind: "127.0.0.1:015432".into(), dest: "db.internal:5432".into(), enabled: true },
-                Tunnel::Remote { bind: "18080".into(), dest: "[::1]:8080".into(), enabled: true },
+                Tunnel::Local { bind: "127.0.0.1:015432".into(), dest: "db.internal:5432".into(), description: String::new(), enabled: true },
+                Tunnel::Remote { bind: "18080".into(), dest: "[::1]:8080".into(), description: String::new(), enabled: true },
             ],
             ..Connection::default()
         }).unwrap();
         assert_eq!(connection.tunnels, vec![
-            Tunnel::Local { bind: "127.0.0.1:15432".into(), dest: "db.internal:5432".into(), enabled: true },
-            Tunnel::Remote { bind: "18080".into(), dest: "[::1]:8080".into(), enabled: true },
+            Tunnel::Local { bind: "127.0.0.1:15432".into(), dest: "db.internal:5432".into(), description: String::new(), enabled: true },
+            Tunnel::Remote { bind: "18080".into(), dest: "[::1]:8080".into(), description: String::new(), enabled: true },
         ]);
         let forwards = resolve_forwards(&connection.tunnels).unwrap();
         assert_eq!(forwards[0], PortForward::Local {
@@ -996,11 +999,13 @@ mod tests {
             Tunnel::Local {
                 bind: "127.0.0.1:15432".into(),
                 dest: "db.internal:5432".into(),
+                description: String::new(),
                 enabled: false,
             },
             Tunnel::Remote {
                 bind: "18080".into(),
                 dest: "127.0.0.1:8080".into(),
+                description: String::new(),
                 enabled: true,
             },
         ];
@@ -1014,8 +1019,8 @@ mod tests {
     #[test]
     fn dynamic_tunnel_is_normalized_and_resolved_to_a_socks_forward() {
         let mut tunnels = vec![
-            Tunnel::Dynamic { bind: " 1080 ".into(), enabled: true },
-            Tunnel::Dynamic { bind: "[::1]:1081".into(), enabled: true },
+            Tunnel::Dynamic { bind: " 1080 ".into(), description: String::new(), enabled: true },
+            Tunnel::Dynamic { bind: "[::1]:1081".into(), description: String::new(), enabled: true },
         ];
         normalize_tunnels(&mut tunnels).unwrap();
         let forwards = resolve_forwards(&tunnels).unwrap();
@@ -1030,18 +1035,18 @@ mod tests {
     #[test]
     fn dynamic_tunnel_rejects_bad_endpoints_and_clashes_with_local_listeners() {
         for bind in ["", "0", "host:", "-oProxyCommand=x:1", "a b:1", "70000"] {
-            let tunnels = vec![Tunnel::Dynamic { bind: bind.into(), enabled: true }];
+            let tunnels = vec![Tunnel::Dynamic { bind: bind.into(), description: String::new(), enabled: true }];
             assert_eq!(resolve_forwards(&tunnels).unwrap_err(), "tunnel_bad_endpoint", "{bind:?}");
         }
         let clash = vec![
-            Tunnel::Local { bind: "127.0.0.1:1080".into(), dest: "db:5432".into(), enabled: true },
-            Tunnel::Dynamic { bind: "127.0.0.1:1080".into(), enabled: true },
+            Tunnel::Local { bind: "127.0.0.1:1080".into(), dest: "db:5432".into(), description: String::new(), enabled: true },
+            Tunnel::Dynamic { bind: "127.0.0.1:1080".into(), description: String::new(), enabled: true },
         ];
         assert_eq!(resolve_forwards(&clash).unwrap_err(), "tunnel_duplicate_listener");
         // A reverse forward listens on the server, so the same port is fine.
         let ok = vec![
-            Tunnel::Remote { bind: "1080".into(), dest: "127.0.0.1:80".into(), enabled: true },
-            Tunnel::Dynamic { bind: "1080".into(), enabled: true },
+            Tunnel::Remote { bind: "1080".into(), dest: "127.0.0.1:80".into(), description: String::new(), enabled: true },
+            Tunnel::Dynamic { bind: "1080".into(), description: String::new(), enabled: true },
         ];
         assert_eq!(resolve_forwards(&ok).unwrap().len(), 2);
     }
@@ -1056,10 +1061,12 @@ mod tests {
                 Tunnel::Local {
                     bind: "not-a-port".into(),
                     dest: "".into(),
+                    description: String::new(),
                     enabled: false,
                 },
                 Tunnel::Dynamic {
                     bind: "127.0.0.1:1080".into(),
+                    description: String::new(),
                     enabled: false,
                 },
             ],
@@ -1078,11 +1085,13 @@ mod tests {
                 Tunnel::Local {
                     bind: "127.0.0.1:15432".into(),
                     dest: "db-old:5432".into(),
+                    description: String::new(),
                     enabled: false,
                 },
                 Tunnel::Local {
                     bind: "127.0.0.1:15432".into(),
                     dest: "db-new:5432".into(),
+                    description: String::new(),
                     enabled: true,
                 },
             ],
@@ -1095,7 +1104,7 @@ mod tests {
     fn rejects_invalid_or_duplicate_tunnel_listeners() {
         let invalid = normalize(Connection {
             id: "bad".into(), host: "server".into(), user: "user".into(),
-            tunnels: vec![Tunnel::Local { bind: "127.0.0.1:0".into(), dest: "db:5432".into(), enabled: true }],
+            tunnels: vec![Tunnel::Local { bind: "127.0.0.1:0".into(), dest: "db:5432".into(), description: String::new(), enabled: true }],
             ..Connection::default()
         });
         assert_eq!(invalid.unwrap_err(), "tunnel_bad_endpoint");
@@ -1103,8 +1112,8 @@ mod tests {
         let duplicate = normalize(Connection {
             id: "duplicate".into(), host: "server".into(), user: "user".into(),
             tunnels: vec![
-                Tunnel::Local { bind: "127.0.0.1:15432".into(), dest: "db1:5432".into(), enabled: true },
-                Tunnel::Local { bind: "127.0.0.1:15432".into(), dest: "db2:5432".into(), enabled: true },
+                Tunnel::Local { bind: "127.0.0.1:15432".into(), dest: "db1:5432".into(), description: String::new(), enabled: true },
+                Tunnel::Local { bind: "127.0.0.1:15432".into(), dest: "db2:5432".into(), description: String::new(), enabled: true },
             ],
             ..Connection::default()
         });
@@ -1189,12 +1198,24 @@ mod tests {
             user: "u".into(),
             auth: Auth::Password { password: "secret".into() },
             protected: true,
+            tunnels: vec![Tunnel::Local {
+                bind: "127.0.0.1:15432".into(),
+                dest: "db.internal:5432".into(),
+                description: "Database".into(),
+                enabled: false,
+            }],
             ..Connection::default()
         });
         let json = serde_json::to_string(&summary).unwrap();
         assert!(!json.contains("secret"));
         assert!(!json.contains("password"));
         assert!(summary.protected);
+        assert_eq!(summary.tunnel_count, 0);
+        assert_eq!(summary.tunnels.len(), 1);
+        assert!(matches!(
+            &summary.tunnels[0],
+            Tunnel::Local { enabled: false, description, .. } if description == "Database"
+        ));
     }
 
     #[test]

@@ -25,6 +25,7 @@ use sshterm_core::config::{AppTheme, Config, WindowBackdrop};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
 use sshterm_core::session::{self, SessionManager};
 use sshterm_core::sftp::{self, SftpManager};
+use sshterm_core::tunnel::TunnelManager;
 use sshterm_core::vault_service::{self, VaultState};
 use sshterm_core::{paths, store};
 use sshterm_terminal::{AppSettings, TerminalExited};
@@ -43,6 +44,7 @@ use crate::sftp_panel::SftpPanel;
 use crate::terminal_panel::{EmptyPanel, TerminalPanel};
 use crate::terminal_session::{SessionIo, pump};
 use crate::theme::{self, terminal_theme};
+use crate::tunnel_manager;
 
 gpui_kit::actions!(
     sshterm,
@@ -140,6 +142,7 @@ pub struct Workspace {
     scripts: Arc<ScriptsState>,
     sessions: Arc<SessionManager>,
     sftp: Arc<SftpManager>,
+    tunnels: Arc<TunnelManager>,
     config: Config,
     active_backdrop: WindowBackdrop,
     term_settings: AppSettings,
@@ -251,6 +254,7 @@ impl Workspace {
         rt: Handle,
         sessions: Arc<SessionManager>,
         sftp: Arc<SftpManager>,
+        tunnels: Arc<TunnelManager>,
     ) -> Self {
         let vault = Arc::new(VaultState::default());
         let scripts = Arc::new(ScriptsState(std::sync::Mutex::new(ScriptsLibrary::Closed)));
@@ -273,6 +277,7 @@ impl Workspace {
             scripts,
             sessions,
             sftp,
+            tunnels,
             active_backdrop,
             term_settings,
             config,
@@ -1820,6 +1825,21 @@ impl Render for Workspace {
                 .ok()
                 .flatten();
         let theme_workspace = cx.entity().downgrade();
+        let running_tunnels = self
+            .tunnels
+            .list()
+            .into_iter()
+            .filter(|status| {
+                matches!(
+                    status.status,
+                    sshterm_core::tunnel::TunnelLifecycle::Starting
+                        | sshterm_core::tunnel::TunnelLifecycle::Active
+                        | sshterm_core::tunnel::TunnelLifecycle::Stopping
+                )
+            })
+            .count();
+        let tunnel_vault = Arc::clone(&self.vault);
+        let tunnel_manager = Arc::clone(&self.tunnels);
         let settings_workspace = cx.entity().downgrade();
         let settings_button = Button::new("settings")
             .ghost()
@@ -1888,28 +1908,52 @@ impl Render for Workspace {
                             ),
                     )
                     .child(
-                        h_flex().items_center().gap_1().px_2().child(
-                            Button::new("theme-selector")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Palette)
-                                .label(theme::theme_label(current_theme))
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for option in theme::ALL_THEMES {
-                                        let workspace = theme_workspace.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(theme::theme_label(option))
-                                                .checked(option == current_theme)
-                                                .on_click(move |_, window, cx| {
-                                                    let _ = workspace.update(cx, |ws, cx| {
-                                                        ws.set_theme(option, window, cx);
-                                                    });
-                                                }),
-                                        );
-                                    }
-                                    menu
-                                }),
-                        ),
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .when(running_tunnels > 0, |this| {
+                                let vault = Arc::clone(&tunnel_vault);
+                                let manager = Arc::clone(&tunnel_manager);
+                                this.child(
+                                    Button::new("title-tunnels")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::SquareTerminal)
+                                        .label(format!("{} tunnel(s)", running_tunnels))
+                                        .tooltip("Open Tunnel Manager")
+                                        .on_click(move |_, window, cx| {
+                                            tunnel_manager::open(
+                                                window,
+                                                cx,
+                                                vault.clone(),
+                                                manager.clone(),
+                                            );
+                                        }),
+                                )
+                            })
+                            .child(
+                                Button::new("theme-selector")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Palette)
+                                    .label(theme::theme_label(current_theme))
+                                    .dropdown_menu(move |mut menu, _, _| {
+                                        for option in theme::ALL_THEMES {
+                                            let workspace = theme_workspace.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new(theme::theme_label(option))
+                                                    .checked(option == current_theme)
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = workspace.update(cx, |ws, cx| {
+                                                            ws.set_theme(option, window, cx);
+                                                        });
+                                                    }),
+                                            );
+                                        }
+                                        menu
+                                    }),
+                            ),
                     ),
             );
 
@@ -2004,6 +2048,18 @@ impl Render for Workspace {
         let split_right_workspace = cx.entity().downgrade();
         let split_down_workspace = cx.entity().downgrade();
         toolbar = toolbar
+            .child({
+                let vault = Arc::clone(&tunnel_vault);
+                let manager = Arc::clone(&tunnel_manager);
+                Button::new("open-tunnels")
+                    .ghost()
+                    .small()
+                    .icon(IconName::SquareTerminal)
+                    .tooltip("Tunnel Manager")
+                    .on_click(move |_, window, cx| {
+                        tunnel_manager::open(window, cx, vault.clone(), manager.clone());
+                    })
+            })
             .child(
                 Button::new("split-right")
                     .ghost()

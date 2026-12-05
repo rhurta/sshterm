@@ -29,6 +29,12 @@ Plain values are edited in the grid itself: type in the field and press Enter or
 
 With no connection selected, the pane displays its empty state. Loading and retrieval errors are shown in the pane rather than silently presenting stale values.
 
+The independent Tunnel Manager lists every configured forward, including
+disabled forwards, with its description and bind/destination details. Starting
+uses only enabled forwards. Each connection groups its independent forwards in
+one SSH process; stopping updates the per-forward state and releases the process
+so the connection can be restarted.
+
 ## Connection and folder identity colors
 
 Connections and folders can have an optional identity color configured from the
