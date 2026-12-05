@@ -583,6 +583,12 @@ impl Workspace {
         connection_dialog::open(window, cx, Arc::clone(&self.vault), weak);
     }
 
+    /// Header action: create a folder under the current selection (or root).
+    pub fn create_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        crate::connection_tree::create_folder_dialog(&self.vault, &weak, window, cx);
+    }
+
     fn toggle_tree(&mut self, cx: &mut Context<Self>) {
         self.config.workspace_panels.tree_visible = !self.config.workspace_panels.tree_visible;
         self.save_config();
@@ -691,6 +697,7 @@ impl Workspace {
                 cx,
                 Arc::clone(&self.vault),
                 workspace.clone(),
+                self.rt.clone(),
                 self.config.workspace_panels.expanded_folders.clone(),
             )
         });

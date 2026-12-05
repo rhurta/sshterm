@@ -1,0 +1,269 @@
+//! Export connections from the vault.
+//!
+//! Mirrors the Svelte `ExportDialog`: choose JSON (full decrypted payload —
+//! **plaintext secrets**) or an OpenSSH client config (no secrets), pick a
+//! destination with the native save chooser, and write through
+//! `sshterm_core::store::{conn_export, conn_export_ssh_config}`.
+
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::dialog::{Dialog, DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, Sizable as _, WindowExt, h_flex, v_flex};
+use gpui_kit::{
+    App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString, Styled,
+    WeakEntity, Window, div, px,
+};
+use sshterm_core::store;
+use sshterm_core::vault_service::{self, VaultState};
+use tokio::runtime::Handle;
+
+use crate::file_picker;
+use crate::theme::opaque_surface;
+
+const FORMATS: [(&str, &str); 2] = [
+    ("json", "JSON (all settings, including passwords in plain text)"),
+    ("ssh_config", "OpenSSH client config (no passwords or keys)"),
+];
+
+pub fn open(
+    window: &mut Window,
+    cx: &mut App,
+    vault: Arc<VaultState>,
+    _workspace: WeakEntity<crate::workspace::Workspace>,
+    rt: Handle,
+) {
+    let dialog = cx.new(|cx| ExportDialog::new(cx, vault, rt));
+    window.open_dialog(cx, move |dialog_in, window, cx| {
+        dialog.update(cx, |this, cx| this.view(dialog_in, window, cx))
+    });
+}
+
+struct ExportDialog {
+    vault: Arc<VaultState>,
+    rt: Handle,
+    format: &'static str,
+    result: Option<store::ExportReport>,
+    exported_format: Option<&'static str>,
+    error: Option<SharedString>,
+    busy: bool,
+}
+
+impl ExportDialog {
+    fn new(cx: &mut Context<Self>, vault: Arc<VaultState>, rt: Handle) -> Self {
+        let _ = cx;
+        Self {
+            vault,
+            rt,
+            format: "json",
+            result: None,
+            exported_format: None,
+            error: None,
+            busy: false,
+        }
+    }
+
+    fn set_format(&mut self, format: &'static str, cx: &mut Context<Self>) {
+        if self.format == format {
+            return;
+        }
+        self.format = format;
+        self.result = None;
+        self.exported_format = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    /// Open the native save chooser, then write on the worker.
+    fn begin_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (suggested, extensions) = if self.format == "json" {
+            ("sshterm-connections.json".to_string(), vec!["json".to_string()])
+        } else {
+            (String::new(), Vec::new())
+        };
+        let rt = self.rt.clone();
+        let vault = Arc::clone(&self.vault);
+        let format = self.format;
+        let weak = cx.entity().downgrade();
+        file_picker::save(
+            window,
+            cx,
+            rt.clone(),
+            "Export connections".to_string(),
+            suggested,
+            extensions,
+            move |_window, cx, path| {
+                let vault = Arc::clone(&vault);
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                if let Some(this) = weak.upgrade() {
+                    this.update(cx, |this, cx| {
+                        this.busy = true;
+                        this.error = None;
+                        cx.notify();
+                    });
+                }
+                rt.spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || {
+                        let guard = vault_service::lock_state(&vault);
+                        let Some(vault) = guard.as_ref() else {
+                            return Err("locked".to_string());
+                        };
+                        if format == "json" {
+                            store::conn_export(vault, &path)
+                        } else {
+                            store::conn_export_ssh_config(vault, &path)
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("export_failed".into()));
+                    let _ = tx.send(result);
+                });
+                let weak = weak.clone();
+                cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+                    let result = rx.await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.busy = false;
+                        match result {
+                            Ok(Ok(report)) => {
+                                this.result = Some(report);
+                                this.exported_format = Some(format);
+                            }
+                            Ok(Err(code)) => this.error = Some(explain(&code).into()),
+                            Err(_) => this.error = Some("The export was cancelled.".into()),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            },
+        );
+    }
+
+    fn view(&mut self, dialog: Dialog, _window: &mut Window, cx: &mut Context<Self>) -> Dialog {
+        let theme = cx.theme().clone();
+        let busy = self.busy;
+        let weak_format = cx.entity().downgrade();
+        let weak_export = cx.entity().downgrade();
+
+        let current_label = FORMATS
+            .iter()
+            .find(|(value, _)| *value == self.format)
+            .map(|(_, label)| *label)
+            .unwrap_or("JSON");
+
+        let mut body = v_flex().gap_3().p_1().child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .w(px(52.))
+                        .child("Format"),
+                )
+                .child(
+                    DropdownButton::new("export-format")
+                        .button(Button::new("export-format-button").small().label(current_label))
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for (value, label) in FORMATS {
+                                let weak_format = weak_format.clone();
+                                menu = menu.item(PopupMenuItem::new(label).on_click(
+                                    move |_, _, cx| {
+                                        let _ = weak_format.update(cx, |this, cx| {
+                                            this.set_format(value, cx)
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                ),
+        );
+
+        body = body.child(
+            div()
+                .text_size(px(12.))
+                .text_color(if self.format == "json" {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                })
+                .child(if self.format == "json" {
+                    "The JSON export is plain text and includes every saved password. Store it somewhere private."
+                } else {
+                    "The OpenSSH config omits passwords and private-key contents; it is safe to share."
+                }),
+        );
+
+        if let Some(error) = self.error.clone() {
+            body = body.child(div().text_size(px(12.)).text_color(theme.danger).child(error));
+        }
+
+        if let Some(report) = &self.result {
+            let note = if self.exported_format == Some("json") {
+                " (plain-text JSON)"
+            } else {
+                " (OpenSSH config)"
+            };
+            body = body.child(
+                v_flex()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .child(format!(
+                        "Exported {} connection(s){}{}.",
+                        report.connections,
+                        note,
+                        if report.skipped > 0 {
+                            format!("; {} skipped", report.skipped)
+                        } else {
+                            String::new()
+                        }
+                    )),
+            );
+        }
+
+        dialog
+            .title("Export connections")
+            .bg(opaque_surface(theme.popover))
+            .width(px(560.))
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().trigger(|button| button.label("Close")))
+                    .child(DialogAction::new().child(
+                        Button::new("export-run")
+                            .small()
+                            .primary()
+                            .icon(IconName::FolderOpen)
+                            .label("Choose file…")
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| {
+                                let _ = weak_export.update(cx, |this, cx| {
+                                    this.begin_export(window, cx)
+                                });
+                            }),
+                    )),
+            )
+            .child(body)
+    }
+}
+
+impl Render for ExportDialog {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+fn explain(code: &str) -> String {
+    match code {
+        "locked" => "Unlock the vault first.".into(),
+        "bad_export_path" => "Choose a valid export file path.".into(),
+        "io_error" => "Could not write the export file.".into(),
+        "serialize_error" => "Could not serialize the connection data.".into(),
+        other => format!("Export failed ({other})."),
+    }
+}

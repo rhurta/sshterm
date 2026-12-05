@@ -73,6 +73,7 @@ fn parse_hex(color: &str) -> Option<Hsla> {
 pub struct ConnectionTree {
     vault: Arc<VaultState>,
     workspace: WeakEntity<Workspace>,
+    rt: tokio::runtime::Handle,
     search: Entity<InputState>,
     tree_state: Entity<TreeState>,
     expanded: BTreeMap<String, bool>,
@@ -95,6 +96,7 @@ impl ConnectionTree {
         cx: &mut Context<Self>,
         vault: Arc<VaultState>,
         workspace: WeakEntity<Workspace>,
+        rt: tokio::runtime::Handle,
         expanded: BTreeMap<String, bool>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
@@ -102,6 +104,7 @@ impl ConnectionTree {
         let mut this = Self {
             vault,
             workspace,
+            rt,
             search,
             tree_state,
             expanded,
@@ -494,14 +497,23 @@ fn duplicate(
     }
 }
 
+/// Header action entry: create a folder at the tree root.
+pub(crate) fn create_folder_dialog(
+    vault: &Arc<VaultState>,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    new_folder(vault, workspace, window, cx, None);
+}
+
 fn new_folder(
     vault: &Arc<VaultState>,
     workspace: &WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut App,
     parent: Option<String>,
-) {
-    let vault = Arc::clone(vault);
+) {    let vault = Arc::clone(vault);
     let workspace = workspace.clone();
     prompt_dialog(
         window,
@@ -634,8 +646,92 @@ impl Render for ConnectionTree {
         let root_vault = Arc::clone(&self.vault);
         let root_workspace = self.workspace.clone();
         let menu_meta = self.meta.clone();
-        let button_workspace = self.workspace.clone();
         let click_gate = self.click_gate.clone();
+        // Header actions: create connection / folder, import, export.
+        let new_conn_workspace = self.workspace.clone();
+        let new_folder_workspace = self.workspace.clone();
+        let import_workspace = self.workspace.clone();
+        let import_vault = Arc::clone(&self.vault);
+        let import_rt = self.rt.clone();
+        let export_workspace = self.workspace.clone();
+        let export_vault = Arc::clone(&self.vault);
+        let export_rt = self.rt.clone();
+        let header = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .h(px(40.))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Connections"),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("tree-new-connection")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .tooltip("New connection")
+                            .on_click(move |_, window, cx| {
+                                let _ = new_conn_workspace.update(cx, |ws, cx| {
+                                    ws.open_connection_dialog(window, cx)
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new("tree-new-folder")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Folder)
+                            .tooltip("New folder")
+                            .on_click(move |_, window, cx| {
+                                let _ = new_folder_workspace.update(cx, |ws, cx| {
+                                    ws.create_folder(window, cx)
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new("tree-import")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowDown)
+                            .tooltip("Import connections")
+                            .on_click(move |_, window, cx| {
+                                crate::import_dialog::open(
+                                    window,
+                                    cx,
+                                    Arc::clone(&import_vault),
+                                    import_workspace.clone(),
+                                    import_rt.clone(),
+                                );
+                            }),
+                    )
+                    .child(
+                        Button::new("tree-export")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .tooltip("Export connections")
+                            .on_click(move |_, window, cx| {
+                                crate::export_dialog::open(
+                                    window,
+                                    cx,
+                                    Arc::clone(&export_vault),
+                                    export_workspace.clone(),
+                                    export_rt.clone(),
+                                );
+                            }),
+                    ),
+            );
+
         let meta = self.meta.clone();
         let live = self
             .workspace
@@ -651,6 +747,7 @@ impl Render for ConnectionTree {
             .bg(theme.secondary)
             .border_r_1()
             .border_color(theme.border)
+            .child(header)
             .child(
                 div().p_2().child(
                     Input::new(&self.search)
@@ -1043,19 +1140,5 @@ impl Render for ConnectionTree {
                     })
                     .into_any_element()
             })
-            .child(
-                div().p_2().border_t_1().border_color(theme.border).child(
-                    Button::new("new-connection")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label("New connection")
-                        .on_click(move |_, window, cx| {
-                            let _ = button_workspace.update(cx, |ws, cx| {
-                                ws.open_connection_dialog(window, cx);
-                            });
-                        }),
-                ),
-            )
     }
 }

@@ -7,8 +7,10 @@ mod connection_tree;
 mod console;
 #[cfg(debug_assertions)]
 mod dev_unlock;
+mod export_dialog;
 mod file_picker;
 mod highlight_dialog;
+mod import_dialog;
 mod lock_screen;
 mod pane_nav;
 mod properties_panel;

@@ -54,6 +54,55 @@ fn pick(start: &str) -> Option<String> {
         .and_then(|path| path.to_str().map(str::to_string))
 }
 
+/// Open the system **save** chooser with a suggested file name (and optional
+/// extension filters) and hand the chosen path to `on_pick`. Cancelling does
+/// nothing. Used by the vault export dialog.
+pub fn save(
+    window: &mut Window,
+    cx: &mut App,
+    rt: Handle,
+    title: String,
+    suggested_name: String,
+    extensions: Vec<String>,
+    on_pick: impl Fn(&mut Window, &mut App, String) + 'static,
+) {
+    let handle = window.window_handle();
+    let on_pick = std::rc::Rc::new(on_pick);
+    let (tx, rx) = oneshot::channel();
+    rt.spawn(async move {
+        let picked = tokio::task::spawn_blocking(move || {
+            pick_save(&title, &suggested_name, &extensions)
+        })
+        .await
+        .ok()
+        .flatten();
+        let _ = tx.send(picked);
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let Ok(Some(path)) = rx.await else {
+            return;
+        };
+        cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| on_pick(window, cx, path.clone()));
+        });
+    })
+    .detach();
+}
+
+fn pick_save(title: &str, suggested_name: &str, extensions: &[String]) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if !suggested_name.trim().is_empty() {
+        dialog = dialog.set_file_name(suggested_name.trim());
+    }
+    let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
+    if !extensions.is_empty() {
+        dialog = dialog.add_filter("Files", &extensions);
+    }
+    dialog
+        .save_file()
+        .and_then(|path| path.to_str().map(str::to_string))
+}
+
 /// The folder the dialog opens in: the file's folder, the folder itself, or
 /// `None` for the platform default.
 fn start_directory(start: &str) -> Option<String> {
