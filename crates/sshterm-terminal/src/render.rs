@@ -156,26 +156,6 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_cell_metrics(window, cx);
 
-        // Keep selection and scrollbar drags alive even when the pointer leaves
-        // the terminal hitbox. Element-level mouse handlers stop receiving
-        // events outside their bounds, while window listeners continue to run.
-        let weak = cx.entity().downgrade();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase.capture() {
-                let _ = weak.update(cx, |view, cx| view.handle_mouse_move(event, window, cx));
-            }
-        });
-        let weak = cx.entity().downgrade();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-            if phase.capture() && event.button == MouseButton::Left {
-                let _ = weak.update(cx, |view, cx| {
-                    if view.is_selecting || view.scrollbar_drag_grab.is_some() {
-                        view.handle_mouse_up(event, window, cx);
-                    }
-                });
-            }
-        });
-
         // One consistent snapshot under a single lock: the PTY thread may be
         // parsing more output concurrently.
         let (buffer, selection, history, hovered_link) = {
@@ -369,7 +349,34 @@ impl Render for TerminalView {
                             });
                         }
                     },
-                    |_, _, _, _| {},
+                    {
+                        let weak = view.downgrade();
+                        // Window-level listeners may only be registered while
+                        // painting (not in `render`), and they must be
+                        // re-registered every frame. They keep selection and
+                        // scrollbar drags alive when the pointer leaves the
+                        // terminal hitbox, where element handlers go silent.
+                        move |_, _, window, _| {
+                            let w = weak.clone();
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                                if phase.capture() {
+                                    let _ = w.update(cx, |view, cx| {
+                                        view.handle_mouse_move(event, window, cx)
+                                    });
+                                }
+                            });
+                            let w = weak.clone();
+                            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                                if phase.capture() && event.button == MouseButton::Left {
+                                    let _ = w.update(cx, |view, cx| {
+                                        if view.is_selecting || view.scrollbar_drag_grab.is_some() {
+                                            view.handle_mouse_up(event, window, cx);
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    },
                 )
                 .absolute()
                 .size_full(),
