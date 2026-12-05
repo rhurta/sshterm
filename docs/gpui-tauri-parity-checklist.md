@@ -55,8 +55,12 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   color picker and a text Clear action. Jump chains and forwards stay in the
   editor behind Edit. Visibility persists in `config.toml` and the vertical
   toolbar toggles it.
-- [ ] Add connection import and export flows, including WinSSHTerm, PuTTY, and
-  OpenSSH config import, plus JSON and OpenSSH config export.
+- [x] Implement connection import/export in the GPUI connection-tree header.
+  Import supports OpenSSH config, PuTTY (Windows registry), and WinSSHTerm, with
+  preview and `skip`/`copy` duplicate handling. Export supports JSON (with an
+  explicit plaintext-secrets warning) and OpenSSH config (without passwords or
+  private-key contents), using native file choosers. **Manual parity/security
+  verification remains open**; see the test plan and `gpui-port-gaps.md` §2.3.
 - [ ] Add WSL distribution discovery and selection; GPUI currently opens the
   default WSL distribution.
 
@@ -83,7 +87,8 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 2. **Apply connection colors:** show identity colors beside tabs and in
    terminal backgrounds, with readable contrast and correct opacity behavior.
 3. **Workspace and connection management:** add the selected-connection
-   properties pane, import/export flows, and WSL distribution selection.
+   properties pane; import/export flows are implemented, with manual parity
+   verification remaining; add WSL distribution selection.
 4. **Tunnels and application shell:** port the independent tunnel manager and
    lifecycle status, expose live tunnel status in the title bar, and confirm
    whether native window size/position persistence is required.

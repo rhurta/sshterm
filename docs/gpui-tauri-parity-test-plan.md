@@ -29,7 +29,7 @@ code changes; restart the app for settings whose behavior is applied at startup.
 | Terminal diagnostics | Enable diagnostics, connect/disconnect, resize, produce scrolling output, and trigger redraws. Confirm lifecycle, buffer, and redraw events appear without terminal text or connection identifiers. |
 | Independent tunnels | Add local, remote, and dynamic forwards; start, stop, restart, and fail each. Confirm lifecycle status and title-bar status update, and locking behavior follows the stop-on-lock setting. |
 | Connection properties pane | Select a saved connection, search parameters, edit values inline, save/revert, and confirm validation, secret masking, focus, and persisted values. |
-| Import / export | Import WinSSHTerm, PuTTY, and OpenSSH config samples; test malformed and duplicate entries. Export JSON and OpenSSH config and verify round trips without exposing secrets unexpectedly. |
+| Import / export | From the connection-tree header, test OpenSSH config, PuTTY (Windows registry), and WinSSHTerm imports. Verify source selection/file-picker cancel, preview candidates/skips/warnings/notices, malformed input, duplicate `skip`/`copy` behavior, apply result, and vault persistence. Export JSON and OpenSSH config; verify native save-picker cancel, JSON's plaintext-secrets warning and round trip, and that OpenSSH output omits passwords/private-key contents. |
 | WSL selection | Discover multiple installed distributions, select each, open a shell, and verify the selected distribution persists. Cover no-distribution and discovery-error states. |
 | Separate scripts password | Unlock a scripts library protected with a password different from the vault password; cover wrong password, cancel, lock, and relaunch. |
 | Native window geometry | Resize and move the window, restart, and confirm dimensions and position restore within the visible desktop bounds, if this behavior remains in scope. |
@@ -41,6 +41,8 @@ code changes; restart the app for settings whose behavior is applied at startup.
 - Confirm settings and vault-backed changes persist after restarting the app.
 - Exercise the changed flows at minimum and maximum window sizes and in every
   supported theme.
+- For connection-tree header actions, verify icon-only buttons have usable
+  tooltips, keyboard focus/activation, and dialogs return focus appropriately.
 - Run the repository CI workflows and inspect failed jobs after implementation
   is complete; fix regressions and rerun affected workflows.
 

@@ -97,8 +97,19 @@ run-extend comparison; when spans overlap, later rules win
   of the vertical toolbar and is only rendered after the vault is unlocked.
 - `connection_tree.rs` — folders with counts, identity color dots, lock icons
   on protected rows, built-in **PowerShell** and **WSL** rows that cannot be
-  deleted, context menu (Connect, Edit…, Duplicate, New connection…, New
-  folder…, Rename…, Delete…).
+  deleted, and a 40 px header with icon-only **New connection**, **New folder**,
+  **Import**, and **Export** actions (tooltips describe each action). Row context
+  menus provide Connect, Edit…, Duplicate, New connection…, New folder…,
+  Rename…, and Delete.
+- `import_dialog.rs` / `export_dialog.rs` — connection-tree import/export flows
+  backed by `sshterm_core::store`. Import supports OpenSSH `~/.ssh/config`,
+  PuTTY's Windows registry, and WinSSHTerm `connections.xml`; it previews
+  candidates, skipped entries, warnings and notices before applying, with a
+  duplicate policy (`skip` or `copy`). Export writes either the full JSON
+  connection payload (including plaintext secrets, with an explicit warning) or
+  an OpenSSH client config (without passwords or private-key contents). Both
+  dialogs use the native file chooser; file parsing/writing runs off the UI
+  thread. `file_picker.rs` provides the native open/save chooser wrapper.
 - `properties_panel.rs` — selected connection or folder as a searchable,
   editable property/value grid: no node id, every saved parameter (name, host,
   port, user, auth method, keepalive, protection, terminal colors, SFTP port and
@@ -374,7 +385,9 @@ Local modifications to vendored code are listed in the
   terminal diagnostics (buffer and redraw events). Independent-tunnel shutdown
   on vault lock depends on porting the independent tunnel manager.
 - Workspace / connection management: connection import/export flows and WSL
-  distribution discovery/selection.
+  distribution discovery/selection. **Correction:** GPUI import/export dialogs
+  and connection-tree header actions are now implemented; manual parity and
+  round-trip verification remain tracked in the parity test plan/checklist.
 - Tunnels / application shell: independent tunnel manager and lifecycle status,
   title-bar tunnel status, and confirmation of native window size/position
   persistence. The separate-password scripts-library unlock path is also

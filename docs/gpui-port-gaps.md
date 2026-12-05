@@ -184,20 +184,27 @@ from `TerminalPane.svelte:112-174`.
 
 ### 2.3 Connection import / export — `P2`
 
-Fully implemented in core and **completely unused** by GPUI:
+The core import/export APIs and GPUI dialogs are implemented. The connection
+tree header now has icon-only New connection, New folder, Import, and Export
+actions. Import uses the native file chooser where a source file is needed,
+previews candidates/skips/warnings/notices before applying, and supports `skip`
+or `copy` duplicate handling. Sources are OpenSSH `~/.ssh/config`, PuTTY
+(Windows registry), and WinSSHTerm `connections.xml`. Export supports JSON (the
+full decrypted payload, including plaintext secrets, with a warning) and
+OpenSSH config (no passwords or private-key contents), using the native save
+chooser. Dialogs and file work are wired through GPUI and worker tasks.
+
+Manual parity, security-warning, malformed-input, and round-trip verification
+remain outstanding. The core APIs are:
 `store::import_preview` (`store/mod.rs:720`), `store::import_apply` (`:727`),
 `conn_export` (`:564`), `conn_export_ssh_config` (`:580`). Import parsers for
 `~/.ssh/config`, PuTTY, and WinSSHTerm are in `crates/sshterm-core/src/store/import/`.
 
-- [ ] Add an Import dialog: choose source → read-only preview (candidates, skips,
-      notices) → apply with `skip` / `copy` policy and optional parent folder.
-- [ ] Offer sources: `ssh_config`, `putty` (Windows), `winsshterm` (with file picker).
-- [ ] Add an Export dialog: choose JSON (full decrypted payload, warn about
-      plaintext secrets) or OpenSSH config (no secrets), native save dialog.
-- [ ] Surface the skipped/warning reasons already returned by core.
-- [ ] Entry points: connection-tree header or context menu (Svelte:
-      `ConnectionSidebar.svelte:246,310-319`).
 - [ ] Verify round-trip export→import and a malformed sample.
+- [ ] Manually verify each import source, skipped/warning reasons, duplicate
+      policy, source-file cancellation, and JSON's plaintext-secret warning.
+- [ ] Verify both export formats, save-dialog cancellation, JSON round-trip,
+      and that OpenSSH config contains no secrets.
 
 ### 2.4 WSL distribution selection — `P3` — ✅ code done, live check pending
 
