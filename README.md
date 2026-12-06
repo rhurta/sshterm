@@ -293,8 +293,10 @@ log_output = true
 log_mode   = "screen"   # "screen" | "raw"
 
 [app_behavior]
-stop_tunnels_on_lock = true
+stop_tunnels_on_lock = true          # GPUI settings show this as "Keep tunnels running on lock" (inverted)
 close_to_tray = false
+keep_sessions_open_on_lock = false   # GPUI only; keeping sessions open leaves credentials in memory
+keep_sftp_sessions_open_on_lock = false # GPUI only
 ```
 
 ## Security notes

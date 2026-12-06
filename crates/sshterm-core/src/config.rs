@@ -122,14 +122,33 @@ impl Default for WorkspacePanelSettings {
 #[serde(default)]
 pub struct AppBehaviorSettings {
     /// Stop independent SSH tunnel processes before locking the vault.
+    /// This stays the canonical persisted flag so both apps share one config key;
+    /// the settings UI offers it as "keep tunnels running on lock".
     pub stop_tunnels_on_lock: bool,
     /// Hide the main window instead of exiting when its close button is used.
     pub close_to_tray: bool,
+    /// Keep interactive terminal sessions running while the vault is locked.
+    pub keep_sessions_open_on_lock: bool,
+    /// Keep SFTP sessions running while the vault is locked.
+    pub keep_sftp_sessions_open_on_lock: bool,
 }
 
 impl Default for AppBehaviorSettings {
     fn default() -> Self {
-        Self { stop_tunnels_on_lock: true, close_to_tray: false }
+        Self {
+            stop_tunnels_on_lock: true,
+            close_to_tray: false,
+            keep_sessions_open_on_lock: false,
+            keep_sftp_sessions_open_on_lock: false,
+        }
+    }
+}
+
+impl AppBehaviorSettings {
+    /// Whether independent tunnels should survive a vault lock. The inverse of
+    /// the persisted `stop_tunnels_on_lock` flag.
+    pub fn keep_tunnels_on_lock(&self) -> bool {
+        !self.stop_tunnels_on_lock
     }
 }
 
@@ -450,16 +469,29 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("config.toml");
         fs::write(&path, "language = \"es\"\n").unwrap();
-        assert_eq!(Config::load(&path).app_behavior, AppBehaviorSettings::default());
+        assert_eq!(
+            Config::load(&path).app_behavior,
+            AppBehaviorSettings::default()
+        );
 
         let mut cfg = Config::load(&path);
         cfg.app_behavior.stop_tunnels_on_lock = false;
         cfg.app_behavior.close_to_tray = true;
+        cfg.app_behavior.keep_sessions_open_on_lock = true;
+        cfg.app_behavior.keep_sftp_sessions_open_on_lock = true;
         cfg.save(&path).unwrap();
-        assert_eq!(Config::load(&path).app_behavior, AppBehaviorSettings {
-            stop_tunnels_on_lock: false,
-            close_to_tray: true,
-        });
+        let loaded = Config::load(&path).app_behavior;
+        assert_eq!(
+            loaded,
+            AppBehaviorSettings {
+                stop_tunnels_on_lock: false,
+                close_to_tray: true,
+                keep_sessions_open_on_lock: true,
+                keep_sftp_sessions_open_on_lock: true,
+            }
+        );
+        assert!(loaded.keep_tunnels_on_lock());
+        assert!(!AppBehaviorSettings::default().keep_tunnels_on_lock());
     }
 
     #[test]

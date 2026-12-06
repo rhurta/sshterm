@@ -285,21 +285,68 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
 
     if section_matches(
         "Application behavior",
-        &["Stop independent tunnels", "Close to tray"],
+        &[
+            "Keep sessions open on lock",
+            "Keep tunnels running on lock",
+            "Keep SFTP sessions open on lock",
+            "Close to tray",
+        ],
         &query,
     ) {
         any = true;
         let mut rows = Vec::new();
-        if row_matches("Application behavior", "Stop independent tunnels", &query) {
+        if row_matches("Application behavior", "Keep sessions open on lock", &query) {
             rows.push(toggle_row(
                 state,
-                "settings-stop-tunnels",
-                "Stop independent tunnels when locking the vault",
-                state.borrow().config.app_behavior.stop_tunnels_on_lock,
-                |config, value| config.app_behavior.stop_tunnels_on_lock = value,
+                "settings-keep-sessions-on-lock",
+                "Keep terminal sessions open when locking the vault",
+                state
+                    .borrow()
+                    .config
+                    .app_behavior
+                    .keep_sessions_open_on_lock,
+                |config, value| config.app_behavior.keep_sessions_open_on_lock = value,
             ));
             rows.push(hint(
-                "Independent tunnel processes run separately from terminal sessions.",
+                "Open SSH shells stay connected while locked. Their credentials remain in memory until the sessions close.",
+                cx,
+            ));
+        }
+        if row_matches(
+            "Application behavior",
+            "Keep tunnels running on lock",
+            &query,
+        ) {
+            rows.push(toggle_row(
+                state,
+                "settings-keep-tunnels-on-lock",
+                "Keep independent tunnels running when locking the vault",
+                state.borrow().config.app_behavior.keep_tunnels_on_lock(),
+                |config, value| config.app_behavior.stop_tunnels_on_lock = !value,
+            ));
+            rows.push(hint(
+                "Independent tunnel processes and their askpass helpers stay in memory while the vault is locked.",
+                cx,
+            ));
+        }
+        if row_matches(
+            "Application behavior",
+            "Keep SFTP sessions open on lock",
+            &query,
+        ) {
+            rows.push(toggle_row(
+                state,
+                "settings-keep-sftp-on-lock",
+                "Keep SFTP sessions open when locking the vault",
+                state
+                    .borrow()
+                    .config
+                    .app_behavior
+                    .keep_sftp_sessions_open_on_lock,
+                |config, value| config.app_behavior.keep_sftp_sessions_open_on_lock = value,
+            ));
+            rows.push(hint(
+                "SFTP sessions keep their credentials in memory until they close.",
                 cx,
             ));
         }
@@ -792,5 +839,25 @@ mod tests {
         assert!(!section_matches("Diagnostics", &["Debug logging"], "copy"));
         assert!(row_matches("Terminal", "Copy on selection", "SELECTION"));
         assert!(!row_matches("Terminal", "Middle-click paste", "copy"));
+    }
+
+    #[test]
+    fn lock_options_are_searchable() {
+        let labels = [
+            "Keep sessions open on lock",
+            "Keep tunnels running on lock",
+            "Keep SFTP sessions open on lock",
+            "Close to tray",
+        ];
+        assert!(section_matches("Application behavior", &labels, "lock"));
+        for label in labels.iter().take(3) {
+            assert!(row_matches("Application behavior", label, "LOCK"));
+        }
+        assert!(!row_matches(
+            "Application behavior",
+            "Close to tray",
+            "lock"
+        ));
+        assert!(!section_matches("Diagnostics", &["Debug logging"], "lock"));
     }
 }

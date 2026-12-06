@@ -18,7 +18,8 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, WindowExt, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled,
     Subscription, WeakEntity, Window, div, px,
 };
 use sshterm_core::store::{self, tree::SearchHit};
@@ -58,6 +59,19 @@ struct RowMeta {
     // TreeItem::is_folder() only reports "has children", so empty folders
     // would render and behave like connection leaves without this flag.
     folder: bool,
+}
+
+/// A plain typed character should move focus to the search box. Modified
+/// keystrokes and navigation keys are left to the tree and the input.
+fn is_type_to_search_character(keystroke: &gpui_kit::Keystroke) -> bool {
+    let mods = &keystroke.modifiers;
+    if mods.control || mods.alt || mods.platform || mods.function {
+        return false;
+    }
+    let Some(character) = keystroke.key_char.as_deref() else {
+        return false;
+    };
+    character.chars().count() == 1 && !character.chars().any(char::is_control)
 }
 
 fn parse_hex(color: &str) -> Option<Hsla> {
@@ -661,7 +675,7 @@ impl Render for ConnectionTree {
             .justify_between()
             .gap_2()
             .px_3()
-            .h(px(40.))
+            .h(px(32.))
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -743,6 +757,42 @@ impl Render for ConnectionTree {
 
         v_flex()
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(
+                |this, event: &KeyDownEvent, window, cx| {
+                    let search_focused = this.search.read(cx).focus_handle(cx).is_focused(window);
+                    if search_focused {
+                        // Down leaves the search field and steps into the visible
+                        // tree; once the tree has focus its own arrow bindings
+                        // take over navigation.
+                        if event.keystroke.key == "down" {
+                            let ix = this.tree_state.read(cx).selected_index().unwrap_or(0);
+                            this.tree_state.update(cx, |state, cx| {
+                                if state.entry(ix).is_some() {
+                                    state.set_selected_index(Some(ix), cx);
+                                    state.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
+                                }
+                                state.focus(window, cx);
+                            });
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                    if !is_type_to_search_character(&event.keystroke) {
+                        return;
+                    }
+                    // Typing anywhere in the tree jumps to the search field and
+                    // seeds it with the character that was pressed.
+                    let character = event.keystroke.key_char.as_deref().unwrap_or_default();
+                    let next = format!("{}{}", this.search.read(cx).value(), character);
+                    this.search.update(cx, |input, cx| {
+                        input.set_value(next, window, cx);
+                        input.focus(window, cx);
+                    });
+                    this.query = this.search.read(cx).value().to_string();
+                    this.rebuild(cx);
+                    cx.stop_propagation();
+                },
+            ))
             .size_full()
             .bg(theme.secondary)
             .border_r_1()
@@ -1140,5 +1190,34 @@ impl Render for ConnectionTree {
                     })
                     .into_any_element()
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_type_to_search_character;
+    use gpui_kit::Keystroke;
+
+    #[test]
+    fn plain_characters_start_type_to_search() {
+        for character in ["a", "Z", "1", " ", "ñ"] {
+            let mut keystroke = Keystroke::parse("a").unwrap();
+            keystroke.key_char = Some(character.to_string());
+            assert!(is_type_to_search_character(&keystroke), "{character:?}");
+        }
+    }
+
+    #[test]
+    fn navigation_and_modified_keys_do_not_start_search() {
+        let down = Keystroke::parse("down").unwrap();
+        assert!(!is_type_to_search_character(&down));
+
+        let mut modified = Keystroke::parse("ctrl-a").unwrap();
+        modified.key_char = Some("a".to_string());
+        assert!(!is_type_to_search_character(&modified));
+
+        let mut non_printable = Keystroke::parse("a").unwrap();
+        non_printable.key_char = Some("\n".to_string());
+        assert!(!is_type_to_search_character(&non_printable));
     }
 }

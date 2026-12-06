@@ -25,9 +25,11 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 - [ ] Expand GPUI diagnostic coverage to match Tauri's terminal lifecycle,
   buffer, and redraw events. Session start/end and PTY resize request/result
   events are logged when enabled; terminal text and IDs are excluded.
-- [ ] When vault locking is implemented, honor “Stop independent tunnels when
-  locking the vault” and stop independent tunnel processes before dropping the
-  vault.
+- [x] Lock the vault from the title bar, tray menu or `Ctrl+Alt+L`. On lock, stop
+  independent tunnels unless the inverse "Keep independent tunnels running when
+  locking the vault" option is set; drop the vault and scripts library; show the
+  lock screen again without rebuilding kept tabs. GPUI also offers opt-ins to
+  keep terminal and SFTP sessions open; the Tauri app still closes both.
 - [x] Port the global highlight-rule tester. It lists available rule sets,
   tests sample text, and reports invalid rule sets; rule editing remains
   through the portable TOML files.
@@ -86,8 +88,8 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 ## Agreed implementation order
 
 1. **Finish settings gaps:** add English/Spanish localization and complete
-   terminal diagnostic coverage. Stop-independent-tunnels-on-lock remains
-   dependent on implementing vault locking.
+   terminal diagnostic coverage. Vault locking and stop-on-lock are implemented;
+   verify the keep-open combinations against live sessions.
 2. **Apply connection colors:** show identity colors beside tabs and in
    terminal backgrounds, with readable contrast and correct opacity behavior.
 3. **Workspace and connection management:** add the selected-connection

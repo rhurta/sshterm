@@ -14,10 +14,11 @@ here lives in the Cargo workspace at the repo root.
   tinting terminal backgrounds.
 - **Settings dialog** — ported with live search, theme and terminal preference
   updates, background image and opacity, startup window backdrop, the global
-  highlight-rule tester, config persistence, shortcut help, and session-log
-  controls. Windows close-to-tray behavior and tray restore/exit are implemented
-  and manually verified. Remaining settings gaps and other Tauri differences are
-  in the [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
+  highlight-rule tester, config persistence, shortcut help, session-log controls,
+  and the lock-behavior options (keep terminal sessions, tunnels or SFTP sessions
+  open while locked). Windows close-to-tray behavior and tray restore/exit are
+  implemented and manually verified. Remaining settings gaps and other Tauri
+  differences are in the [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
 
 Run it:
 
@@ -99,10 +100,10 @@ run-extend comparison; when spans overlap, later rules win
   of the vertical toolbar and is only rendered after the vault is unlocked.
 - `connection_tree.rs` — folders with counts, identity color dots, lock icons
   on protected rows, built-in **PowerShell** and **WSL** rows that cannot be
-  deleted, and a 40 px header with icon-only **New connection**, **New folder**,
+  deleted, and a 32 px header (matching the tab strip) with icon-only **New connection**, **New folder**,
   **Import**, and **Export** actions (tooltips describe each action). Row context
   menus provide Connect, Edit…, Duplicate, New connection…, New folder…,
-  Rename…, and Delete.
+  Rename…, and Delete. Typing while the tree has focus moves to the search box and seeds it with the typed character; Down leaves the search box and hands navigation to the tree's own arrow keys.
 - `import_dialog.rs` / `export_dialog.rs` — connection-tree import/export flows
   backed by `sshterm_core::store`. Import supports OpenSSH `~/.ssh/config`,
   PuTTY's Windows registry, and WinSSHTerm `connections.xml`; it previews
@@ -142,7 +143,9 @@ run-extend comparison; when spans overlap, later rules win
 - `settings_dialog.rs` — fixed-size searchable settings dialog. Theme,
   appearance, and terminal behavior apply live; unsupported shell behavior is
   identified in the dialog and tracked in the parity checklist.
-- `lock_screen.rs` — vault unlock, themed from `config.toml` before unlock.
+- `lock_screen.rs` — vault unlock, themed from `config.toml` before unlock. The
+  reverse transition lives in `Workspace::lock` (title bar, tray, Ctrl+Alt+L),
+  which honors the keep-open preferences before dropping the vault.
 - `dev_unlock.rs` — development-only lock-screen shortcut: submits
   `SSHTERM_DEV_PASSWORD` once (compiled out of release builds; see Testing).
 - `theme.rs` — maps the 7 persisted `AppTheme` ids (dark, light, nord, mocha,
@@ -290,10 +293,11 @@ stopping releases the SSH process and allows a later restart.
 
 ### Unit suites (most recently verified)
 
-- `sshterm-core`: 188 passed, 4 ignored E2E tests (below).
+- `sshterm-core`: 189 passed, 4 ignored E2E tests (below).
 - `sshterm-terminal`: 34 passed, 1 ignored.
-- `sshterm-gpui`: 46 passed (run with `--locked`; includes the `pane_nav`
-  geometry tests).
+- `sshterm-gpui`: 53 passed (run with `--locked`; includes the `pane_nav`
+  geometry tests, the lock-plan tests, the type-to-search tests and the
+  lock-option search tests).
 
 ### Development lock-screen shortcut
 
@@ -314,7 +318,8 @@ Set-Content target\debug\config\dev-password -Value '<your dev vault password>' 
 It creates the vault when none exists next to the executable
 (`config/sshterm.vault`) and unlocks it when one does; a wrong password just
 shows the usual error on the lock screen. The value is used once per process, so
-Lock still works afterwards. Release builds do not compile this path at all
+a Lock followed by an unlock requires typing the password again. Release builds
+do not compile this path at all
 (`#[cfg(debug_assertions)]` in `dev_unlock.rs` and `lock_screen.rs`), and a
 launch without either source behaves exactly like the shipped app. The variable
 is inherited by the processes the app spawns (`ssh.exe`), so keep both sources to
@@ -387,8 +392,8 @@ Local modifications to vendored code are listed in the
 ## Deferred / not yet ported
 
 - Settings: English/Spanish localization across GPUI screens and expanded
-  terminal diagnostics (buffer and redraw events). Independent-tunnel shutdown
-  on vault lock remains pending the vault-lock action.
+  terminal diagnostics (buffer and redraw events). Vault lock and its keep-open
+  options are implemented; manual verification against live SSH is outstanding.
 - Workspace / connection management: connection import/export flows and WSL
   distribution discovery/selection. **Correction:** GPUI import/export dialogs
   and connection-tree header actions are now implemented; manual parity and

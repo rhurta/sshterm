@@ -57,7 +57,8 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
   `Button::small()` with a tooltip; toggles use `.selected(...)`.
 - Panels sit in `h_resizable` / `v_resizable` slots: tree 200–400 px, properties
   250–450 px, console 110–400 px with `.flex_none()`.
-- Panel header: 40 px tall, `px_3`, 14 px semibold title, 1 px bottom border
+- Panel header: 32 px tall — the same height as the dock's tab strip and the
+  command-console header — `px_3`, 14 px semibold title, 1 px bottom border
   (`theme.border`). Keep the tree, properties and console headers identical.
 - Property grid: label column 104 px (`LABEL_WIDTH`), value column `flex_1()` with
   `min_w_0()`, 1 px gap between cells, 2 px between rows, 12 px values, 11 px
@@ -140,7 +141,8 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
   on the tab title (matches Svelte). The base `Tab` only stops propagation for
   left clicks, so right-clicks bubble; do not route these through the dock's
   ellipsis menu, which only renders in single-panel title mode.
-- There is no vault-lock control yet (the register's §1.1); the app locks by
-  quitting. Pane keyboard navigation and tab protection are ported (Phase A).
+- Vault lock is available from the title bar, tray and Ctrl+Alt+L; Settings
+  lets the user keep sessions, tunnels or SFTP sessions open while locked.
+  Pane keyboard navigation and tab protection are ported (Phase A).
 
   by label and current value; always provide a "No … match “query”" state.

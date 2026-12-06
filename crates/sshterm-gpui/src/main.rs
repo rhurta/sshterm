@@ -83,7 +83,7 @@ fn main() {
                 WindowBackdrop::Transparent => gpui_kit::WindowBackgroundAppearance::Transparent,
                 WindowBackdrop::Mica => gpui_kit::WindowBackgroundAppearance::MicaBackdrop,
             };
-            let (main_window, _workspace) =
+            let (main_window, workspace) =
                 gpui_kit::open_window(options, cx, move |window, cx| {
                     #[cfg(windows)]
                     window.on_window_should_close(cx, |window, _cx| {
@@ -109,11 +109,11 @@ fn main() {
                 .expect("failed to open the main window");
             #[cfg(windows)]
             {
-                tray::install(cx, main_window);
+                tray::install(cx, main_window, workspace.downgrade());
             }
             #[cfg(not(windows))]
             {
-                let _ = main_window;
+                let _ = (main_window, workspace);
             }
         });
 

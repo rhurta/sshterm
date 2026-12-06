@@ -1,5 +1,5 @@
 use futures::StreamExt;
-use gpui_kit::{AnyWindowHandle, App, Global, Window};
+use gpui_kit::{AnyWindowHandle, App, Global, WeakEntity, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -8,9 +8,12 @@ use tray_icon::{
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
 
+use crate::workspace::Workspace;
+
 #[derive(Clone, Copy)]
 enum TrayAction {
     Restore,
+    Lock,
     Exit,
 }
 
@@ -20,13 +23,14 @@ struct RetainedTrayIcon {
 
 impl Global for RetainedTrayIcon {}
 
-pub fn install(cx: &mut App, main_window: AnyWindowHandle) {
+pub fn install(cx: &mut App, main_window: AnyWindowHandle, workspace: WeakEntity<Workspace>) {
     let (sender, mut receiver) = futures::channel::mpsc::unbounded();
     MenuEvent::set_event_handler(Some({
         let sender = sender.clone();
         move |event: MenuEvent| {
             let action = match event.id.as_ref() {
                 "open" => Some(TrayAction::Restore),
+                "lock" => Some(TrayAction::Lock),
                 "exit" => Some(TrayAction::Exit),
                 _ => None,
             };
@@ -59,6 +63,19 @@ pub fn install(cx: &mut App, main_window: AnyWindowHandle) {
                         }
                     }
                 }
+                TrayAction::Lock => {
+                    match main_window.update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| workspace.lock(window, cx))
+                    }) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            eprintln!("Could not access SSHTerm to lock it: {error}");
+                        }
+                        Err(error) => {
+                            eprintln!("Could not lock SSHTerm from the system tray: {error}");
+                        }
+                    }
+                }
                 TrayAction::Exit => {
                     cx.update(|cx| cx.quit());
                     break;
@@ -75,9 +92,10 @@ pub fn install(cx: &mut App, main_window: AnyWindowHandle) {
     let icon = Icon::from_rgba(icon_image.into_raw(), width, height)
         .expect("failed to create the system tray icon");
     let open_item = MenuItem::with_id("open", "Open SSH Term", true, None);
+    let lock_item = MenuItem::with_id("lock", "Lock the vault", true, None);
     let exit_item = MenuItem::with_id("exit", "Exit", true, None);
-    let menu =
-        Menu::with_items(&[&open_item, &exit_item]).expect("failed to create the system tray menu");
+    let menu = Menu::with_items(&[&open_item, &lock_item, &exit_item])
+        .expect("failed to create the system tray menu");
 
     let tray_icon = TrayIconBuilder::new()
         .with_icon(icon)

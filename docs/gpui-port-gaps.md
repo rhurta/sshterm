@@ -21,28 +21,36 @@ running build (see *How to verify*).
 
 ---
 
-## 1. Blocking gaps (not currently tracked anywhere)
+## 1. High-priority items (1.1 implemented; live verification pending)
 
-### 1.1 Vault lock action — `P1`
+### 1.1 Vault lock action — implemented
 
-There is no way to lock the vault once it is unlocked. `vault_service::lock`
-(`crates/sshterm-core/src/vault_service.rs:93`) exists but has **no caller**
-anywhere in `crates/sshterm-gpui`. No title-bar button, menu item, tray action,
-or keyboard shortcut triggers it. The vault therefore stays decrypted for the
-whole process lifetime, and vault-lock-dependent behavior cannot run.
+`Workspace::lock` is reachable from the title-bar **Lock** button, the Windows
+tray menu and `Ctrl+Alt+L`. It removes terminal/SFTP panels unless the matching
+preference keeps them, stops independent tunnels unless configured otherwise,
+then drops the vault with `vault_service::lock` and closes the scripts library
+before showing `LockScreen` again. Re-unlock refreshes tree/console/favorites
+but does **not** rebuild the dock, so kept panels and their sessions survive.
 
-- [ ] Add a **Lock** control (title bar, toolbar, or tray menu) reachable while unlocked.
-- [ ] On lock: close all terminal sessions, close all SFTP sessions, close the
-      scripts library, drop the vault via `vault_service::lock`, then show
-      `LockScreen` again (`workspace.rs:278` already handles the unlock event;
-      the reverse transition does not exist).
-- [ ] Decide and document session handling on lock: current Svelte behavior stops
-      tunnels per `stop_tunnels_on_lock` and keeps the UI shell; GPUI must choose
-      whether open terminals are killed or kept (they hold vault-held credentials).
-- [ ] When vault locking is implemented, honor `stop_tunnels_on_lock` and stop
-      independent tunnel processes before dropping the vault.
-- [ ] Verify: unlock → open a session → Lock → session gone, lock screen shown →
-      unlock again works without restart.
+Settings > Application behavior exposes three independent opt-ins (all default
+off, matching the previous secure behavior):
+
+- Keep terminal sessions open when locking the vault.
+- Keep independent tunnels running when locking the vault (the positive UI for
+  the existing `stop_tunnels_on_lock` config key; no second, conflicting field).
+- Keep SFTP sessions open when locking the vault.
+
+Keeping any of them open leaves the corresponding credentials or processes alive
+in memory while the vault is locked. `stop_tunnels_on_lock` and the two new
+`keep_*_on_lock` keys are written to `config.toml` and default safely for older
+configs. `src-tauri/src/config.rs` carries the same fields for TOML parity, but
+the Tauri app still closes SFTP and its frontend tabs on lock — this behavior is
+GPUI-only for now.
+
+- [ ] Verify live: unlock → open a session, SFTP tab and tunnel → Lock with each
+      keep-open combination → confirm the surviving processes and that unlock
+      works without restart and without dropping kept tabs.
+- [ ] Idle lock (ROADMAP M9) now builds on this action but is still unimplemented.
 
 Reference: Tauri title-bar Lock button, `src/lib/TitleBar.svelte:191`; lock flow
 `src/routes/+page.svelte:91-95`.
@@ -273,7 +281,7 @@ Not Tauri parity — they are still-open roadmap work.
       `accept-new` and surfaces only failure text.
 - [ ] **Auto-reconnect with exponential backoff**, shown in the tab title.
 - [ ] **Idle lock**: configurable timeout; sessions stay open, new connections need
-      the password. Depends on 1.1.
+      the password. The lock action in 1.1 is now available as its foundation.
 - [ ] **Release packaging / signing**: code-stripped binary, installer.
 - [ ] **M10 native `russh` transport** reaching parity with the OpenSSH phase-1
       engine, with a per-connection `engine` selector.
@@ -282,7 +290,8 @@ Not Tauri parity — they are still-open roadmap work.
 
 ## 5. Suggested order
 
-1. **Vault lock (1.1)** — security-critical and unblocks lock semantics.
+1. **Vault lock (1.1)** — implemented; verify the keep-open combinations live,
+   then build idle lock on it.
 2. **Pane keyboard navigation (1.3)** — small, and removes a false claim.
 3. **Jump-route tab indicator (1.6)** — small parity win.
 4. **Per-tab protection toggle (1.4)** and **tab context menu (1.5)**.

@@ -1173,7 +1173,7 @@ impl Render for PropertiesPanel {
             .justify_between()
             .gap_2()
             .px_3()
-            .h(px(40.))
+            .h(px(32.))
             .border_b_1()
             .border_color(theme.border)
             .child(

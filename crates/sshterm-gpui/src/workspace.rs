@@ -18,10 +18,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, ObjectFit, ParentElement as _, Render,
-    SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div, img, px,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement as _,
+    Render, SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div, img, px,
 };
-use sshterm_core::config::{AppTheme, Config, WindowBackdrop};
+use sshterm_core::config::{AppBehaviorSettings, AppTheme, Config, WindowBackdrop};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
 use sshterm_core::session::{self, SessionManager};
 use sshterm_core::sftp::{self, SftpManager};
@@ -55,7 +55,8 @@ gpui_kit::actions!(
         LayoutRows,
         LayoutGrid,
         SplitRight,
-        SplitDown
+        SplitDown,
+        Lock
     ]
 );
 
@@ -148,6 +149,10 @@ pub struct Workspace {
     term_settings: AppSettings,
     focus_handle: FocusHandle,
     lock_screen: Option<Entity<LockScreen>>,
+    /// True while the pre-lock cleanup runs on the tokio runtime. The shell is
+    /// hidden until the vault is actually dropped, so no new session can read
+    /// credentials from a vault that is about to disappear.
+    locking: bool,
     tree: Option<Entity<ConnectionTree>>,
     properties: Option<Entity<PropertiesPanel>>,
     dock: Option<Entity<DockArea>>,
@@ -161,6 +166,25 @@ pub struct Workspace {
     pending_drop: Option<(OpenRequest, DropTarget)>,
     welcome_visibility_pending: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Which resources a lock must release, derived from the saved preferences.
+/// Kept resources deliberately keep their credentials in memory while locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LockPlan {
+    close_sessions: bool,
+    close_tunnels: bool,
+    close_sftp: bool,
+}
+
+impl LockPlan {
+    fn from_behavior(behavior: AppBehaviorSettings) -> Self {
+        Self {
+            close_sessions: !behavior.keep_sessions_open_on_lock,
+            close_tunnels: !behavior.keep_tunnels_on_lock(),
+            close_sftp: !behavior.keep_sftp_sessions_open_on_lock,
+        }
+    }
 }
 
 fn parse_identity_color(value: &str) -> Option<gpui_kit::Hsla> {
@@ -283,6 +307,7 @@ impl Workspace {
             config,
             focus_handle: cx.focus_handle(),
             lock_screen: Some(lock_screen.clone()),
+            locking: false,
             tree: None,
             properties: None,
             dock: None,
@@ -297,7 +322,10 @@ impl Workspace {
             welcome_visibility_pending: false,
             _subscriptions: Vec::new(),
         };
-        cx.bind_keys([KeyBinding::new("ctrl-alt-k", ToggleConsole, None)]);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-alt-k", ToggleConsole, None),
+            KeyBinding::new("ctrl-alt-l", Lock, None),
+        ]);
         // Layout presets and pane navigation must not swallow AltGr characters:
         // on Spanish and similar layouts AltGr+1..4 type | @ # ~ and arrive as
         // ctrl+alt with a produced key_char. Intercept before the keymap and
@@ -374,18 +402,126 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }));
-        this._subscriptions.push(
-            cx.subscribe(&lock_screen, |this, _, _: &LockScreenEvent, cx| {
+        this.subscribe_lock_screen(&lock_screen, cx);
+        this
+    }
+
+    /// Subscribe to a lock screen's successful unlock. Only the first unlock
+    /// builds the workspace; a re-lock keeps the existing panels (and the
+    /// sessions they own) alive, so rebuilding the dock would destroy them.
+    fn subscribe_lock_screen(&mut self, lock_screen: &Entity<LockScreen>, cx: &mut Context<Self>) {
+        self._subscriptions.push(
+            cx.subscribe(lock_screen, |this, _, _: &LockScreenEvent, cx| {
                 this.lock_screen = None;
-                this.layout_pending = true;
+                if this.dock.is_none() {
+                    this.layout_pending = true;
+                } else {
+                    // The scripts library was reopened with the new password.
+                    this.welcome_visibility_pending = true;
+                    this.refresh_tree(cx);
+                    this.console_refresh(cx);
+                    if let Some(console) = &this.console {
+                        console.update(cx, |console, cx| console.refresh_favorites(cx));
+                    }
+                }
                 cx.notify();
             }),
         );
-        this
     }
 
     fn save_config(&self) {
         let _ = self.config.save(&paths::config_path());
+    }
+
+    /// Lock the vault. Interactive sessions, independent tunnels and SFTP
+    /// sessions are closed unless the matching preference opts to keep them.
+    /// The cleanup runs off the UI thread so a slow `taskkill` cannot freeze
+    /// the window; the lock screen appears only after the vault is dropped.
+    pub fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock_screen.is_some() || self.locking {
+            return;
+        }
+        let plan = LockPlan::from_behavior(self.config.app_behavior);
+        let vault = Arc::clone(&self.vault);
+        let scripts = Arc::clone(&self.scripts);
+        let sessions = Arc::clone(&self.sessions);
+        let sftp = Arc::clone(&self.sftp);
+        let tunnels = Arc::clone(&self.tunnels);
+        let workspace = cx.entity().downgrade();
+        let window_handle = window.window_handle();
+
+        // Dock mutations belong on the UI thread. Dropping a panel closes its
+        // session; the awaited manager calls below make that deterministic.
+        let mut closing = Vec::new();
+        if plan.close_sessions {
+            closing.extend(
+                self.panels
+                    .iter()
+                    .filter_map(WeakEntity::upgrade)
+                    .map(|panel| PanelId::from(panel.entity_id())),
+            );
+        }
+        if plan.close_sftp {
+            closing.extend(
+                self.sftp_panels
+                    .iter()
+                    .filter_map(WeakEntity::upgrade)
+                    .map(|panel| PanelId::from(panel.entity_id())),
+            );
+        }
+        self.remove_panels(&closing, window, cx);
+        self.welcome_visibility_pending = true;
+        self.locking = true;
+        cx.notify();
+
+        cx.spawn_in(
+            window,
+            async move |_, cx: &mut gpui_kit::AsyncWindowContext| {
+                if plan.close_tunnels {
+                    let stop_tunnels = Arc::clone(&tunnels);
+                    match tokio::task::spawn_blocking(move || stop_tunnels.stop_all()).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            eprintln!("Could not stop tunnels while locking: {error}")
+                        }
+                        Err(error) => eprintln!("Could not stop tunnels while locking: {error}"),
+                    }
+                }
+                if plan.close_sessions {
+                    let _ = sessions.close_all().await;
+                }
+                if plan.close_sftp {
+                    let _ = sftp.close_all().await;
+                }
+                vault_service::lock(&vault, &scripts);
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = workspace
+                        .update(cx, |workspace, cx| workspace.show_lock_screen(window, cx));
+                });
+            },
+        )
+        .detach();
+    }
+
+    fn show_lock_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock_screen.is_some() {
+            self.locking = false;
+            return;
+        }
+        let lock_screen = cx.new(|cx| {
+            LockScreen::new(
+                window,
+                cx,
+                false,
+                Arc::clone(&self.vault),
+                Arc::clone(&self.scripts),
+                self.rt.clone(),
+            )
+        });
+        self.subscribe_lock_screen(&lock_screen, cx);
+        self.lock_screen = Some(lock_screen);
+        self.locking = false;
+        cx.notify();
     }
 
     pub fn apply_config_without_window(
@@ -1316,7 +1452,7 @@ impl Workspace {
     /// Welcome panel is excluded while any real tabs exist. Panels are re-installed,
     /// not recreated, so sessions survive.
     fn apply_layout(&mut self, preset: u8, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lock_screen.is_some() {
+        if self.lock_screen.is_some() || self.locking {
             return;
         }
         let Some(dock) = self.dock.clone() else {
@@ -1825,6 +1961,7 @@ impl Render for Workspace {
                 .ok()
                 .flatten();
         let theme_workspace = cx.entity().downgrade();
+        let lock_workspace = cx.entity().downgrade();
         let running_tunnels = self
             .tunnels
             .list()
@@ -1867,6 +2004,9 @@ impl Render for Workspace {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ToggleConsole, window, cx| {
                 this.toggle_console(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Lock, window, cx| {
+                this.lock(window, cx);
             }))
             .on_action(cx.listener(|this, _: &LayoutSingle, window, cx| {
                 this.apply_layout(1, window, cx);
@@ -1912,23 +2052,51 @@ impl Render for Workspace {
                             .items_center()
                             .gap_1()
                             .px_2()
-                            .when(running_tunnels > 0, |this| {
+                            .when(!self.locking && self.lock_screen.is_none(), |this| {
                                 let vault = Arc::clone(&tunnel_vault);
                                 let manager = Arc::clone(&tunnel_manager);
+                                let label = if running_tunnels > 0 {
+                                    format!("{running_tunnels} tunnel(s)")
+                                } else {
+                                    "Tunnels".to_string()
+                                };
                                 this.child(
                                     Button::new("title-tunnels")
                                         .ghost()
                                         .small()
                                         .icon(IconName::SquareTerminal)
-                                        .label(format!("{} tunnel(s)", running_tunnels))
+                                        .label(label)
                                         .tooltip("Open Tunnel Manager")
-                                        .on_click(move |_, window, cx| {
+                                        // The title bar is a native drag region on Windows:
+                                        // on_click can be swallowed by the caption move loop,
+                                        // so act on the press like the theme dropdown does.
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             tunnel_manager::open(
                                                 window,
                                                 cx,
                                                 vault.clone(),
                                                 manager.clone(),
                                             );
+                                        }),
+                                )
+                            })
+                            .when(!self.locking && self.lock_screen.is_none(), |this| {
+                                let workspace = lock_workspace.clone();
+                                this.child(
+                                    Button::new("title-lock")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(gpui_kit::assets::IconName::Lock))
+                                        .label("Lock")
+                                        .tooltip("Lock the vault (Ctrl+Alt+L)")
+                                        // Calling the workspace directly avoids action
+                                        // dispatch, which lands on the previously focused
+                                        // element and made the first press appear to do
+                                        // nothing. Mouse-down is required in the title bar.
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            let _ = workspace.update(cx, |workspace, cx| {
+                                                workspace.lock(window, cx);
+                                            });
                                         }),
                                 )
                             })
@@ -1956,6 +2124,17 @@ impl Render for Workspace {
                             ),
                     ),
             );
+
+        if self.locking {
+            return root.child(
+                div().flex_1().flex().items_center().justify_center().child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child("Locking the vault…"),
+                ),
+            );
+        }
 
         if let Some(lock_screen) = &self.lock_screen {
             return root.child(div().flex_1().child(lock_screen.clone()));
@@ -2048,18 +2227,6 @@ impl Render for Workspace {
         let split_right_workspace = cx.entity().downgrade();
         let split_down_workspace = cx.entity().downgrade();
         toolbar = toolbar
-            .child({
-                let vault = Arc::clone(&tunnel_vault);
-                let manager = Arc::clone(&tunnel_manager);
-                Button::new("open-tunnels")
-                    .ghost()
-                    .small()
-                    .icon(IconName::SquareTerminal)
-                    .tooltip("Tunnel Manager")
-                    .on_click(move |_, window, cx| {
-                        tunnel_manager::open(window, cx, vault.clone(), manager.clone());
-                    })
-            })
             .child(
                 Button::new("split-right")
                     .ghost()
@@ -2165,7 +2332,8 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::preset_groups;
+    use super::{LockPlan, preset_groups};
+    use sshterm_core::config::AppBehaviorSettings;
 
     #[test]
     fn single_preset_keeps_every_tab_in_one_group() {
@@ -2186,5 +2354,50 @@ mod tests {
         );
         assert_eq!(preset_groups(4, 2), vec![vec![0], vec![1]]);
         assert_eq!(preset_groups(4, 1), vec![vec![0]]);
+    }
+
+    #[test]
+    fn lock_closes_everything_by_default() {
+        assert_eq!(
+            LockPlan::from_behavior(AppBehaviorSettings::default()),
+            LockPlan {
+                close_sessions: true,
+                close_tunnels: true,
+                close_sftp: true,
+            }
+        );
+    }
+
+    #[test]
+    fn lock_plan_honors_each_keep_open_option_independently() {
+        let behavior = AppBehaviorSettings {
+            keep_sessions_open_on_lock: true,
+            stop_tunnels_on_lock: false,
+            keep_sftp_sessions_open_on_lock: true,
+            ..AppBehaviorSettings::default()
+        };
+        assert_eq!(
+            LockPlan::from_behavior(behavior),
+            LockPlan {
+                close_sessions: false,
+                close_tunnels: false,
+                close_sftp: false,
+            }
+        );
+
+        let behavior = AppBehaviorSettings {
+            keep_sessions_open_on_lock: false,
+            stop_tunnels_on_lock: true,
+            keep_sftp_sessions_open_on_lock: true,
+            ..AppBehaviorSettings::default()
+        };
+        assert_eq!(
+            LockPlan::from_behavior(behavior),
+            LockPlan {
+                close_sessions: true,
+                close_tunnels: true,
+                close_sftp: false,
+            }
+        );
     }
 }
