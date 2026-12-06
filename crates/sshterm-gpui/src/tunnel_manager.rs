@@ -14,6 +14,8 @@ use sshterm_core::tunnel::{ForwardLifecycle, TunnelLifecycle, TunnelManager};
 use sshterm_core::vault::Tunnel;
 use sshterm_core::vault_service::{self, VaultState};
 
+use crate::theme;
+
 struct DialogState {
     vault: Arc<VaultState>,
     manager: Arc<TunnelManager>,
@@ -364,6 +366,7 @@ pub fn open(
 
         dialog
             .title("Tunnel Manager")
+            .bg(theme::opaque_surface(cx.theme().popover))
             .width(px(660.))
             .child(body)
             .footer(
