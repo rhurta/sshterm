@@ -11,8 +11,11 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 
 ## Settings
 
-- [ ] Translate all GPUI screens and controls for English and Spanish. The
-  language setting currently saves the selection, but GPUI remains English.
+- [x] Translate GPUI screens and controls for English and Spanish, driven by
+  rust-i18n catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`. Switching the
+  language in Settings applies immediately and persists. Pending: the remaining
+  screens (editor, properties, console, SFTP, scripts, highlight, tray) plus a
+  lock-screen selector.
 - [x] Render the configured background image in the GPUI shell and apply
   interface and terminal opacity over it.
 - [x] Apply the configured window backdrop (off, transparent, or Windows 11

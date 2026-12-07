@@ -1,5 +1,12 @@
 //! SSHTerm on GPUI: tokio runtime for sessions, gpui-kit for the window.
-#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
+
+// Compiles `locales/*.yml` into the binary and generates the `crate::_rust_i18n_t!`
+// macro used by every `rust_i18n::t!` call below.
+rust_i18n::i18n!("locales", fallback = "en");
 
 mod appearance;
 mod connection_dialog;
@@ -10,6 +17,7 @@ mod dev_unlock;
 mod export_dialog;
 mod file_picker;
 mod highlight_dialog;
+mod i18n;
 mod import_dialog;
 mod lock_screen;
 mod pane_nav;
@@ -21,9 +29,9 @@ mod sftp_panel;
 mod terminal_panel;
 mod terminal_session;
 mod theme;
-mod tunnel_manager;
 #[cfg(windows)]
 mod tray;
+mod tunnel_manager;
 mod workspace;
 
 use std::sync::Arc;
@@ -65,6 +73,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            crate::i18n::init();
             Theme::change(theme::ui_theme_mode(config.theme), None, cx);
             theme::apply_ui_colors(
                 cx,
@@ -83,30 +92,27 @@ fn main() {
                 WindowBackdrop::Transparent => gpui_kit::WindowBackgroundAppearance::Transparent,
                 WindowBackdrop::Mica => gpui_kit::WindowBackgroundAppearance::MicaBackdrop,
             };
-            let (main_window, workspace) =
-                gpui_kit::open_window(options, cx, move |window, cx| {
-                    #[cfg(windows)]
-                    window.on_window_should_close(cx, |window, _cx| {
-                        if !Config::load(&paths::config_path())
-                            .app_behavior
-                            .close_to_tray
-                        {
-                            return true;
-                        }
+            let (main_window, workspace) = gpui_kit::open_window(options, cx, move |window, cx| {
+                #[cfg(windows)]
+                window.on_window_should_close(cx, |window, _cx| {
+                    if !Config::load(&paths::config_path())
+                        .app_behavior
+                        .close_to_tray
+                    {
+                        return true;
+                    }
 
-                        match tray::set_window_visible(window, false) {
-                            Ok(()) => false,
-                            Err(error) => {
-                                eprintln!("Could not hide SSHTerm to the system tray: {error}");
-                                true
-                            }
+                    match tray::set_window_visible(window, false) {
+                        Ok(()) => false,
+                        Err(error) => {
+                            eprintln!("Could not hide SSHTerm to the system tray: {error}");
+                            true
                         }
-                    });
-                    cx.new(|cx| {
-                        Workspace::new(window, cx, config, rt_handle, sessions, sftp, tunnels)
-                    })
-                })
-                .expect("failed to open the main window");
+                    }
+                });
+                cx.new(|cx| Workspace::new(window, cx, config, rt_handle, sessions, sftp, tunnels))
+            })
+            .expect("failed to open the main window");
             #[cfg(windows)]
             {
                 tray::install(cx, main_window, workspace.downgrade());

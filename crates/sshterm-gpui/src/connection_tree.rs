@@ -19,14 +19,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled,
-    Subscription, WeakEntity, Window, div, px,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use sshterm_core::store::{self, tree::SearchHit};
 use sshterm_core::vault::{Connection, TreeNode};
 use sshterm_core::vault_service::{self, VaultState};
 
 use crate::connection_dialog;
+use crate::i18n;
 use crate::theme::opaque_surface;
 use crate::workspace::{LocalShell, OpenRequest, Workspace};
 
@@ -113,7 +113,7 @@ impl ConnectionTree {
         rt: tokio::runtime::Handle,
         expanded: BTreeMap<String, bool>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::tr("tree.search")));
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let mut this = Self {
             vault,
@@ -291,14 +291,16 @@ fn build_items(
 fn prompt_dialog(
     window: &mut Window,
     cx: &mut App,
-    title: &'static str,
+    title: impl Into<SharedString>,
     initial: String,
-    ok_label: &'static str,
+    ok_label: impl Into<SharedString>,
     on_ok: impl Fn(String, &mut Window, &mut App) -> bool + 'static,
 ) {
     let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
     let focused_once = std::rc::Rc::new(std::cell::Cell::new(false));
     let on_ok = std::rc::Rc::new(on_ok);
+    let title = title.into();
+    let ok_label = ok_label.into();
     window.open_dialog(cx, move |dialog, window, cx| {
         if !focused_once.get() {
             focused_once.set(true);
@@ -307,13 +309,18 @@ fn prompt_dialog(
         let input = input.clone();
         let on_ok = on_ok.clone();
         dialog
-            .title(title)
+            .title(title.clone())
             .bg(opaque_surface(cx.theme().popover))
             .width(px(380.))
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(DialogAction::new().child(Button::new("ok").label(ok_label).primary())),
+                    .child(
+                        DialogClose::new().trigger(|button| button.label(i18n::tr("tree.cancel"))),
+                    )
+                    .child(
+                        DialogAction::new()
+                            .child(Button::new("ok").label(ok_label.clone()).primary()),
+                    ),
             )
             .child(Input::new(&input))
             .on_ok(move |_, window, cx| {
@@ -326,30 +333,43 @@ fn prompt_dialog(
 fn confirm_dialog(
     window: &mut Window,
     cx: &mut App,
-    title: &'static str,
+    title: impl Into<SharedString>,
     message: String,
-    ok_label: &'static str,
+    ok_label: impl Into<SharedString>,
     on_ok: impl Fn(&mut Window, &mut App) -> bool + 'static,
 ) {
     let on_ok = std::rc::Rc::new(on_ok);
+    let title = title.into();
+    let ok_label = ok_label.into();
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_ok = on_ok.clone();
         let message = message.clone();
         dialog
-            .title(title)
+            .title(title.clone())
             .bg(opaque_surface(cx.theme().popover))
             .width(px(420.))
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(DialogAction::new().child(Button::new("ok").label(ok_label).danger())),
+                    .child(
+                        DialogClose::new().trigger(|button| button.label(i18n::tr("tree.cancel"))),
+                    )
+                    .child(
+                        DialogAction::new()
+                            .child(Button::new("ok").label(ok_label.clone()).danger()),
+                    ),
             )
             .child(div().text_size(px(13.)).child(message))
             .on_ok(move |_, window, cx| on_ok(window, cx))
     });
 }
 
-fn notify_error(window: &mut Window, cx: &mut App, title: &'static str, message: String) {
+fn notify_error(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    message: String,
+) {
+    let title = title.into();
     window.push_notification(Notification::error(message).title(title), cx);
 }
 
@@ -384,7 +404,7 @@ fn rename(
         "Rename",
         move |name, window, cx| {
             if name.is_empty() {
-                notify_error(window, cx, "Rename", "The name cannot be empty.".into());
+                notify_error(window, cx, "Rename", i18n::tr("tree.empty_name").into());
                 return false;
             }
             let result = {
@@ -504,7 +524,7 @@ fn duplicate(
             notify_error(
                 window,
                 cx,
-                "Duplicate",
+                i18n::tr("tree.duplicate"),
                 format!("Could not duplicate ({code})."),
             );
         }
@@ -527,17 +547,18 @@ fn new_folder(
     window: &mut Window,
     cx: &mut App,
     parent: Option<String>,
-) {    let vault = Arc::clone(vault);
+) {
+    let vault = Arc::clone(vault);
     let workspace = workspace.clone();
     prompt_dialog(
         window,
         cx,
         "New folder",
         String::new(),
-        "Create",
+        i18n::tr("tree.create"),
         move |name, window, cx| {
             if name.is_empty() {
-                notify_error(window, cx, "New folder", "The name cannot be empty.".into());
+                notify_error(window, cx, "New folder", i18n::tr("tree.empty_name").into());
                 return false;
             }
             let result = {
@@ -629,7 +650,12 @@ fn drop_move(
         Ok(()) => {
             let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
         }
-        Err(code) => notify_error(window, cx, "Move", format!("Could not move ({code}).")),
+        Err(code) => notify_error(
+            window,
+            cx,
+            i18n::tr("tree.move"),
+            format!("Could not move ({code})."),
+        ),
     }
 }
 
@@ -682,7 +708,7 @@ impl Render for ConnectionTree {
                 div()
                     .text_size(px(14.))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Connections"),
+                    .child(i18n::tr("tree.connections")),
             )
             .child(
                 h_flex()
@@ -693,11 +719,10 @@ impl Render for ConnectionTree {
                             .ghost()
                             .small()
                             .icon(IconName::Plus)
-                            .tooltip("New connection")
+                            .tooltip(i18n::tr("tree.new_connection"))
                             .on_click(move |_, window, cx| {
-                                let _ = new_conn_workspace.update(cx, |ws, cx| {
-                                    ws.open_connection_dialog(window, cx)
-                                });
+                                let _ = new_conn_workspace
+                                    .update(cx, |ws, cx| ws.open_connection_dialog(window, cx));
                             }),
                     )
                     .child(
@@ -705,11 +730,10 @@ impl Render for ConnectionTree {
                             .ghost()
                             .small()
                             .icon(IconName::Folder)
-                            .tooltip("New folder")
+                            .tooltip(i18n::tr("tree.new_folder"))
                             .on_click(move |_, window, cx| {
-                                let _ = new_folder_workspace.update(cx, |ws, cx| {
-                                    ws.create_folder(window, cx)
-                                });
+                                let _ = new_folder_workspace
+                                    .update(cx, |ws, cx| ws.create_folder(window, cx));
                             }),
                     )
                     .child(
@@ -717,7 +741,7 @@ impl Render for ConnectionTree {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowDown)
-                            .tooltip("Import connections")
+                            .tooltip(i18n::tr("tree.import"))
                             .on_click(move |_, window, cx| {
                                 crate::import_dialog::open(
                                     window,
@@ -733,7 +757,7 @@ impl Render for ConnectionTree {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowUp)
-                            .tooltip("Export connections")
+                            .tooltip(i18n::tr("tree.export"))
                             .on_click(move |_, window, cx| {
                                 crate::export_dialog::open(
                                     window,
@@ -817,7 +841,7 @@ impl Render for ConnectionTree {
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
                             .text_center()
-                            .child("No connections match the search."),
+                            .child(i18n::tr("tree.no_matches")),
                     )
                     .into_any_element()
             } else {
@@ -1049,7 +1073,7 @@ impl Render for ConnectionTree {
                             let mut menu = menu;
                             if LocalShell::from_tree_id(&id).is_some() {
                                 let open_id = id.clone();
-                                return menu.item(PopupMenuItem::new("Connect").on_click(
+                                return menu.item(PopupMenuItem::new(i18n::tr("tree.connect")).on_click(
                                     move |_, window, cx| {
                                         let id = open_id.clone();
                                         let _ = workspace.update(cx, |ws, cx| {
@@ -1061,7 +1085,7 @@ impl Render for ConnectionTree {
                             if !is_folder {
                                 let open_id = id.clone();
                                 let connect_workspace = workspace.clone();
-                                menu = menu.item(PopupMenuItem::new("Connect").on_click(
+                                menu = menu.item(PopupMenuItem::new(i18n::tr("tree.connect")).on_click(
                                     move |_, window, cx| {
                                         let id = open_id.clone();
                                         let _ = connect_workspace.update(cx, |ws, cx| {
@@ -1074,7 +1098,7 @@ impl Render for ConnectionTree {
                                 let edit_vault = Arc::clone(&vault);
                                 let sftp_id = id.clone();
                                 let sftp_workspace = workspace.clone();
-                                menu = menu.item(PopupMenuItem::new("Open SFTP").on_click(
+                                menu = menu.item(PopupMenuItem::new(i18n::tr("tree.open_sftp")).on_click(
                                     move |_, window, cx| {
                                         let id = sftp_id.clone();
                                         let _ = sftp_workspace.update(cx, |ws, cx| {
@@ -1082,7 +1106,7 @@ impl Render for ConnectionTree {
                                         });
                                     },
                                 ));
-                                menu = menu.item(PopupMenuItem::new("Edit…").on_click(
+                                menu = menu.item(PopupMenuItem::new(i18n::tr("tree.edit")).on_click(
                                     move |_, window, cx| {
                                         connection_dialog::edit(
                                             window,
@@ -1096,7 +1120,7 @@ impl Render for ConnectionTree {
                                 let dup_id = id.clone();
                                 let dup_workspace = workspace.clone();
                                 let dup_vault = Arc::clone(&vault);
-                                menu = menu.item(PopupMenuItem::new("Duplicate").on_click(
+                                menu = menu.item(PopupMenuItem::new(i18n::tr("tree.duplicate")).on_click(
                                     move |_, window, cx| {
                                         duplicate(
                                             &dup_vault,
@@ -1119,7 +1143,7 @@ impl Render for ConnectionTree {
                             };
                             let conn_workspace = workspace.clone();
                             let conn_vault = Arc::clone(&vault);
-                            menu = menu.item(PopupMenuItem::new("New connection…").on_click(
+                            menu = menu.item(PopupMenuItem::new(i18n::tr("tree.new_connection_menu")).on_click(
                                 move |_, window, cx| {
                                     connection_dialog::open_in_folder(
                                         window,
@@ -1133,7 +1157,7 @@ impl Render for ConnectionTree {
                             let folder_workspace = workspace.clone();
                             let folder_vault = Arc::clone(&vault);
                             let folder_parent = if is_folder { Some(id.clone()) } else { None };
-                            menu = menu.item(PopupMenuItem::new("New folder…").on_click(
+                            menu = menu.item(PopupMenuItem::new(i18n::tr("tree.new_folder_menu")).on_click(
                                 move |_, window, cx| {
                                     new_folder(
                                         &folder_vault,
@@ -1147,7 +1171,7 @@ impl Render for ConnectionTree {
                             let rename_id = id.clone();
                             let rename_workspace = workspace.clone();
                             let rename_vault = Arc::clone(&vault);
-                            menu = menu.item(PopupMenuItem::new("Rename…").on_click(
+                            menu = menu.item(PopupMenuItem::new(i18n::tr("tree.rename")).on_click(
                                 move |_, window, cx| {
                                     rename(
                                         &rename_vault,
@@ -1162,7 +1186,7 @@ impl Render for ConnectionTree {
                             let delete_id = id.clone();
                             let delete_workspace = workspace.clone();
                             let delete_vault = Arc::clone(&vault);
-                            menu = menu.item(PopupMenuItem::new("Delete…").on_click(
+                            menu = menu.item(PopupMenuItem::new(i18n::tr("tree.delete")).on_click(
                                 move |_, window, cx| {
                                     delete(
                                         &delete_vault,
@@ -1185,7 +1209,7 @@ impl Render for ConnectionTree {
                                 .py_2()
                                 .text_size(px(12.))
                                 .text_color(theme.muted_foreground)
-                                .child("No connections yet. Create one to get started."),
+                                .child(i18n::tr("tree.empty_vault")),
                         )
                     })
                     .into_any_element()

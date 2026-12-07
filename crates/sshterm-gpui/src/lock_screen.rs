@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{v_flex, ActiveTheme, Icon, Sizable as _};
-use gpui_kit::{
-    div, px, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled,
-    Subscription, Window,
-};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled,
+    Subscription, Window, div, px,
+};
+use rust_i18n::t;
 use sshterm_core::script_store::ScriptsState;
 use sshterm_core::vault_service::{self, VaultState};
 use tokio::runtime::Handle;
@@ -46,12 +47,12 @@ impl LockScreen {
     ) -> Self {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Master password")
+                .placeholder(t!("lock.master_password"))
                 .masked(true)
         });
         let confirm = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Confirm password")
+                .placeholder(t!("lock.confirm_password"))
                 .masked(true)
         });
         let mut subscriptions = Vec::new();
@@ -83,12 +84,12 @@ impl LockScreen {
         }
         let password = self.password.read(cx).value().to_string();
         if password.is_empty() {
-            self.error = Some("Enter a master password.".into());
+            self.error = Some(t!("lock.error.enter").into());
             cx.notify();
             return;
         }
         if self.creating && self.confirm.read(cx).value().as_ref() != password.as_str() {
-            self.error = Some("Passwords do not match.".into());
+            self.error = Some(t!("lock.error.mismatch").into());
             cx.notify();
             return;
         }
@@ -128,15 +129,15 @@ impl LockScreen {
     }
 }
 
-fn message(code: &str) -> &'static str {
+fn message(code: &str) -> String {
     match code {
-        "wrong_password" => "Wrong password.",
-        "empty_password" => "The password cannot be empty.",
-        "already_exists" => "A vault already exists next to the executable.",
-        "not_a_vault" => "The vault file is not a valid sshterm vault.",
-        "corrupted" => "The vault file is corrupted.",
-        "not_found" => "No vault file was found.",
-        _ => "Could not open the vault.",
+        "wrong_password" => t!("lock.error.wrong").to_string(),
+        "empty_password" => t!("lock.error.empty").to_string(),
+        "already_exists" => t!("lock.error.exists").to_string(),
+        "not_a_vault" => t!("lock.error.invalid").to_string(),
+        "corrupted" => t!("lock.error.corrupt").to_string(),
+        "not_found" => t!("lock.error.missing").to_string(),
+        _ => t!("lock.error.open").to_string(),
     }
 }
 
@@ -153,8 +154,9 @@ impl Render for LockScreen {
         #[cfg(debug_assertions)]
         if let Some(password) = crate::dev_unlock::take_password() {
             eprintln!("[dev] Unlocking the vault with the development password");
-            self.password
-                .update(cx, |input, cx| input.set_value(password.clone(), window, cx));
+            self.password.update(cx, |input, cx| {
+                input.set_value(password.clone(), window, cx)
+            });
             if self.creating {
                 self.confirm
                     .update(cx, |input, cx| input.set_value(password, window, cx));
@@ -199,9 +201,9 @@ impl Render for LockScreen {
                             .text_color(theme.muted_foreground)
                             .text_center()
                             .child(if creating {
-                                "Create a master password to protect your connections."
+                                t!("lock.create.title")
                             } else {
-                                "Unlock your vault to continue."
+                                t!("lock.unlock.title")
                             }),
                     )
                     .child(
@@ -226,7 +228,11 @@ impl Render for LockScreen {
                             .primary()
                             .large()
                             .loading(busy)
-                            .label(if creating { "Create vault" } else { "Unlock" })
+                            .label(if creating {
+                                t!("lock.button.create")
+                            } else {
+                                t!("lock.button.unlock")
+                            })
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |this, cx| this.submit(cx));
                             }),

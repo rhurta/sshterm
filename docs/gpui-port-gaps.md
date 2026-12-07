@@ -162,17 +162,22 @@ register is the single place to track progress.
 
 ### 2.1 English / Spanish localization — `P2`
 
-`Config.language` persists, but GPUI screens are English-only string literals.
-Svelte has ~600 keys in `src/lib/i18n/en.ts` / `es.ts`.
+`Config.language` is now loaded at startup (`i18n::init`), applied immediately
+when changed in Settings (`i18n::set_locale`), and routed through
+`rust-i18n` catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`. The lock
+screen, settings dialog, workspace title bar, connection tree and terminal
+panel/tab menus use the translations. Svelte's `src/lib/i18n/en.ts` / `es.ts`
+(~600 keys) remain the reference for the ~645 GPUI literals.
 
-- [ ] Introduce a GPUI string layer keyed like the Svelte `i18n` catalogs.
-- [ ] Port `en.ts` and `es.ts` keys used by ported screens.
-- [ ] Translate: lock screen, workspace/tabs, connection tree, properties pane,
-      connection editor, console, SFTP panel, settings, scripts dialogs,
-      highlight tester, tray menu, empty states, validation messages, keyboard hints.
-- [ ] Add a language selector to the lock screen (Svelte: `LockScreen.svelte:62`)
-      and to Settings; apply immediately and persist.
-- [ ] Remove the Settings hint at `settings_dialog.rs:186` once live.
+- [x] Introduce a GPUI string layer (`rust-i18n` + `crate::i18n::tr`).
+- [x] Port `en.yml`/`es.yml` keys used by the lock screen, settings, workspace,
+      connection tree and terminal panel screens.
+- [ ] Translate the remaining GPUI screens: connection editor, properties pane,
+      console, SFTP panel, scripts dialogs, highlight tester, tray menu,
+      empty states, validation messages, keyboard hints.
+- [x] Add a language selector to Settings; apply immediately and persist.
+- [ ] Add a language selector to the lock screen (Svelte: `LockScreen.svelte:62`).
+- [x] Remove the stale Settings hint at `settings_dialog.rs:186` once live.
 - [ ] Verify every screen after switching to Spanish and restarting.
 
 ### 2.2 Terminal diagnostics: buffer & redraw events — `P3`

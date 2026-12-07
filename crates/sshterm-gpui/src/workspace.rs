@@ -19,8 +19,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement as _,
-    Rgba, Render, SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div, img,
-    px,
+    Render, Rgba, SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div,
+    img, px,
 };
 use sshterm_core::config::{AppBehaviorSettings, AppTheme, Config, WindowBackdrop};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
@@ -37,6 +37,7 @@ use crate::appearance;
 use crate::connection_dialog;
 use crate::connection_tree::{ConnectionTree, open_request};
 use crate::console::{ConsolePanel, ConsoleSession};
+use crate::i18n;
 use crate::lock_screen::{LockScreen, LockScreenEvent};
 use crate::pane_nav;
 use crate::properties_panel::PropertiesPanel;
@@ -903,23 +904,22 @@ impl Workspace {
                 cx,
             );
         });
-        self._subscriptions
-            .push(cx.subscribe(&dock, |ws, _, event: &DockEvent, cx| {
-                match event {
-                    DockEvent::LayoutChanged => {
-                        ws.welcome_visibility_pending = true;
-                        cx.notify();
-                    },
-                    DockEvent::DragDrop { item, target } => {
-                        if let Some(conn) = item.value().downcast_ref::<DragConnection>() {
-                            if !conn.folder {
-                                ws.pending_drop = Some((open_request(conn.id.clone()), *target));
-                                cx.notify();
-                            }
+        self._subscriptions.push(
+            cx.subscribe(&dock, |ws, _, event: &DockEvent, cx| match event {
+                DockEvent::LayoutChanged => {
+                    ws.welcome_visibility_pending = true;
+                    cx.notify();
+                }
+                DockEvent::DragDrop { item, target } => {
+                    if let Some(conn) = item.value().downcast_ref::<DragConnection>() {
+                        if !conn.folder {
+                            ws.pending_drop = Some((open_request(conn.id.clone()), *target));
+                            cx.notify();
                         }
                     }
                 }
-            }));
+            }),
+        );
         let sessions = Arc::clone(&self.sessions);
         let confirm_multi = self.config.terminal.confirm_multi_terminal_send;
         let scripts = Arc::clone(&self.scripts);
@@ -1002,7 +1002,7 @@ impl Workspace {
                         let mut body = v_flex().gap_2().child(
                             div()
                                 .text_size(px(13.))
-                                .child("Choose the WSL distribution to open:"),
+                                .child(i18n::tr("workspace.wsl.choose")),
                         );
                         for distro in distros {
                             let workspace = workspace.clone();
@@ -1026,7 +1026,7 @@ impl Workspace {
                             );
                         }
                         dialog
-                            .title("Open WSL distribution")
+                            .title(i18n::tr("workspace.wsl.open"))
                             .bg(theme::opaque_surface(cx.theme().popover))
                             .width(px(420.))
                             .footer(
@@ -1137,13 +1137,11 @@ impl Workspace {
                 )
             })
             .and_then(|value| parse_identity_color(&value));
-        let terminal_colors = connection_id
-            .as_deref()
-            .and_then(|id| {
-                let guard = vault_service::lock_state(&self.vault);
-                let vault = guard.as_ref()?;
-                parse_terminal_colors(store::find(vault, id)?.colors.as_ref())
-            });
+        let terminal_colors = connection_id.as_deref().and_then(|id| {
+            let guard = vault_service::lock_state(&self.vault);
+            let vault = guard.as_ref()?;
+            parse_terminal_colors(store::find(vault, id)?.colors.as_ref())
+        });
         let workspace = cx.entity().downgrade();
         let sessions = Arc::clone(&self.sessions);
         let rt = self.rt.clone();
@@ -1295,7 +1293,7 @@ impl Workspace {
             }
             None => {
                 panel.update(cx, |panel, cx| {
-                    panel.set_error("The vault is locked.".to_string(), cx);
+                    panel.set_error(i18n::tr("workspace.error.vault_locked").to_string(), cx);
                 });
                 return;
             }
@@ -1365,7 +1363,10 @@ impl Workspace {
                     }
                     None => {
                         panel.update(cx, |panel, cx| {
-                            panel.set_error("The vault is locked.".to_string(), cx);
+                            panel.set_error(
+                                i18n::tr("workspace.error.vault_locked").to_string(),
+                                cx,
+                            );
                         });
                         return;
                     }
@@ -1473,7 +1474,8 @@ impl Workspace {
         };
         let empty_id = PanelId::from(empty.entity_id());
         let has_real_tabs = !self.ordered_tabs(cx).is_empty();
-        let welcome_is_present = dock.read(cx)
+        let welcome_is_present = dock
+            .read(cx)
             .layout(DockPlacement::Center)
             .is_some_and(|tree| tree.find_panel_node(empty_id).is_some());
 
@@ -1606,7 +1608,7 @@ impl Workspace {
         self.console_refresh(cx);
     }
 
-    /// "Close all but this tab": every tab in the panel's pane except itself.
+    /// i18n::tr("workspace.tab.close_others"): every tab in the panel's pane except itself.
     /// The Welcome tab stays, like the Svelte action.
     pub fn close_other_tabs(
         &mut self,
@@ -1615,7 +1617,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let panel_id = PanelId::from(panel);
-        // "But this tab" is workspace-wide: collect every live terminal and
+        // i18n::tr("workspace.tab.close_others_short") is workspace-wide: collect every live terminal and
         // SFTP tab, regardless of which dock group currently owns it. The
         // Welcome panel is intentionally excluded and remains as the empty
         // drop target after the other tabs are removed.
@@ -1635,7 +1637,7 @@ impl Workspace {
         self.remove_panels(&others, window, cx);
     }
 
-    /// "Close all tabs in this pane": every tab in the panel's pane. The
+    /// i18n::tr("workspace.tab.close_pane"): every tab in the panel's pane. The
     /// Welcome tab is not closable, so the pane survives as an empty pane.
     pub fn close_pane_tabs(
         &mut self,
@@ -2025,7 +2027,7 @@ impl Render for Workspace {
             .ghost()
             .small()
             .icon(IconName::Settings)
-            .tooltip("Settings")
+            .tooltip(i18n::tr("settings.title"))
             .on_click(move |_, window, cx| {
                 let workspace = settings_workspace.upgrade();
                 let settings = workspace.map(|workspace| {
@@ -2101,7 +2103,7 @@ impl Render for Workspace {
                                 let label = if running_tunnels > 0 {
                                     format!("{running_tunnels} tunnel(s)")
                                 } else {
-                                    "Tunnels".to_string()
+                                    i18n::tr("workspace.tunnels").to_string()
                                 };
                                 this.child(
                                     Button::new("title-tunnels")
@@ -2109,7 +2111,7 @@ impl Render for Workspace {
                                         .small()
                                         .icon(IconName::SquareTerminal)
                                         .label(label)
-                                        .tooltip("Open Tunnel Manager")
+                                        .tooltip(i18n::tr("workspace.open_tunnels_tooltip"))
                                         // The title bar is a native drag region on Windows:
                                         // on_click can be swallowed by the caption move loop,
                                         // so act on the press like the theme dropdown does.
@@ -2130,8 +2132,8 @@ impl Render for Workspace {
                                         .ghost()
                                         .small()
                                         .icon(Icon::new(gpui_kit::assets::IconName::Lock))
-                                        .label("Lock")
-                                        .tooltip("Lock the vault (Ctrl+Alt+L)")
+                                        .label(i18n::tr("workspace.lock"))
+                                        .tooltip(i18n::tr("workspace.lock_tooltip"))
                                         // Calling the workspace directly avoids action
                                         // dispatch, which lands on the previously focused
                                         // element and made the first press appear to do
@@ -2174,7 +2176,7 @@ impl Render for Workspace {
                     div()
                         .text_size(px(12.))
                         .text_color(theme.muted_foreground)
-                        .child("Locking the vault…"),
+                        .child(i18n::tr("workspace.locking")),
                 ),
             );
         }
@@ -2223,34 +2225,34 @@ impl Render for Workspace {
                     } else {
                         IconName::PanelRight
                     })
-                    .tooltip("Connection properties")
+                    .tooltip(i18n::tr("workspace.properties"))
                     .on_click(move |_, _, cx| {
                         let _ = properties_workspace.update(cx, |ws, cx| ws.toggle_properties(cx));
                     }),
             );
-        let presets: [(&str, gpui_kit::assets::IconName, &str, u8); 4] = [
+        let presets: [(&str, gpui_kit::assets::IconName, String, u8); 4] = [
             (
                 "layout-single",
                 gpui_kit::assets::IconName::Square,
-                "Single pane (Ctrl+Alt+1)",
+                i18n::tr("workspace.layout.single"),
                 1,
             ),
             (
                 "layout-columns",
                 gpui_kit::assets::IconName::Columns2,
-                "Left / right (Ctrl+Alt+2)",
+                i18n::tr("workspace.layout.columns"),
                 2,
             ),
             (
                 "layout-rows",
                 gpui_kit::assets::IconName::Rows2,
-                "Top / bottom (Ctrl+Alt+3)",
+                i18n::tr("workspace.layout.rows"),
                 3,
             ),
             (
                 "layout-grid",
                 gpui_kit::assets::IconName::LayoutGrid,
-                "Grid (Ctrl+Alt+4)",
+                i18n::tr("workspace.layout.grid"),
                 4,
             ),
         ];
@@ -2275,7 +2277,7 @@ impl Render for Workspace {
                     .ghost()
                     .small()
                     .icon(gpui_kit::assets::IconName::SquareSplitHorizontal)
-                    .tooltip("Split active tab right")
+                    .tooltip(i18n::tr("workspace.split_right"))
                     .on_click(move |_, window, cx| {
                         let _ = split_right_workspace
                             .update(cx, |ws, cx| ws.split_active(Placement::Right, window, cx));
@@ -2286,7 +2288,7 @@ impl Render for Workspace {
                     .ghost()
                     .small()
                     .icon(gpui_kit::assets::IconName::SquareSplitVertical)
-                    .tooltip("Split active tab down")
+                    .tooltip(i18n::tr("workspace.split_down"))
                     .on_click(move |_, window, cx| {
                         let _ = split_down_workspace
                             .update(cx, |ws, cx| ws.split_active(Placement::Bottom, window, cx));

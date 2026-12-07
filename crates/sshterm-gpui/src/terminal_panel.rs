@@ -25,6 +25,7 @@ use sshterm_terminal::{AppSettings, HighlightSpan, TerminalView, ThemeChoice};
 use tokio::runtime::Handle;
 
 use crate::console::ConsoleSession;
+use crate::i18n;
 use crate::terminal_session::SessionIo;
 use crate::theme::background_with_opacity;
 use crate::workspace::Workspace;
@@ -145,11 +146,7 @@ impl TerminalPanel {
     }
 
     /// Applies a connection's saved terminal fg/bg overrides.
-    pub fn set_terminal_colors(
-        &mut self,
-        colors: Option<(Rgba, Rgba)>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_terminal_colors(&mut self, colors: Option<(Rgba, Rgba)>, cx: &mut Context<Self>) {
         self.terminal_colors = colors;
         self.view
             .update(cx, |view, cx| view.set_terminal_colors(colors, cx));
@@ -325,9 +322,9 @@ impl Panel for TerminalPanel {
                 .tooltip(move |_, cx| {
                     cx.new(|_| {
                         gpui_kit::component::tooltip::Tooltip::new(if protected {
-                            "Allow this session in broadcast"
+                            i18n::tr("terminal.allow")
                         } else {
-                            "Protect this session from broadcast"
+                            i18n::tr("terminal.protect")
                         })
                     })
                     .into()
@@ -387,18 +384,22 @@ impl Panel for TerminalPanel {
             .context_menu(move |menu, _, _| {
                 let close_others = close_workspace.clone();
                 let close_pane = close_workspace.clone();
-                menu.item(PopupMenuItem::new("Close all but this tab").on_click(
-                    move |_, window, cx| {
-                        let _ = close_others
-                            .update(cx, |ws, cx| ws.close_other_tabs(entity, window, cx));
-                    },
-                ))
-                .item(PopupMenuItem::new("Close all tabs in this pane").on_click(
-                    move |_, window, cx| {
-                        let _ =
-                            close_pane.update(cx, |ws, cx| ws.close_pane_tabs(entity, window, cx));
-                    },
-                ))
+                menu.item(
+                    PopupMenuItem::new(i18n::tr("terminal.close_others")).on_click(
+                        move |_, window, cx| {
+                            let _ = close_others
+                                .update(cx, |ws, cx| ws.close_other_tabs(entity, window, cx));
+                        },
+                    ),
+                )
+                .item(
+                    PopupMenuItem::new(i18n::tr("terminal.close_pane")).on_click(
+                        move |_, window, cx| {
+                            let _ = close_pane
+                                .update(cx, |ws, cx| ws.close_pane_tabs(entity, window, cx));
+                        },
+                    ),
+                )
             })
     }
 
@@ -575,23 +576,21 @@ impl Render for EmptyPanel {
                             .text_size(px(14.))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child("No terminal open"),
+                            .child(i18n::tr("terminal.empty")),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
                             .text_center()
-                            .child(
-                                "Double-click a connection in the tree. PowerShell and WSL are listed there too.",
-                            ),
+                            .child(i18n::tr("terminal.empty_hint")),
                     )
                     .child(
                         Button::new("focus-tree")
                             .primary()
                             .small()
                             .icon(IconName::Search)
-                            .label("Find a connection")
+                            .label(i18n::tr("terminal.find"))
                             .on_click(move |_, window, cx| {
                                 let _ = tree_workspace.update(cx, |ws, cx| {
                                     ws.focus_tree(window, cx);

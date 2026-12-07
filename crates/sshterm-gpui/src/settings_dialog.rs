@@ -11,12 +11,14 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue}
 use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
-    div, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    WeakEntity, Window, div, px,
 };
+use rust_i18n::t;
 use sshterm_core::config::{Config, LogMode, WindowBackdrop};
 
 use crate::appearance;
+use crate::i18n;
 use crate::theme;
 use crate::workspace::Workspace;
 
@@ -42,12 +44,12 @@ pub fn open(
 ) {
     let search = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("Search settings")
+            .placeholder(i18n::tr("settings.search"))
             .default_value("")
     });
     let background = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("Path to an image file")
+            .placeholder(i18n::tr("settings.appearance.background_path"))
             .default_value(config.appearance.background_image.clone())
     });
     let panel_opacity = cx.new(|_| {
@@ -120,15 +122,14 @@ pub fn open(
             .min(viewport_height * 0.96);
         let search_for_key = search.clone();
         dialog
-            .title("Settings")
+            .title(i18n::tr("settings.title"))
             .bg(theme::opaque_surface(cx.theme().popover))
             .width(px(width))
             .centered()
             .keyboard(false)
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Close"))),
-            )
+            .footer(DialogFooter::new().child(
+                DialogClose::new().trigger(|button| button.label(i18n::tr("settings.close"))),
+            ))
             .child(
                 v_flex()
                     .id("settings-content")
@@ -170,45 +171,41 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
         );
     }
 
-    if section_matches("Language", &["Language"], &query) {
+    if section_matches(
+        i18n::tr("settings.language.label"),
+        &[i18n::tr("settings.language.label")],
+        &query,
+    ) {
         any = true;
-        let current_language = match state.borrow().config.language.as_str() {
-            "es" => "es",
-            _ => "en",
-        };
-        body = body.child(section("Language", vec![choice_row(
-            state,
-            "settings-language",
-            "Language",
-            &[("en", "English"), ("es", "Español")],
-            current_language,
-            |config, value| config.language = value.to_string(),
-            cx,
-        ), hint(
-            "The selection is saved now; GPUI screens remain English until their translations are ported.",
-            cx,
-        )]));
+        body = body.child(section(
+            i18n::tr("settings.language.label"),
+            vec![language_row(state, cx)],
+        ));
     }
 
     if section_matches(
-        "Appearance",
+        i18n::tr("settings.appearance.title"),
         &[
-            "Theme",
-            "Background image",
-            "Window transparency",
-            "Interface opacity",
-            "Terminal opacity",
+            i18n::tr("settings.appearance.theme"),
+            i18n::tr("settings.appearance.background_image"),
+            i18n::tr("settings.appearance.window_transparency"),
+            i18n::tr("settings.appearance.interface_opacity"),
+            i18n::tr("settings.appearance.terminal_opacity"),
         ],
         &query,
     ) {
         any = true;
         let mut rows = Vec::new();
-        if row_matches("Appearance", "Theme", &query) {
+        if row_matches(
+            i18n::tr("settings.appearance.title"),
+            i18n::tr("settings.appearance.theme"),
+            &query,
+        ) {
             rows.push(
                 choice_row(
                     state,
                     "settings-theme",
-                    "Theme",
+                    i18n::tr("settings.appearance.theme"),
                     &theme::ALL_THEMES.map(|value| (value, theme::theme_label(value))),
                     state.borrow().config.theme,
                     |config, value| config.theme = value,
@@ -217,19 +214,30 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 .into_any_element(),
             );
         }
-        if row_matches("Appearance", "Background image", &query) {
+        if row_matches(
+            i18n::tr("settings.appearance.title"),
+            i18n::tr("settings.appearance.background_image"),
+            &query,
+        ) {
             rows.push(background_row(state, cx));
         }
-        if row_matches("Appearance", "Window transparency", &query) {
+        if row_matches(
+            i18n::tr("settings.appearance.title"),
+            i18n::tr("settings.appearance.window_transparency"),
+            &query,
+        ) {
             rows.push(
                 choice_row(
                     state,
                     "settings-backdrop",
-                    "Window transparency",
+                    i18n::tr("settings.appearance.window_transparency"),
                     &[
-                        (WindowBackdrop::Off, "Off"),
-                        (WindowBackdrop::Transparent, "See-through"),
-                        (WindowBackdrop::Mica, "Mica (Windows 11)"),
+                        (WindowBackdrop::Off, i18n::tr("settings.appearance.off")),
+                        (
+                            WindowBackdrop::Transparent,
+                            i18n::tr("settings.appearance.see_through"),
+                        ),
+                        (WindowBackdrop::Mica, i18n::tr("settings.appearance.mica")),
                     ],
                     state.borrow().config.appearance.window_backdrop,
                     |config, value| config.appearance.window_backdrop = value,
@@ -238,68 +246,74 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 .into_any_element(),
             );
             if state.borrow().config.appearance.window_backdrop != state.borrow().active_backdrop {
-                rows.push(hint(
-                    "Restart SSHTerm to apply the selected window material.",
-                    cx,
-                ));
+                rows.push(hint(i18n::tr("settings.appearance.restart_notice"), cx));
             }
         }
-        if row_matches("Appearance", "Interface opacity", &query) {
+        if row_matches(
+            i18n::tr("settings.appearance.title"),
+            i18n::tr("settings.appearance.interface_opacity"),
+            &query,
+        ) {
             rows.push(opacity_row(state, false, cx));
         }
-        if row_matches("Appearance", "Terminal opacity", &query) {
+        if row_matches(
+            i18n::tr("settings.appearance.title"),
+            i18n::tr("settings.appearance.terminal_opacity"),
+            &query,
+        ) {
             rows.push(opacity_row(state, true, cx));
         }
-        rows.push(hint(
-            "Opacity applies while a background image or transparent window is visible.",
-            cx,
-        ));
-        body = body.child(section("Appearance", rows));
+        rows.push(hint(i18n::tr("settings.appearance.opacity_hint"), cx));
+        body = body.child(section(i18n::tr("settings.appearance.title"), rows));
     }
 
     if section_matches(
-        "Keyboard shortcuts",
+        i18n::tr("settings.keyboard.title"),
         &[
-            "Command console",
-            "Layout presets",
-            "Pane focus and tab move",
-            "Terminal input",
-            "Send command",
+            i18n::tr("settings.keyboard.console"),
+            i18n::tr("settings.keyboard.layouts"),
+            i18n::tr("settings.keyboard.panes"),
+            i18n::tr("settings.keyboard.send"),
+            i18n::tr("settings.keyboard.terminal_copy"),
         ],
         &query,
     ) {
         any = true;
         let rows = [
-            "Ctrl+Alt+K — toggle the command console",
-            "Ctrl+Alt+1…4 — single, columns, rows, or grid layout",
-            "Ctrl+Alt+Arrow keys (or Ctrl+Alt+, / .) — focus another pane; Ctrl+Alt+Shift+Arrow keys — move the active tab",
-            "Ctrl+Shift+C/V/A/D — copy, paste, select all, or clear selection",
-            "Ctrl+Enter — send the console command",
+            i18n::tr("settings.keyboard.console"),
+            i18n::tr("settings.keyboard.layouts"),
+            i18n::tr("settings.keyboard.panes"),
+            i18n::tr("settings.keyboard.terminal_copy"),
+            i18n::tr("settings.keyboard.send"),
         ]
         .into_iter()
-        .filter(|label| row_matches("Keyboard shortcuts", label, &query))
+        .filter(|label| row_matches(i18n::tr("settings.keyboard.title"), label, &query))
         .map(|label| hint(label, cx))
         .collect();
-        body = body.child(section("Keyboard shortcuts", rows));
+        body = body.child(section(i18n::tr("settings.keyboard.title"), rows));
     }
 
     if section_matches(
-        "Application behavior",
+        i18n::tr("settings.behavior.title"),
         &[
-            "Keep sessions open on lock",
-            "Keep tunnels running on lock",
-            "Keep SFTP sessions open on lock",
-            "Close to tray",
+            i18n::tr("settings.behavior.keep_sessions"),
+            i18n::tr("settings.behavior.keep_tunnels"),
+            i18n::tr("settings.behavior.keep_sftp"),
+            i18n::tr("settings.behavior.close_to_tray"),
         ],
         &query,
     ) {
         any = true;
         let mut rows = Vec::new();
-        if row_matches("Application behavior", "Keep sessions open on lock", &query) {
+        if row_matches(
+            i18n::tr("settings.behavior.title"),
+            i18n::tr("settings.behavior.keep_sessions"),
+            &query,
+        ) {
             rows.push(toggle_row(
                 state,
                 "settings-keep-sessions-on-lock",
-                "Keep terminal sessions open when locking the vault",
+                i18n::tr("settings.behavior.keep_sessions"),
                 state
                     .borrow()
                     .config
@@ -307,37 +321,31 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                     .keep_sessions_open_on_lock,
                 |config, value| config.app_behavior.keep_sessions_open_on_lock = value,
             ));
-            rows.push(hint(
-                "Open SSH shells stay connected while locked. Their credentials remain in memory until the sessions close.",
-                cx,
-            ));
+            rows.push(hint(i18n::tr("settings.behavior.keep_sessions_hint"), cx));
         }
         if row_matches(
-            "Application behavior",
-            "Keep tunnels running on lock",
+            i18n::tr("settings.behavior.title"),
+            i18n::tr("settings.behavior.keep_tunnels"),
             &query,
         ) {
             rows.push(toggle_row(
                 state,
                 "settings-keep-tunnels-on-lock",
-                "Keep independent tunnels running when locking the vault",
+                i18n::tr("settings.behavior.keep_tunnels"),
                 state.borrow().config.app_behavior.keep_tunnels_on_lock(),
                 |config, value| config.app_behavior.stop_tunnels_on_lock = !value,
             ));
-            rows.push(hint(
-                "Independent tunnel processes and their askpass helpers stay in memory while the vault is locked.",
-                cx,
-            ));
+            rows.push(hint(i18n::tr("settings.behavior.keep_tunnels_hint"), cx));
         }
         if row_matches(
-            "Application behavior",
-            "Keep SFTP sessions open on lock",
+            i18n::tr("settings.behavior.title"),
+            i18n::tr("settings.behavior.keep_sftp"),
             &query,
         ) {
             rows.push(toggle_row(
                 state,
                 "settings-keep-sftp-on-lock",
-                "Keep SFTP sessions open when locking the vault",
+                i18n::tr("settings.behavior.keep_sftp"),
                 state
                     .borrow()
                     .config
@@ -345,65 +353,82 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                     .keep_sftp_sessions_open_on_lock,
                 |config, value| config.app_behavior.keep_sftp_sessions_open_on_lock = value,
             ));
-            rows.push(hint(
-                "SFTP sessions keep their credentials in memory until they close.",
-                cx,
-            ));
+            rows.push(hint(i18n::tr("settings.behavior.keep_sftp_hint"), cx));
         }
-        if row_matches("Application behavior", "Close to tray", &query) {
+        if row_matches(
+            i18n::tr("settings.behavior.title"),
+            i18n::tr("settings.behavior.close_to_tray"),
+            &query,
+        ) {
             rows.push(toggle_row(
                 state,
                 "settings-close-to-tray",
-                "Close the main window to the system tray",
+                i18n::tr("settings.behavior.close_to_tray"),
                 state.borrow().config.app_behavior.close_to_tray,
                 |config, value| config.app_behavior.close_to_tray = value,
             ));
-            rows.push(hint(
-                "On Windows, closing the main window hides SSHTerm in the system tray; use the tray icon to restore or exit.",
-                cx,
-            ));
+            rows.push(hint(i18n::tr("settings.behavior.close_to_tray_hint"), cx));
         }
-        body = body.child(section("Application behavior", rows));
+        body = body.child(section(i18n::tr("settings.behavior.title"), rows));
     }
 
     if section_matches(
-        "Diagnostics",
-        &["Debug logging", "Session logs", "Log mode"],
+        i18n::tr("settings.diagnostics.title"),
+        &[
+            i18n::tr("settings.diagnostics.debug_logging"),
+            i18n::tr("settings.diagnostics.session_logs"),
+            i18n::tr("settings.diagnostics.log_mode"),
+        ],
         &query,
     ) {
         any = true;
         let mut rows = Vec::new();
-        if row_matches("Diagnostics", "Debug logging", &query) {
+        if row_matches(
+            i18n::tr("settings.diagnostics.title"),
+            i18n::tr("settings.diagnostics.debug_logging"),
+            &query,
+        ) {
             rows.push(toggle_row(
                 state,
                 "settings-debug",
-                "Enable application diagnostics",
+                i18n::tr("settings.diagnostics.debug_logging"),
                 state.borrow().config.debug_logging,
                 |config, value| config.debug_logging = value,
             ));
             rows.push(hint(
-                "Writes session start/end and terminal resize events to logs/debug.log (rotated at 2 MiB). Terminal text, commands, passwords, and SSH keys are never recorded.",
+                i18n::tr("settings.diagnostics.debug_logging_hint"),
                 cx,
             ));
         }
-        if row_matches("Diagnostics", "Session logs", &query) {
+        if row_matches(
+            i18n::tr("settings.diagnostics.title"),
+            i18n::tr("settings.diagnostics.session_logs"),
+            &query,
+        ) {
             rows.push(toggle_row(
                 state,
                 "settings-log-output",
-                "Write a log file for each new session",
+                i18n::tr("settings.diagnostics.session_logs"),
                 state.borrow().config.log_output,
                 |config, value| config.log_output = value,
             ));
         }
-        if row_matches("Diagnostics", "Log mode", &query) {
+        if row_matches(
+            i18n::tr("settings.diagnostics.title"),
+            i18n::tr("settings.diagnostics.log_mode"),
+            &query,
+        ) {
             rows.push(
                 choice_row(
                     state,
                     "settings-log-mode",
-                    "Log mode",
+                    i18n::tr("settings.diagnostics.log_mode"),
                     &[
-                        (LogMode::Screen, "Rendered screen"),
-                        (LogMode::Raw, "Raw PTY output"),
+                        (
+                            LogMode::Screen,
+                            i18n::tr("settings.diagnostics.rendered_screen"),
+                        ),
+                        (LogMode::Raw, i18n::tr("settings.diagnostics.raw_pty")),
                     ],
                     state.borrow().config.log_mode,
                     |config, value| config.log_mode = value,
@@ -412,116 +437,117 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 .into_any_element(),
             );
         }
-        body = body.child(section("Diagnostics", rows));
+        body = body.child(section(i18n::tr("settings.diagnostics.title"), rows));
     }
 
     if section_matches(
-        "Terminal",
+        i18n::tr("settings.terminal.title"),
         &[
-            "Highlight rules",
-            "Copy on selection",
-            "Right-click copy",
-            "Middle-click copy",
-            "Right-click paste",
-            "Middle-click paste",
-            "Ctrl+C copy",
-            "Confirm multi-line paste",
-            "Confirm broadcast",
-            "Keep disconnected sessions",
+            i18n::tr("settings.terminal.highlight"),
+            i18n::tr("settings.terminal.copy_on_selection_label"),
+            i18n::tr("settings.terminal.right_click_copy_label"),
+            i18n::tr("settings.terminal.middle_click_copy_label"),
+            i18n::tr("settings.terminal.right_click_paste_label"),
+            i18n::tr("settings.terminal.middle_click_paste_label"),
+            i18n::tr("settings.terminal.ctrl_c_copy_label"),
+            i18n::tr("settings.terminal.confirm_multiline_label"),
+            i18n::tr("settings.terminal.confirm_multisend_label"),
+            i18n::tr("settings.terminal.keep_disconnected_label"),
         ],
         &query,
     ) {
         any = true;
         let terminal = state.borrow().config.terminal;
-        type TerminalRow = (
-            &'static str,
-            &'static str,
-            &'static str,
-            bool,
-            fn(&mut Config, bool),
-        );
+        fn s(key: &str) -> String {
+            i18n::tr(key)
+        }
+        type TerminalRow = (&'static str, String, String, bool, fn(&mut Config, bool));
         let definitions: [TerminalRow; 9] = [
             (
                 "copy-selection",
-                "Copy on selection",
-                "Copy selected text automatically",
+                s("settings.terminal.copy_on_selection_label"),
+                s("settings.terminal.copy_on_selection"),
                 terminal.copy_on_selection,
                 |c, v| c.terminal.copy_on_selection = v,
             ),
             (
                 "right-copy",
-                "Right-click copy",
-                "Right-click copies when text is selected",
+                s("settings.terminal.right_click_copy_label"),
+                s("settings.terminal.right_click_copy"),
                 terminal.right_click_copy,
                 |c, v| c.terminal.right_click_copy = v,
             ),
             (
                 "middle-copy",
-                "Middle-click copy",
-                "Middle-click copies when text is selected",
+                s("settings.terminal.middle_click_copy_label"),
+                s("settings.terminal.middle_click_copy"),
                 terminal.middle_click_copy,
                 |c, v| c.terminal.middle_click_copy = v,
             ),
             (
                 "right-paste",
-                "Right-click paste",
-                "Right-click pastes otherwise",
+                s("settings.terminal.right_click_paste_label"),
+                s("settings.terminal.right_click_paste"),
                 terminal.right_click_paste,
                 |c, v| c.terminal.right_click_paste = v,
             ),
             (
                 "middle-paste",
-                "Middle-click paste",
-                "Middle-click pastes otherwise",
+                s("settings.terminal.middle_click_paste_label"),
+                s("settings.terminal.middle_click_paste"),
                 terminal.middle_click_paste,
                 |c, v| c.terminal.middle_click_paste = v,
             ),
             (
                 "ctrl-c-copy",
-                "Ctrl+C copy",
-                "Ctrl+C copies a selection; without one it sends interrupt",
+                s("settings.terminal.ctrl_c_copy_label"),
+                s("settings.terminal.ctrl_c_copy"),
                 terminal.ctrl_c_copy,
                 |c, v| c.terminal.ctrl_c_copy = v,
             ),
             (
                 "confirm-paste",
-                "Confirm multi-line paste",
-                "Confirm before pasting multiple lines",
+                s("settings.terminal.confirm_multiline_label"),
+                s("settings.terminal.confirm_multiline"),
                 terminal.confirm_multiline_paste,
                 |c, v| c.terminal.confirm_multiline_paste = v,
             ),
             (
                 "confirm-broadcast",
-                "Confirm broadcast",
-                "Confirm before sending to multiple terminals",
+                s("settings.terminal.confirm_multisend_label"),
+                s("settings.terminal.confirm_multisend"),
                 terminal.confirm_multi_terminal_send,
                 |c, v| c.terminal.confirm_multi_terminal_send = v,
             ),
             (
                 "keep-disconnected",
-                "Keep disconnected sessions",
-                "Keep terminal tabs after the session exits",
+                s("settings.terminal.keep_disconnected_label"),
+                s("settings.terminal.keep_disconnected"),
                 terminal.keep_disconnected_sessions,
                 |c, v| c.terminal.keep_disconnected_sessions = v,
             ),
         ];
         let mut rows = Vec::new();
-        if row_matches("Terminal", "Highlight rules", &query) {
+        if row_matches(
+            i18n::tr("settings.terminal.title"),
+            i18n::tr("settings.terminal.highlight"),
+            &query,
+        ) {
             rows.push(
                 Button::new("settings-highlight-test")
                     .ghost()
                     .small()
-                    .label("Open syntax-highlighting tester")
+                    .label(i18n::tr("settings.terminal.highlight"))
                     .on_click(|_, window, cx| crate::highlight_dialog::open(window, cx))
                     .into_any_element(),
             );
         }
         for (id, search_label, label, value, setter) in definitions {
-            if row_matches("Terminal", search_label, &query) {
+            if row_matches(i18n::tr("settings.terminal.title"), &search_label, &query) {
                 rows.push(toggle_row(state, id, label, value, setter));
             }
         }
-        body = body.child(section("Terminal", rows));
+        body = body.child(section(i18n::tr("settings.terminal.title"), rows));
     }
 
     if !any {
@@ -532,29 +558,30 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 .text_center()
                 .text_size(px(14.))
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("No settings match “{}”.", query.trim())),
+                .child(i18n::tr_with("settings.no_match", "query", query.trim())),
         );
     }
     body.into_any_element()
 }
 
-fn section_matches(title: &str, labels: &[&str], query: &str) -> bool {
+fn section_matches<T: AsRef<str>, U: AsRef<str>>(title: U, labels: &[T], query: &str) -> bool {
     let query = query.trim().to_lowercase();
     query.is_empty()
-        || title.to_lowercase().contains(&query)
+        || title.as_ref().to_lowercase().contains(&query)
         || labels
             .iter()
-            .any(|label| label.to_lowercase().contains(&query))
+            .any(|label| label.as_ref().to_lowercase().contains(&query))
 }
 
-fn row_matches(title: &str, label: &str, query: &str) -> bool {
+fn row_matches<T1: AsRef<str>, T2: AsRef<str>>(title: T1, label: T2, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     query.is_empty()
-        || title.to_lowercase().contains(&query)
-        || label.to_lowercase().contains(&query)
+        || title.as_ref().to_lowercase().contains(&query)
+        || label.as_ref().to_lowercase().contains(&query)
 }
 
-fn section(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+fn section(title: impl Into<String>, rows: Vec<AnyElement>) -> AnyElement {
+    let title = title.into();
     v_flex()
         .gap_2()
         .child(
@@ -579,11 +606,12 @@ fn hint(text: impl Into<String>, cx: &App) -> AnyElement {
 fn toggle_row(
     state: &Rc<RefCell<DialogState>>,
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     checked: bool,
     setter: fn(&mut Config, bool),
 ) -> AnyElement {
     let state = state.clone();
+    let label: SharedString = label.into();
     Checkbox::new(id)
         .label(label)
         .checked(checked)
@@ -595,11 +623,11 @@ fn toggle_row(
         .into_any_element()
 }
 
-fn choice_row<T: Copy + PartialEq + 'static>(
+fn choice_row<T: Copy + PartialEq + 'static, S: Into<SharedString> + Clone + 'static>(
     state: &Rc<RefCell<DialogState>>,
     id: &'static str,
-    label: &'static str,
-    options: &[(T, &'static str)],
+    label: impl Into<SharedString>,
+    options: &[(T, S)],
     current: T,
     setter: fn(&mut Config, T),
     cx: &App,
@@ -607,10 +635,11 @@ fn choice_row<T: Copy + PartialEq + 'static>(
     let current_label = options
         .iter()
         .find(|(value, _)| *value == current)
-        .map(|(_, label)| *label)
-        .unwrap_or("Unknown");
+        .map(|(_, label)| label.clone().into())
+        .unwrap_or_else(|| i18n::tr("settings.unknown").into());
     let options = options.to_vec();
     let menu_state = state.clone();
+    let label = label.into();
     v_flex()
         .gap_1()
         .child(
@@ -632,7 +661,7 @@ fn choice_row<T: Copy + PartialEq + 'static>(
                         let state = menu_state.clone();
                         let value = *value;
                         menu = menu.item(
-                            PopupMenuItem::new(*option_label)
+                            PopupMenuItem::new(option_label.clone())
                                 .checked(value == current)
                                 .on_click(move |_, window, cx| {
                                     let mut next = state.borrow().config.clone();
@@ -647,12 +676,73 @@ fn choice_row<T: Copy + PartialEq + 'static>(
         .into_any_element()
 }
 
+/// Language selector: switches the active locale immediately and persists the
+/// choice, so the rest of the dialog (and the app) re-renders translated.
+fn language_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
+    let current = i18n::current_language();
+    let options = [
+        ("en", t!("settings.language.english").to_string()),
+        ("es", t!("settings.language.spanish").to_string()),
+    ];
+    let current_label = options
+        .iter()
+        .find(|(value, _)| *value == current)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| t!("settings.language.english").to_string());
+    let menu_state = state.clone();
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("settings.language.label")),
+        )
+        .child(
+            DropdownButton::new("settings-language")
+                .button(
+                    Button::new((gpui_kit::ElementId::from("settings-language"), "button"))
+                        .ghost()
+                        .small()
+                        .label(current_label),
+                )
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (value, option_label) in &options {
+                        let state = menu_state.clone();
+                        let value = *value;
+                        menu = menu.item(
+                            PopupMenuItem::new(option_label.clone())
+                                .checked(value == current)
+                                .on_click(move |_, window, cx| {
+                                    let mut next = state.borrow().config.clone();
+                                    next.language = value.to_string();
+                                    if let Err(error) = crate::i18n::set_locale(value) {
+                                        state.borrow_mut().save_error = Some(error);
+                                        refresh(&state, cx);
+                                        return;
+                                    }
+                                    commit(&state, next, window, cx);
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
+        .into_any_element()
+}
+
 fn opacity_row(state: &Rc<RefCell<DialogState>>, terminal: bool, cx: &App) -> AnyElement {
     let state_ref = state.borrow();
     let (label, slider) = if terminal {
-        ("Terminal opacity", state_ref.terminal_opacity.clone())
+        (
+            i18n::tr("settings.appearance.terminal_opacity"),
+            state_ref.terminal_opacity.clone(),
+        )
     } else {
-        ("Interface opacity", state_ref.panel_opacity.clone())
+        (
+            i18n::tr("settings.appearance.interface_opacity"),
+            state_ref.panel_opacity.clone(),
+        )
     };
     let SliderValue::Single(value) = slider.read(cx).value() else {
         unreachable!()
@@ -663,12 +753,12 @@ fn opacity_row(state: &Rc<RefCell<DialogState>>, terminal: bool, cx: &App) -> An
         .child(
             h_flex()
                 .justify_between()
-                .child(div().text_size(px(12.)).child(label))
+                .child(div().text_size(px(12.)).child(label.clone()))
                 .child(
                     div()
                         .text_size(px(12.))
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("{}%", value as u8)),
+                        .child(i18n::tr_with("settings.percent", "value", value as u8)),
                 ),
         )
         .child(Slider::new(&slider).horizontal().accessibility_label(label))
@@ -685,7 +775,7 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
             div()
                 .text_size(px(12.))
                 .text_color(cx.theme().muted_foreground)
-                .child("Background image"),
+                .child(i18n::tr("settings.appearance.background_image")),
         )
         .child(
             h_flex()
@@ -700,14 +790,14 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
                     Button::new("settings-background-apply")
                         .ghost()
                         .small()
-                        .label("Apply")
+                        .label(i18n::tr("settings.appearance.apply"))
                         .on_click(move |_, _, cx| apply_background(&apply_state, cx)),
                 )
                 .child(
                     Button::new("settings-background-clear")
                         .ghost()
                         .small()
-                        .label("Remove")
+                        .label(i18n::tr("settings.appearance.remove"))
                         .disabled(state.borrow().config.appearance.background_image.is_empty())
                         .on_click(move |_, window, cx| {
                             clear_state
@@ -725,10 +815,7 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
                 .child(error)
                 .into_any_element()
         }))
-        .child(hint(
-            "PNG, JPG, WebP, GIF, or BMP, up to 20 MiB. Relative paths start in config/.",
-            cx,
-        ))
+        .child(hint(i18n::tr("settings.appearance.image_hint"), cx))
         .into_any_element()
 }
 
@@ -742,10 +829,10 @@ fn apply_background(state: &Rc<RefCell<DialogState>>, cx: &mut App) {
         .to_string();
     if let Err(error) = appearance::background_image_path(&path) {
         state.borrow_mut().image_error = Some(match error {
-            "background_format" => "Choose a PNG, JPG, WebP, GIF, or BMP image.".to_string(),
-            "background_missing" => "The background image could not be found.".to_string(),
-            "background_too_large" => "The background image must be 20 MiB or smaller.".to_string(),
-            _ => "The background image could not be used.".to_string(),
+            "background_format" => i18n::tr("settings.appearance.image_picker"),
+            "background_missing" => i18n::tr("settings.appearance.image_not_found"),
+            "background_too_large" => i18n::tr("settings.appearance.image_too_large"),
+            _ => i18n::tr("settings.appearance.image_unusable"),
         });
         refresh(state, cx);
         return;
@@ -767,12 +854,12 @@ fn commit(state: &Rc<RefCell<DialogState>>, next: Config, window: &mut Window, c
             state.save_error = None;
         }
         Ok(Err(error)) => {
-            state.borrow_mut().save_error = Some(format!("Could not save settings: {error}"));
+            state.borrow_mut().save_error =
+                Some(i18n::tr_with("settings.error.save", "error", &error));
             report_save_error(window, cx, &error);
         }
         Err(_) => {
-            state.borrow_mut().save_error =
-                Some("Could not apply settings because the workspace is unavailable.".to_string());
+            state.borrow_mut().save_error = Some(i18n::tr("settings.error.apply_unavailable"));
         }
     }
     refresh(state, cx);
@@ -801,11 +888,11 @@ fn commit_without_window(state: &Rc<RefCell<DialogState>>, next: Config, cx: &mu
             );
         }
         Ok(Err(error)) => {
-            state.borrow_mut().save_error = Some(format!("Could not save settings: {error}"));
+            state.borrow_mut().save_error =
+                Some(i18n::tr_with("settings.error.save", "error", &error));
         }
         Err(_) => {
-            state.borrow_mut().save_error =
-                Some("Could not apply settings because the workspace is unavailable.".to_string());
+            state.borrow_mut().save_error = Some(i18n::tr("settings.error.apply_unavailable"));
         }
     }
     refresh(state, cx);
@@ -813,7 +900,8 @@ fn commit_without_window(state: &Rc<RefCell<DialogState>>, next: Config, cx: &mu
 
 fn report_save_error(window: &mut Window, cx: &mut App, error: &str) {
     window.push_notification(
-        Notification::error(format!("Could not save settings: {error}")).title("Settings"),
+        Notification::error(i18n::tr_with("settings.error.save", "error", error))
+            .title(i18n::tr("settings.title")),
         cx,
     );
 }

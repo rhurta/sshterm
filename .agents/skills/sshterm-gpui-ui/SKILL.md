@@ -134,7 +134,12 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
 
 - Jump hosts and port forwards are edited in the full connection editor, not inline
   in the pane.
-- The GPUI app is still English-only; the language setting is saved but unused.
+- The GPUI app is English by default; Spanish is available through the
+  rust-i18n catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`. The lock
+  screen, Settings dialog, workspace title bar, connection tree and terminal
+  panel are translated; remaining screens still use English literals. Use
+  `crate::i18n::tr("key")` for any new user-visible string and add the key to
+  both catalogs.
 - The native file chooser is opened ownerless (a modal loop inside a GPUI update is
   a re-entrancy hazard); it appears above the window but is not strictly modal.
 - Tab-level "close others / close all in pane" are a right-click `context_menu`
