@@ -8030,6 +8030,7 @@ dependencies = [
  "image",
  "raw-window-handle",
  "rfd",
+ "rust-i18n",
  "serde",
  "sshterm-core",
  "sshterm-terminal",
