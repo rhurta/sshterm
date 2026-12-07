@@ -233,13 +233,14 @@ remain outstanding. The core APIs are:
 
 ### 2.5 Scripts library with its own password — `P3`
 
-`script_store::unlock` (`crates/sshterm-core/src/script_store.rs:91`) exists;
-GPUI reports "not ported yet" (`scripts_dialog.rs:861`), while Tauri shows an
-unlock form (`src/lib/ScriptsDialog.svelte:340-373`).
+Implemented: the GPUI scripts dialog shows a masked password field and an
+**Unlock** button when `status == "needs_password"`, calls
+`script_store::unlock` on the tokio runtime, reports wrong-password/empty
+errors inline, and refreshes the console favorites on success. Tauri's
+equivalent is `src/lib/ScriptsDialog.svelte:340-373`.
 
-- [ ] Show the unlock form when `status == "needs_password"`.
-- [ ] Call `script_store::unlock`, surface wrong-password errors, refocus on open.
-- [ ] Verify wrong password, cancel, lock, and relaunch.
+- [ ] Verify wrong password, cancel, vault lock, and relaunch against a real
+      scripts vault with its own password.
 
 ### 2.6 Window size & position persistence — `P3` (scope decision needed)
 

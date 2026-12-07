@@ -52,6 +52,20 @@ impl Palette {
         palette
     }
 
+    /// Replace the theme's default foreground/background with per-connection
+    /// colors. The 16 ANSI slots and program-driven OSC colors are untouched.
+    pub(crate) fn with_default_colors(mut self, fg: Rgba, bg: Rgba) -> Self {
+        use ansi::NamedColor::*;
+        self.default_fg = fg;
+        self.default_bg = bg;
+        for name in [Foreground, BrightForeground, Cursor] {
+            self.resolved[name as usize] = Some(fg);
+        }
+        self.resolved[Background as usize] = Some(bg);
+        self.resolved[DimForeground as usize] = Some(dim(fg, bg));
+        self
+    }
+
     pub(crate) fn resolve(&self, color: &ansi::Color) -> Rgba {
         match color {
             ansi::Color::Spec(rgb) => to_rgba(*rgb),

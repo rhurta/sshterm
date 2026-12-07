@@ -59,6 +59,8 @@ pub struct TerminalView {
     theme: ThemeChoice,
     /// Subtle per-connection identity tint for the default terminal surface.
     identity_tint: Option<Rgba>,
+    /// Per-connection default foreground/background overrides.
+    custom_colors: Option<(Rgba, Rgba)>,
     /// Effective font size: `settings.font_size` plus this tab's zoom.
     font_size: f32,
     /// Per-tab zoom offset in points (Ctrl+=/-/0, Ctrl+scroll); not saved.
@@ -286,6 +288,7 @@ impl TerminalView {
             settings: settings.clone(),
             theme,
             identity_tint: None,
+            custom_colors: None,
             font_size,
             zoom: 0.0,
             cell_width: render::DEFAULT_CELL_WIDTH,
@@ -730,6 +733,17 @@ impl TerminalView {
         self.identity_tint = tint;
         cx.notify();
     }
+
+    /// Applies a connection's custom default foreground/background. ANSI colors
+    /// and program-driven OSC colors remain untouched.
+    pub fn set_terminal_colors(
+        &mut self,
+        colors: Option<(Rgba, Rgba)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.custom_colors = colors;
+        cx.notify();
+    }
 }
 
 /// Index (from the top of the scrollback) of the first visible line:
@@ -831,6 +845,7 @@ mod tests {
                 start + term.grid().screen_lines(),
                 None,
                 &HashMap::new(),
+                None,
             );
             let text = |line: &Vec<CellRender>| {
                 line.iter()

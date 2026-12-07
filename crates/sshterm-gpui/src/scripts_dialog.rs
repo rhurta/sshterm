@@ -2,9 +2,8 @@
 //! or browse it and load a script into the console. Mirrors the Svelte
 //! `ScriptsDialog.svelte` — one dialog, two modes, shared tree management.
 //!
-//! A library that needs its own password (it was not created with the master
-//! password) is reported but not unlocked here; see the deferred list in
-//! `docs/gpui-rewrite.md`.
+//! A library with its own password (not created with the master password) can
+//! be unlocked inline with that password, matching the Tauri scripts dialog.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -23,11 +22,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
+    AnyWindowHandle, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, px,
 };
 use sshterm_core::script_store::{self, SaveScript, ScriptsState};
 use sshterm_core::vault::scripts::ScriptDetail;
+use tokio::sync::oneshot;
 
 use crate::console::{ConsolePanel, LoadedScript};
 use crate::scripts_tree;
@@ -59,6 +59,7 @@ enum Prompt {
 struct State {
     mode: Mode,
     scripts: Arc<ScriptsState>,
+    rt: tokio::runtime::Handle,
     console: WeakEntity<ConsolePanel>,
     /// The console draft to store, captured when the dialog opened.
     body: String,
@@ -67,6 +68,9 @@ struct State {
     search: Entity<InputState>,
     name: Entity<InputState>,
     prompt_name: Entity<InputState>,
+    /// Password for a scripts vault that has its own master password.
+    unlock_password: Entity<InputState>,
+    unlocking: Rc<Cell<bool>>,
     favorite: Rc<Cell<bool>>,
     expanded: RefCell<HashSet<String>>,
     selected: RefCell<Option<String>>,
@@ -81,6 +85,7 @@ pub fn open_load(
     window: &mut Window,
     cx: &mut App,
     scripts: Arc<ScriptsState>,
+    rt: tokio::runtime::Handle,
     console: WeakEntity<ConsolePanel>,
 ) {
     build(
@@ -88,6 +93,7 @@ pub fn open_load(
         cx,
         Mode::Load,
         scripts,
+        rt,
         console,
         String::new(),
         None,
@@ -98,11 +104,12 @@ pub fn open_save(
     window: &mut Window,
     cx: &mut App,
     scripts: Arc<ScriptsState>,
+    rt: tokio::runtime::Handle,
     console: WeakEntity<ConsolePanel>,
     body: String,
     loaded: Option<LoadedScript>,
 ) {
-    build(window, cx, Mode::Save, scripts, console, body, loaded);
+    build(window, cx, Mode::Save, scripts, rt, console, body, loaded);
 }
 
 fn input(
@@ -123,6 +130,7 @@ fn build(
     cx: &mut App,
     mode: Mode,
     scripts: Arc<ScriptsState>,
+    rt: tokio::runtime::Handle,
     console: WeakEntity<ConsolePanel>,
     body: String,
     loaded: Option<LoadedScript>,
@@ -140,6 +148,7 @@ fn build(
     let state = Rc::new(State {
         mode,
         scripts,
+        rt,
         console,
         body,
         selected: RefCell::new(loaded.as_ref().map(|loaded| loaded.id.clone())),
@@ -152,6 +161,12 @@ fn build(
         ),
         name: input(window, cx, "Script name", suggested),
         prompt_name: input(window, cx, "Name", String::new()),
+        unlock_password: cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Scripts library password")
+                .masked(true)
+        }),
+        unlocking: Rc::new(Cell::new(false)),
         favorite: Rc::new(Cell::new(favorite)),
         expanded: RefCell::new(HashSet::new()),
         prompt: RefCell::new(Prompt::None),
@@ -163,6 +178,7 @@ fn build(
     }
 
     let is_load = mode == Mode::Load;
+    let window_handle = window.window_handle();
     window.open_dialog(cx, move |dialog, window, cx| {
         let state = state.clone();
         let ready = script_store::status(&state.scripts).state == "ready";
@@ -256,6 +272,7 @@ fn build(
             )
             .child(body_view(
                 &state,
+                &window_handle,
                 &rows,
                 detail.as_ref(),
                 &prompt,
@@ -280,6 +297,7 @@ fn build(
 
 fn body_view(
     state: &Rc<State>,
+    window_handle: &AnyWindowHandle,
     rows: &[scripts_tree::ScriptRow],
     detail: Option<&ScriptDetail>,
     prompt: &Prompt,
@@ -306,16 +324,39 @@ fn body_view(
                 .bg(theme.warning.opacity(0.12))
                 .child(Icon::new(IconName::TriangleAlert).size_4().text_color(theme.warning))
                 .child(
-                    div()
+                    v_flex()
                         .flex_1()
-                        .text_size(px(12.))
-                        .text_color(theme.warning)
-                        .child(match status.state {
-                            "needs_password" => {
-                                "This library has its own password. Unlocking it from the GPUI shell is not ported yet."
-                            }
-                            "closed" => "The scripts library is locked.",
-                            _ => "The scripts library is unavailable.",
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.warning)
+                                .child(match status.state {
+                                    "needs_password" => {
+                                        "This library has its own password. Enter it to unlock."
+                                    }
+                                    "closed" => "The scripts library is locked.",
+                                    _ => "The scripts library is unavailable.",
+                                }),
+                        )
+                        .when(status.state == "needs_password", |this| {
+                            let state = state.clone();
+                            let handle = window_handle.clone();
+                            this.child(
+                                h_flex().gap_2().child(
+                                    div().w(px(240.)).child(
+                                        Input::new(&state.unlock_password).small().mask_toggle(),
+                                    ),
+                                ).child(
+                                    Button::new("scripts-unlock")
+                                        .small()
+                                        .label("Unlock")
+                                        .disabled(state.unlocking.get())
+                                        .on_click(move |_, _, cx| {
+                                            unlock_library(&state, handle.clone(), cx)
+                                        }),
+                                ),
+                            )
                         }),
                 ),
         );
@@ -844,6 +885,46 @@ fn refresh(state: &Rc<State>, cx: &mut App) {
     input.update(cx, |_, cx| cx.notify());
 }
 
+/// Unlock a scripts vault that has its own password. The blocking file work
+/// runs on the tokio runtime; the result is applied back on the UI thread.
+fn unlock_library(state: &Rc<State>, window_handle: AnyWindowHandle, cx: &mut App) {
+    if state.unlocking.get() {
+        return;
+    }
+    let password = state.unlock_password.read(cx).value().to_string();
+    if password.is_empty() {
+        set_error(state, "empty_password");
+        refresh(state, cx);
+        return;
+    }
+    state.unlocking.set(true);
+    refresh(state, cx);
+
+    let (tx, rx) = oneshot::channel();
+    let scripts = Arc::clone(&state.scripts);
+    state.rt.spawn(async move {
+        let result = script_store::unlock(&scripts, password).await;
+        let _ = tx.send(result);
+    });
+
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        let result = rx.await.unwrap_or_else(|_| Err("unlock_failed".to_string()));
+        let _ = window_handle.update(cx, |_, _, cx| {
+            state.unlocking.set(false);
+            match result {
+                Ok(()) => {
+                    *state.message.borrow_mut() = None;
+                    notify_console(&state, cx);
+                }
+                Err(code) => set_error(&state, &code),
+            }
+            refresh(&state, cx);
+        });
+    })
+    .detach();
+}
+
 fn set_error(state: &Rc<State>, code: &str) {
     *state.message.borrow_mut() = Some((explain(code), true));
 }
@@ -858,9 +939,10 @@ fn explain(code: &str) -> String {
         "not_found" => "That script or folder no longer exists.".into(),
         "cycle" => "A folder cannot be moved inside itself.".into(),
         "locked" | "closed" => "The scripts library is locked.".into(),
-        "needs_password" => {
-            "This library has its own password; unlocking it is not ported yet.".into()
-        }
+        "needs_password" => "Enter the scripts library password to unlock it.".into(),
+        "empty_password" => "Enter the scripts library password.".into(),
+        "wrong_password" => "Wrong scripts library password.".into(),
+        "unlock_failed" => "Could not unlock the scripts library.".into(),
         other => format!("The scripts library reported: {other}"),
     }
 }

@@ -165,6 +165,8 @@ export interface ConnectionSummary {
   protected: boolean;
   /** Effective identity color, inherited from the nearest colored folder. */
   identity_color?: string | null;
+  /** Per-connection terminal foreground/background overrides. */
+  colors?: Colors | null;
 }
 
 export type TreeNode =
@@ -226,6 +228,8 @@ export interface Tab {
   /** Effective inherited/overridden syntax highlighting rule sets. */
   highlightSets: string[];
   identityColor?: string | null;
+  /** Per-connection terminal colors captured when the tab opened. */
+  terminalColors?: Colors | null;
 }
 
 /** How the window is drawn; changing it needs a restart. */

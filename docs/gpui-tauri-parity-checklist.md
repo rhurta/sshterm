@@ -81,9 +81,9 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 
 ## Scripts and secondary workflows
 
-- [ ] Support unlocking a scripts library protected by a password different
-  from the vault password. The GPUI scripts save/load/favorites workflows are
-  present, but this unlock path is not ported.
+- [x] Unlock a scripts library protected by a different password: the GPUI
+  dialog offers a masked password field and surfaces wrong-password errors.
+  Live verification with a separate-password vault is still pending.
 
 ## Agreed implementation order
 

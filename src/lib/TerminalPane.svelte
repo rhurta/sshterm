@@ -13,8 +13,8 @@
     takeOpenSize,
     setLastPaneSize,
   } from "$lib/sessionBus";
-  import type { AppTheme, TerminalSettings } from "$lib/types";
-  import { getTerminalTheme } from "$lib/theme";
+  import type { AppTheme, Colors, TerminalSettings } from "$lib/types";
+  import { getTerminalTheme, withOpacity } from "$lib/theme";
 
   let {
     sessionId,
@@ -30,6 +30,7 @@
     onmultilinepaste,
     highlightSets = [],
     identityColor = null,
+    colors = null,
   }: {
     sessionId: string;
     /** Pane element this terminal is attached to. The terminal is created once
@@ -48,6 +49,8 @@
     onmultilinepaste: (text: string) => Promise<boolean>;
     highlightSets?: string[];
     identityColor?: string | null;
+    /** Per-connection terminal foreground/background overrides. */
+    colors?: Colors | null;
   } = $props();
 
   // Workspace opens each session with the last fitted size (80x24 for the very
@@ -118,15 +121,31 @@
 
   function tintedTerminalTheme() {
     const palette = getTerminalTheme(theme, terminalOpacity);
-    if (!identityColor || !/^#[0-9a-fA-F]{6}$/.test(identityColor)) return palette;
     const solidPalette = getTerminalTheme(theme, 100);
+    const isHex = (value?: string | null): value is string =>
+      !!value && /^#[0-9a-fA-F]{6}$/.test(value);
     const channels = (value: string) => [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16));
-    const base = channels(solidPalette.background);
-    const tint = channels(identityColor);
-    const mixed = base.map((value, i) => Math.round(value * 0.84 + tint[i] * 0.16));
-    const alpha = palette.background.match(/,\s*([\d.]+)\s*\)$/)?.[1];
-    const background = alpha ? `rgba(${mixed.join(", ")}, ${alpha})` : `#${mixed.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
-    return { ...palette, background };
+    const toHex = (values: number[]) =>
+      `#${values.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+
+    // Custom fg/bg replace only the theme's default text and background; the
+    // ANSI palette stays intact so programs keep their own colors.
+    let result = { ...palette };
+    if (isHex(colors?.fg)) result.foreground = colors.fg;
+    if (isHex(colors?.bg)) {
+      result.background = withOpacity(colors.bg, terminalOpacity);
+      result.cursorAccent = colors.bg;
+    }
+
+    if (isHex(identityColor)) {
+      const base = isHex(colors?.bg) ? colors.bg : solidPalette.background;
+      const tint = channels(identityColor);
+      const mixed = channels(base).map((value, i) =>
+        Math.round(value * 0.84 + tint[i] * 0.16),
+      );
+      result.background = withOpacity(toHex(mixed), terminalOpacity);
+    }
+    return result;
   }
 
   onMount(() => {

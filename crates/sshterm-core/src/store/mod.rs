@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::transport::PortForward;
-use crate::vault::{Auth, Connection, TreeNode, Tunnel, Vault, VaultData};
+use crate::vault::{Auth, Colors, Connection, TreeNode, Tunnel, Vault, VaultData};
 
 /// What the sidebar shows: never includes a password or key path.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -29,6 +29,8 @@ pub struct ConnectionSummary {
     pub tunnels: Vec<Tunnel>,
     pub protected: bool,
     pub identity_color: Option<String>,
+    /// Per-connection terminal foreground/background overrides (no secrets).
+    pub colors: Option<Colors>,
 }
 
 impl From<&Connection> for ConnectionSummary {
@@ -49,6 +51,7 @@ impl From<&Connection> for ConnectionSummary {
             tunnels: c.tunnels.clone(),
             protected: c.protected,
             identity_color: c.identity_color.clone(),
+            colors: c.colors.clone(),
         }
     }
 }

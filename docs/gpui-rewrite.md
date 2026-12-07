@@ -400,7 +400,8 @@ Local modifications to vendored code are listed in the
   round-trip verification remain tracked in the parity test plan/checklist.
 - Tunnels / application shell: live SSH verification of independent tunnel
   start/stop and confirmation of native window size/position persistence remain.
-  The separate-password scripts-library unlock path is also unported.
+  The separate-password scripts-library unlock path is implemented and awaits
+  live verification.
 - See the [Tauri parity checklist](./gpui-tauri-parity-checklist.md) for the
   complete pending list and agreed implementation order.
 - The old Svelte app's docs (`docs/*.md`, `.agents/skills/sshterm-ui-design`)

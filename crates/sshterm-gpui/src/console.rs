@@ -190,6 +190,7 @@ pub struct ConsolePanel {
     workspace: WeakEntity<Workspace>,
     sessions: Arc<SessionManager>,
     scripts: Arc<ScriptsState>,
+    rt: tokio::runtime::Handle,
     editor: Entity<TextareaState>,
     mode: TargetMode,
     selected: HashSet<String>,
@@ -222,6 +223,7 @@ impl ConsolePanel {
         workspace: WeakEntity<Workspace>,
         sessions: Arc<SessionManager>,
         scripts: Arc<ScriptsState>,
+        rt: tokio::runtime::Handle,
         confirm_multi: bool,
     ) -> Self {
         let editor = cx.new(|cx| {
@@ -241,6 +243,7 @@ impl ConsolePanel {
             workspace,
             sessions,
             scripts,
+            rt,
             editor: editor.clone(),
             mode: TargetMode::default(),
             selected: HashSet::new(),
@@ -542,13 +545,13 @@ impl ConsolePanel {
         let console = cx.entity().downgrade();
         let loaded = self.loaded.clone();
         let scripts = Arc::clone(&self.scripts);
-        scripts_dialog::open_save(window, cx, scripts, console, body, loaded);
+        scripts_dialog::open_save(window, cx, scripts, self.rt.clone(), console, body, loaded);
     }
 
     fn open_load_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let console = cx.entity().downgrade();
         let scripts = Arc::clone(&self.scripts);
-        scripts_dialog::open_load(window, cx, scripts, console);
+        scripts_dialog::open_load(window, cx, scripts, self.rt.clone(), console);
     }
 }
 

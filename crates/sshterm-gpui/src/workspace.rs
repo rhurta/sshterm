@@ -19,7 +19,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement as _,
-    Render, SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div, img, px,
+    Rgba, Render, SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div, img,
+    px,
 };
 use sshterm_core::config::{AppBehaviorSettings, AppTheme, Config, WindowBackdrop};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
@@ -185,6 +186,21 @@ impl LockPlan {
             close_sftp: !behavior.keep_sftp_sessions_open_on_lock,
         }
     }
+}
+
+/// A saved `Colors` pair is used only when both values are valid `#RRGGBB`.
+fn parse_terminal_colors(colors: Option<&sshterm_core::vault::Colors>) -> Option<(Rgba, Rgba)> {
+    let colors = colors?;
+    let parse = |value: &str| -> Option<Rgba> {
+        let hex = value.strip_prefix('#')?;
+        if hex.len() != 6 {
+            return None;
+        }
+        u32::from_str_radix(hex, 16)
+            .ok()
+            .map(|value| Rgba::from(gpui_kit::rgb(value)))
+    };
+    Some((parse(&colors.fg)?, parse(&colors.bg)?))
 }
 
 fn parse_identity_color(value: &str) -> Option<gpui_kit::Hsla> {
@@ -649,8 +665,8 @@ impl Workspace {
         }
     }
 
-    /// Re-resolve identity colors after a color edit and push them to the tree
-    /// and every open tab, so no surface keeps the previous tint.
+    /// Re-resolve identity and per-connection terminal colors after a color edit
+    /// and push them to the tree and every open tab.
     pub fn refresh_identity_colors(&mut self, cx: &mut Context<Self>) {
         let resolved: std::collections::HashMap<String, Option<gpui_kit::Hsla>> = {
             let guard = vault_service::lock_state(&self.vault);
@@ -673,12 +689,30 @@ impl Workspace {
                 None => std::collections::HashMap::new(),
             }
         };
+        let terminal_colors: std::collections::HashMap<String, Option<(Rgba, Rgba)>> = {
+            let guard = vault_service::lock_state(&self.vault);
+            match guard.as_ref() {
+                Some(vault) => vault
+                    .data
+                    .connections
+                    .values()
+                    .map(|conn| (conn.id.clone(), parse_terminal_colors(conn.colors.as_ref())))
+                    .collect(),
+                None => std::collections::HashMap::new(),
+            }
+        };
         for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
             let id = panel.read(cx).connection_id().map(str::to_string);
             let color = id
                 .as_deref()
                 .and_then(|id| resolved.get(id).copied().flatten());
-            panel.update(cx, |panel, cx| panel.set_identity_color(color, cx));
+            let colors = id
+                .as_deref()
+                .and_then(|id| terminal_colors.get(id).copied().flatten());
+            panel.update(cx, |panel, cx| {
+                panel.set_identity_color(color, cx);
+                panel.set_terminal_colors(colors, cx);
+            });
         }
         for panel in self.sftp_panels.iter().filter_map(WeakEntity::upgrade) {
             let id = panel.read(cx).connection_id().to_string();
@@ -896,6 +930,7 @@ impl Workspace {
                 workspace.clone(),
                 sessions,
                 scripts,
+                self.rt.clone(),
                 confirm_multi,
             )
         });
@@ -1102,6 +1137,13 @@ impl Workspace {
                 )
             })
             .and_then(|value| parse_identity_color(&value));
+        let terminal_colors = connection_id
+            .as_deref()
+            .and_then(|id| {
+                let guard = vault_service::lock_state(&self.vault);
+                let vault = guard.as_ref()?;
+                parse_terminal_colors(store::find(vault, id)?.colors.as_ref())
+            });
         let workspace = cx.entity().downgrade();
         let sessions = Arc::clone(&self.sessions);
         let rt = self.rt.clone();
@@ -1121,6 +1163,7 @@ impl Workspace {
             panel.set_origin(local, protected, connection_id);
             panel.set_highlight_rules(&highlight_sets);
             panel.set_identity_color(identity_color, cx);
+            panel.set_terminal_colors(terminal_colors, cx);
             panel.set_jump_route(jump_names, cx);
         });
         self.panels.push(panel.downgrade());

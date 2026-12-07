@@ -41,6 +41,8 @@ pub struct TerminalPanel {
     protected: bool,
     connection_id: Option<String>,
     identity_color: Option<gpui_kit::Hsla>,
+    /// Saved per-connection default terminal foreground/background.
+    terminal_colors: Option<(Rgba, Rgba)>,
     jump_names: Vec<SharedString>,
     exited: bool,
     is_active: bool,
@@ -89,6 +91,7 @@ impl TerminalPanel {
             protected: false,
             connection_id: None,
             identity_color: None,
+            terminal_colors: None,
             jump_names: Vec::new(),
             exited: false,
             is_active: false,
@@ -138,6 +141,18 @@ impl TerminalPanel {
         let tint = color.map(|color| gpui_kit::Rgba::from(color));
         self.view
             .update(cx, |view, cx| view.set_identity_tint(tint, cx));
+        cx.notify();
+    }
+
+    /// Applies a connection's saved terminal fg/bg overrides.
+    pub fn set_terminal_colors(
+        &mut self,
+        colors: Option<(Rgba, Rgba)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_colors = colors;
+        self.view
+            .update(cx, |view, cx| view.set_terminal_colors(colors, cx));
         cx.notify();
     }
 
@@ -332,6 +347,9 @@ impl Panel for TerminalPanel {
             .gap_1p5()
             .when_some(self.identity_color, |this, color| {
                 this.child(div().w(px(3.)).h(px(16.)).rounded_full().bg(color))
+            })
+            .when_some(self.terminal_colors.map(|(fg, _)| fg), |this, color| {
+                this.child(div().w(px(2.)).h(px(16.)).rounded_full().bg(color))
             })
             .child(div().size(px(6.)).rounded_full().bg(dot))
             .child(

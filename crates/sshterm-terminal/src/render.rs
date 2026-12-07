@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba, Render,
     StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 
@@ -48,10 +48,14 @@ impl TerminalView {
         // The link under the pointer: its cells are underlined.
         hovered_link: Option<&Hyperlink>,
         highlight: &std::collections::HashMap<i32, Vec<super::HighlightSpan>>,
+        custom_colors: Option<(Rgba, Rgba)>,
     ) -> BufferSnapshot {
         let content = term.renderable_content();
-        let palette =
+        let mut palette =
             Palette::new(content.colors, palette_for(theme)).with_min_contrast(min_contrast);
+        if let Some((fg, bg)) = custom_colors {
+            palette = palette.with_default_colors(fg, bg);
+        }
         let cursor = content.cursor;
         let grid_ref = term.grid();
         let total_lines = grid_ref.total_lines();
@@ -176,6 +180,7 @@ impl Render for TerminalView {
                 start + term.grid().screen_lines(),
                 hovered_link.as_ref(),
                 &self.highlight,
+                self.custom_colors,
             );
             let selection = term.selection.as_ref().and_then(|s| s.to_range(&term));
             let grid = term.grid();
@@ -195,7 +200,10 @@ impl Render for TerminalView {
         );
         let cursor_position = buffer.cursor_position.filter(|_| self.cursor_visible);
         let cell_height = self.cell_height;
-        let mut terminal_background = theme_background(self.theme);
+        let mut terminal_background = self
+            .custom_colors
+            .map(|(_, bg)| bg)
+            .unwrap_or_else(|| theme_background(self.theme));
         if let Some(tint) = self.identity_tint {
             // A restrained blend keeps the terminal palette legible while
             // making the connection identity visible. Apply opacity after
@@ -744,6 +752,7 @@ mod tests {
             1,
             None,
             &std::collections::HashMap::new(),
+            None,
         );
         let line = snapshot
             .segments_by_line
@@ -779,6 +788,7 @@ mod tests {
             1,
             None,
             &std::collections::HashMap::new(),
+            None,
         );
         let runs: Vec<(usize, usize, &str)> = snapshot.segments_by_line[0]
             .iter()
@@ -829,6 +839,7 @@ mod tests {
             1,
             None,
             &highlight,
+            None,
         );
         let runs = &snapshot.segments_by_line[0];
         assert_eq!(runs[0].text, "host ");
@@ -877,6 +888,7 @@ mod tests {
             lines,
             None,
             &std::collections::HashMap::new(),
+            None,
         );
         let snapshot_elapsed = snapshot_started.elapsed();
 
@@ -892,6 +904,7 @@ mod tests {
             lines,
             None,
             &std::collections::HashMap::new(),
+            None,
         );
         let range_snapshot_elapsed = range_snapshot_started.elapsed();
 
