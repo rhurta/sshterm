@@ -163,7 +163,7 @@
       fontFamily: 'Consolas, "Cascadia Mono", monospace',
       fontSize: 14,
       cursorBlink: true,
-      scrollback: 5000,
+      scrollback: Math.min(50000, Math.max(0, settings.scrollback_lines)),
       allowProposedApi: true,
       theme: tintedTerminalTheme(),
       allowTransparency: true,
@@ -496,6 +496,13 @@
   $effect(() => {
     const palette = tintedTerminalTheme();
     if (mounted && term) term.options.theme = palette;
+  });
+
+  // Keep already-open terminals in sync when the scrollback option changes.
+  // xterm applies the new limit immediately (trimming old lines when it shrinks).
+  $effect(() => {
+    const lines = Math.min(50000, Math.max(0, settings.scrollback_lines));
+    if (mounted && term) term.options.scrollback = lines;
   });
 
   // Visible panes are fitted independently; only the selected pane receives

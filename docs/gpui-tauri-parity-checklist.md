@@ -109,8 +109,9 @@ persistence is required.
 - Background-image rendering, interface/terminal opacity, and startup window
   backdrops are wired to GPUI.
 - The global highlight-rule tester is available from Settings.
-- Terminal clipboard, mouse, paste-confirmation, broadcast-confirmation, and
-  disconnected-session preferences apply to terminal behavior.
+- Terminal clipboard, mouse, paste-confirmation, broadcast-confirmation,
+  disconnected-session and scrollback-size preferences apply to terminal
+  behavior in both apps (0-50000 lines, default 5000).
 - Session logging and log mode are read by the core when new sessions open.
 - Settings search, keyboard-shortcut help, and config persistence are present.
 

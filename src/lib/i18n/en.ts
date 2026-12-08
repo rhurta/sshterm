@@ -34,6 +34,8 @@ export const en = {
   "settings.debugLoggingHint": "Records terminal resize, screen-buffer and redraw events. It does not record terminal text, commands, passwords or SSH keys.",
   "settings.debugLogLocation": "File: logs/debug.log (next to the application). The log rotates at 2 MiB; one previous file is kept.",
   "settings.keepDisconnectedSessions": "Keep disconnected terminal tabs open to inspect errors",
+  "settings.scrollbackLines": "Scrollback lines",
+  "settings.scrollbackLinesHint": "Lines kept above the screen (0-50000). 0 disables scrollback; changes apply immediately.",
   "settings.highlightRules": "Syntax highlighting rules and tester",
   "workspace.layout": "Terminal layout",
   "workspace.layout.single": "Single pane",

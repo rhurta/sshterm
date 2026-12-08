@@ -295,7 +295,7 @@ pub fn config_get_terminal_settings() -> config::TerminalSettings {
 pub fn config_set_terminal_settings(settings: config::TerminalSettings) -> Result<(), String> {
     let path = paths::config_path();
     let mut cfg = Config::load(&path);
-    cfg.terminal = settings;
+    cfg.terminal = settings.normalized();
     cfg.save(&path).map_err(|e| e.to_string())
 }
 

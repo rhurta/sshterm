@@ -5,10 +5,10 @@ use alacritty_terminal::{
     selection::{Selection, SelectionRange, SelectionType},
     term::TermMode,
 };
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ActiveTheme, WindowExt as _};
 use gpui_kit::{
     ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window,
 };
 
 impl TerminalView {
@@ -277,10 +277,13 @@ impl TerminalView {
             let lines = pasted_line_count(&text);
             let view = cx.entity().downgrade();
             let confirm_view = view.clone();
-            window.open_alert_dialog(cx, move |alert, _, _| {
+            window.open_alert_dialog(cx, move |alert, _, cx| {
                 let confirm_view = confirm_view.clone();
                 let text = text.clone();
                 alert
+                    // Match the opaque popover surface used by Settings and the
+                    // tunnel manager instead of inheriting window transparency.
+                    .bg(cx.theme().popover.opacity(1.0))
                     .title("Paste multiple lines?")
                     .description(format!(
                         "The clipboard contains {lines} lines. Pasting may execute commands on the remote shell."

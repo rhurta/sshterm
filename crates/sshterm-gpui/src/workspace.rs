@@ -277,6 +277,7 @@ fn terminal_app_settings(config: &Config, active_backdrop: WindowBackdrop) -> Ap
         middle_click_paste: config.terminal.middle_click_paste,
         ctrl_c_copy: config.terminal.ctrl_c_copy,
         confirm_multiline_paste: config.terminal.confirm_multiline_paste,
+        scrollback: config.terminal.scrollback_lines,
         background_opacity,
         ..AppSettings::default()
     }
@@ -550,6 +551,7 @@ impl Workspace {
         cx: &mut App,
     ) -> Result<(), String> {
         next.appearance = next.appearance.normalized();
+        next.terminal = next.terminal.normalized();
         next.save(&paths::config_path())
             .map_err(|error| error.to_string())?;
         let previous_terminal_opacity = self.term_settings.background_opacity;

@@ -58,6 +58,8 @@ pub struct TerminalSettings {
     pub confirm_multi_terminal_send: bool,
     /// Keep a terminal tab visible after its SSH process exits, so final output can be inspected.
     pub keep_disconnected_sessions: bool,
+    /// Lines of output kept above the visible screen (0 disables scrollback).
+    pub scrollback_lines: usize,
 }
 
 impl Default for TerminalSettings {
@@ -72,9 +74,21 @@ impl Default for TerminalSettings {
             confirm_multiline_paste: true,
             confirm_multi_terminal_send: true,
             keep_disconnected_sessions: false,
+            scrollback_lines: 5000,
         }
     }
 }
+
+impl TerminalSettings {
+    /// Keep hand-edited scrollback values within the supported range.
+    pub fn normalized(mut self) -> Self {
+        self.scrollback_lines = self.scrollback_lines.clamp(0, MAX_SCROLLBACK_LINES);
+        self
+    }
+}
+
+/// Largest scrollback the terminal widgets accept (xterm.js and alacritty).
+pub const MAX_SCROLLBACK_LINES: usize = 50_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -395,6 +409,20 @@ mod tests {
         assert!(cfg.terminal.confirm_multiline_paste);
         assert!(cfg.terminal.confirm_multi_terminal_send);
         assert!(!cfg.terminal.keep_disconnected_sessions);
+        assert_eq!(cfg.terminal.scrollback_lines, 5000);
+    }
+
+    #[test]
+    fn terminal_scrollback_is_normalized() {
+        assert_eq!(
+            TerminalSettings {
+                scrollback_lines: 90_000,
+                ..TerminalSettings::default()
+            }
+            .normalized()
+            .scrollback_lines,
+            MAX_SCROLLBACK_LINES
+        );
     }
 
     #[test]
@@ -407,6 +435,7 @@ mod tests {
         cfg.terminal.confirm_multiline_paste = false;
         cfg.terminal.confirm_multi_terminal_send = false;
         cfg.terminal.keep_disconnected_sessions = true;
+        cfg.terminal.scrollback_lines = 1234;
         cfg.save(&path).unwrap();
         let loaded = Config::load(&path);
         assert!(!loaded.terminal.copy_on_selection);
@@ -416,6 +445,7 @@ mod tests {
         assert!(!loaded.terminal.confirm_multiline_paste);
         assert!(!loaded.terminal.confirm_multi_terminal_send);
         assert!(loaded.terminal.keep_disconnected_sessions);
+        assert_eq!(loaded.terminal.scrollback_lines, 1234);
     }
 
     #[test]

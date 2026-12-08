@@ -63,6 +63,7 @@
         "settings.highlightRules", "settings.copyOnSelection", "settings.rightClickCopy", "settings.middleClickCopy",
         "settings.rightClickPaste", "settings.middleClickPaste", "settings.ctrlCCopy", "settings.confirmMultilinePaste",
         "settings.confirmMultiTerminalSend", "settings.keepDisconnectedSessions",
+        "settings.scrollbackLines", "settings.scrollbackLinesHint",
       ],
     },
   };
@@ -294,6 +295,27 @@
         {#if show("terminal", "settings.keepDisconnectedSessions")}
           <label class="setting"><input type="checkbox" checked={settings.keep_disconnected_sessions} onchange={(e) => onterminal("keep_disconnected_sessions", e.currentTarget.checked)} />{t("settings.keepDisconnectedSessions")}</label>
         {/if}
+        {#if show("terminal", "settings.scrollbackLines")}
+          <label class="setting scrollback-setting">
+            <span>{t("settings.scrollbackLines")}</span>
+            <input
+              type="number"
+              min="0"
+              max="50000"
+              step="500"
+              value={settings.scrollback_lines}
+              onchange={(e) => {
+                const raw = Number(e.currentTarget.value);
+                const lines = Number.isFinite(raw) ? Math.round(raw) : 0;
+                onterminal("scrollback_lines", Math.min(50000, Math.max(0, lines)));
+                e.currentTarget.value = String(Math.min(50000, Math.max(0, lines)));
+              }}
+            />
+          </label>
+          {#if show("terminal", "settings.scrollbackLinesHint")}
+            <p class="hint">{t("settings.scrollbackLinesHint")}</p>
+          {/if}
+        {/if}
       {/if}
 
       {#if !anyVisible}
@@ -427,6 +449,19 @@
   }
   .setting input {
     accent-color: var(--accent);
+  }
+  .scrollback-setting span {
+    flex: 1;
+  }
+  .scrollback-setting input {
+    font: inherit;
+    font-size: var(--ui-font-body);
+    color: var(--text);
+    background: var(--app-bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.35rem 0.5rem;
+    width: 7rem;
   }
   .hint {
     margin: 0;

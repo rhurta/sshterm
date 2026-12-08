@@ -12,6 +12,7 @@ export interface TerminalSettings {
   confirm_multiline_paste: boolean;
   confirm_multi_terminal_send: boolean;
   keep_disconnected_sessions: boolean;
+  scrollback_lines: number;
 }
 
 export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
@@ -24,6 +25,7 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   confirm_multiline_paste: true,
   confirm_multi_terminal_send: true,
   keep_disconnected_sessions: false,
+  scrollback_lines: 5000,
 }
 
 export interface AppBehaviorSettings {

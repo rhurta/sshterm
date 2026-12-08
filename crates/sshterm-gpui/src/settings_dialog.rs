@@ -28,6 +28,7 @@ struct DialogState {
     active_backdrop: WindowBackdrop,
     search: Entity<InputState>,
     background: Entity<InputState>,
+    scrollback: Entity<InputState>,
     panel_opacity: Entity<SliderState>,
     terminal_opacity: Entity<SliderState>,
     image_error: Option<String>,
@@ -52,6 +53,11 @@ pub fn open(
             .placeholder(i18n::tr("settings.appearance.background_path"))
             .default_value(config.appearance.background_image.clone())
     });
+    let scrollback = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("5000")
+            .default_value(config.terminal.scrollback_lines.to_string())
+    });
     let panel_opacity = cx.new(|_| {
         SliderState::new()
             .min(20.)
@@ -72,6 +78,7 @@ pub fn open(
         active_backdrop,
         search: search.clone(),
         background: background.clone(),
+        scrollback: scrollback.clone(),
         panel_opacity: panel_opacity.clone(),
         terminal_opacity: terminal_opacity.clone(),
         image_error: None,
@@ -103,6 +110,38 @@ pub fn open(
         }
         let Some(state) = weak.upgrade() else { return };
         apply_background(&state, cx);
+    });
+    state.borrow_mut().subscriptions.push(subscription);
+
+    let window_handle = window.window_handle();
+    let weak = Rc::downgrade(&state);
+    let subscription = cx.subscribe(&scrollback, move |_, event: &InputEvent, cx| {
+        if !matches!(event, InputEvent::PressEnter { .. }) {
+            return;
+        }
+        let Some(state) = weak.upgrade() else { return };
+        let value = state
+            .borrow()
+            .scrollback
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        match value.parse::<usize>() {
+            Ok(lines) => {
+                let mut next = state.borrow().config.clone();
+                next.terminal.scrollback_lines = lines;
+                let commit_state = state.clone();
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    commit(&commit_state, next, window, cx);
+                });
+            }
+            Err(_) => {
+                state.borrow_mut().save_error =
+                    Some(i18n::tr("settings.terminal.scrollback_invalid"));
+                refresh(&state, cx);
+            }
+        }
     });
     state.borrow_mut().subscriptions.push(subscription);
 
@@ -453,6 +492,8 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
             i18n::tr("settings.terminal.confirm_multiline_label"),
             i18n::tr("settings.terminal.confirm_multisend_label"),
             i18n::tr("settings.terminal.keep_disconnected_label"),
+            i18n::tr("settings.terminal.scrollback_label"),
+            i18n::tr("settings.terminal.scrollback_hint"),
         ],
         &query,
     ) {
@@ -546,6 +587,35 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
             if row_matches(i18n::tr("settings.terminal.title"), &search_label, &query) {
                 rows.push(toggle_row(state, id, label, value, setter));
             }
+        }
+        if row_matches(
+            i18n::tr("settings.terminal.title"),
+            i18n::tr("settings.terminal.scrollback_label"),
+            &query,
+        ) || row_matches(
+            i18n::tr("settings.terminal.title"),
+            i18n::tr("settings.terminal.scrollback_hint"),
+            &query,
+        ) {
+            let scrollback = state.borrow().scrollback.clone();
+            rows.push(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(i18n::tr("settings.terminal.scrollback_label")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(px(120.)).child(Input::new(&scrollback).small())),
+                    )
+                    .child(hint(i18n::tr("settings.terminal.scrollback_hint"), cx))
+                    .into_any_element(),
+            );
         }
         body = body.child(section(i18n::tr("settings.terminal.title"), rows));
     }
