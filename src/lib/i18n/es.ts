@@ -375,6 +375,7 @@ export const es: Record<MessageKey, string> = {
   "import.source.ssh_config": "~/.ssh/config",
   "import.source.putty": "PuTTY (registro)",
   "import.source.winsshterm": "WinSSHTerm (connections.xml)",
+  "import.source.json": "Exportación JSON de SSH Term",
   "import.path": "Ruta del archivo de configuración",
   "import.pathHint": "Déjala vacía para usar la ruta por defecto.",
   "import.preview": "Vista previa",
@@ -399,6 +400,7 @@ export const es: Record<MessageKey, string> = {
   "import.warning.winsshterm_password_not_imported": "Contraseña guardada no importada",
   "import.notice.include_ignored": "Se ignoraron las directivas Include.",
   "import.notice.winsshterm_no_records": "No se reconocieron conexiones en este archivo.",
+  "import.notice.json_plaintext_secrets": "Este archivo puede contener contraseñas sin cifrar; importa solo exportaciones de confianza.",
 
   "tree.openSftp": "Abrir navegador SFTP",
   "sftp.title": "SFTP",

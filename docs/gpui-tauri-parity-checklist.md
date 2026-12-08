@@ -14,8 +14,11 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 - [x] Translate GPUI screens and controls for English and Spanish, driven by
   rust-i18n catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`. Switching the
   language in Settings applies immediately and persists; the lock screen has its
-  own selector. Pending: import/export dialogs, tunnel manager, theme labels, and
-  a live tray-menu rebuild (the native menu is built at startup).
+  own selector. The terminal context menu, link hint and multi-line paste
+  confirmation use a translator hook from `sshterm-terminal`; Import, Export and
+  Tunnel Manager dialogs are localized too. Theme names intentionally stay in
+  English, and the native tray menu picks up a language switch on the next
+  launch.
 - [x] Render the configured background image in the GPUI shell and apply
   interface and terminal opacity over it.
 - [x] Apply the configured window backdrop (off, transparent, or Windows 11
@@ -25,11 +28,14 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   tray menu restores the window or exits the app; other platforms still close
   normally. Manually verified on the rebuilt Windows app: close-to-tray,
   tray-menu restore, double-click restore, Exit, and close with the option off.
+  Menu labels are built at startup, so a language change reaches the tray on the
+  next launch.
 - [ ] Expand GPUI diagnostic coverage to match Tauri's terminal lifecycle,
   buffer, and redraw events. Session start/end, PTY resize request/result,
   terminal metrics and layout bounds are logged when enabled, and metric lines
   are deduplicated by size so refreshes do not rewrite `debug.log`. Terminal
-  text and IDs are excluded.
+  text and IDs are excluded. Size/layout metric logging is manually verified;
+  buffer-change and redraw events remain.
 - [x] Lock the vault from the title bar, tray menu or `Ctrl+Alt+L`. On lock, stop
   independent tunnels unless the inverse "Keep independent tunnels running when
   locking the vault" option is set; drop the vault and scripts library; show the
@@ -63,11 +69,12 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   editor behind Edit. Visibility persists in `config.toml` and the vertical
   toolbar toggles it.
 - [x] Implement connection import/export in the GPUI connection-tree header.
-  Import supports OpenSSH config, PuTTY (Windows registry), and WinSSHTerm, with
-  preview and `skip`/`copy` duplicate handling. Export supports JSON (with an
-  explicit plaintext-secrets warning) and OpenSSH config (without passwords or
-  private-key contents), using native file choosers. **Manual parity/security
-  verification remains open**; see the test plan and `gpui-port-gaps.md` §2.3.
+  Import supports OpenSSH config, PuTTY (Windows registry), WinSSHTerm, and JSON
+  exports produced by SSH Term, with preview and `skip`/`copy` duplicate
+  handling. Export supports JSON (with an explicit plaintext-secrets warning)
+  and OpenSSH config (without passwords or private-key contents), using native
+  file choosers. Manually verified, including JSON round-trips; see the test plan
+  and `gpui-port-gaps.md` §2.3.
 - [ ] Add WSL distribution discovery and selection; GPUI currently opens the
   default WSL distribution.
 
@@ -80,7 +87,7 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   only, and stop completes the process lifecycle so the connection can restart.
 - [x] Show live tunnel status in the title bar and expose the tunnel manager
   from the shell.
-- [ ] Verify local, reverse and SOCKS tunnel start/stop against live SSH servers.
+- [x] Verify local, reverse and SOCKS tunnel start/stop against live SSH servers.
 - [ ] Persist and restore native window size and position if this remains part
   of the Tauri experience; confirm desired GPUI behavior before implementation.
 

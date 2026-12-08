@@ -706,6 +706,7 @@ fn key_file_row(editor: &Rc<Editor>, cx: &App) -> impl IntoElement {
                                 window,
                                 cx,
                                 rt,
+                                crate::i18n::tr("editor.choose_key_file"),
                                 start,
                                 move |window, cx, chosen| {
                                     let picked = editor.clone();

@@ -275,6 +275,9 @@ impl TerminalView {
         };
         if self.settings.confirm_multiline_paste && text.contains(['\r', '\n']) {
             let lines = pasted_line_count(&text);
+            let description = crate::i18n::tr("paste.description")
+                .to_string()
+                .replace("%{lines}", &lines.to_string());
             let view = cx.entity().downgrade();
             let confirm_view = view.clone();
             window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -284,12 +287,10 @@ impl TerminalView {
                     // Match the opaque popover surface used by Settings and the
                     // tunnel manager instead of inheriting window transparency.
                     .bg(cx.theme().popover.opacity(1.0))
-                    .title("Paste multiple lines?")
-                    .description(format!(
-                        "The clipboard contains {lines} lines. Pasting may execute commands on the remote shell."
-                    ))
-                    .ok_text("Paste")
-                    .cancel_text("Cancel")
+                    .title(crate::i18n::tr("paste.title"))
+                    .description(description.clone())
+                    .ok_text(crate::i18n::tr("paste.confirm"))
+                    .cancel_text(crate::i18n::tr("paste.cancel"))
                     .show_cancel(true)
                     .on_ok(move |_, _, cx| {
                         let _ = confirm_view.update(cx, |view, cx| view.paste_text(&text, cx));

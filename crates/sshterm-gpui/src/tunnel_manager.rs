@@ -14,6 +14,7 @@ use sshterm_core::tunnel::{ForwardLifecycle, TunnelLifecycle, TunnelManager};
 use sshterm_core::vault::Tunnel;
 use sshterm_core::vault_service::{self, VaultState};
 
+use crate::i18n;
 use crate::theme;
 
 struct DialogState {
@@ -30,7 +31,7 @@ pub fn open(
 ) {
     let search = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("Search connections")
+            .placeholder(i18n::tr("tunnels.search"))
             .default_value("")
     });
     let state = Rc::new(DialogState {
@@ -75,13 +76,13 @@ pub fn open(
                 .find(|status| status.connection_id == connection.id);
             let status_label = status
                 .map(|status| match status.status {
-                    TunnelLifecycle::Starting => "Starting",
-                    TunnelLifecycle::Active => "Active",
-                    TunnelLifecycle::Stopping => "Stopping",
-                    TunnelLifecycle::Stopped => "Stopped",
-                    TunnelLifecycle::Failed => "Failed",
+                    TunnelLifecycle::Starting => i18n::tr("tunnels.status.starting"),
+                    TunnelLifecycle::Active => i18n::tr("tunnels.status.active"),
+                    TunnelLifecycle::Stopping => i18n::tr("tunnels.status.stopping"),
+                    TunnelLifecycle::Stopped => i18n::tr("tunnels.status.stopped"),
+                    TunnelLifecycle::Failed => i18n::tr("tunnels.status.failed"),
                 })
-                .unwrap_or("Stopped");
+                .unwrap_or_else(|| i18n::tr("tunnels.status.stopped"));
             let running = status.is_some_and(|status| {
                 matches!(
                     status.status,
@@ -107,7 +108,7 @@ pub fn open(
                         description,
                         enabled,
                     } => (
-                        "Local (-L)",
+                        i18n::tr("editor.tunnel.local"),
                         bind,
                         Some(dest.as_str()),
                         description,
@@ -119,7 +120,7 @@ pub fn open(
                         description,
                         enabled,
                     } => (
-                        "Remote (-R)",
+                        i18n::tr("editor.tunnel.remote"),
                         bind,
                         Some(dest.as_str()),
                         description,
@@ -129,7 +130,13 @@ pub fn open(
                         bind,
                         description,
                         enabled,
-                    } => ("Dynamic (-D)", bind, None, description, *enabled),
+                    } => (
+                        i18n::tr("editor.tunnel.dynamic"),
+                        bind,
+                        None,
+                        description,
+                        *enabled,
+                    ),
                 };
                 let runtime = status.and_then(|status| {
                     status
@@ -138,18 +145,17 @@ pub fn open(
                         .find(|forward| forward.index == index)
                 });
                 let forward_status = if !enabled {
-                    "Disabled".to_string()
+                    i18n::tr("tunnels.forward.disabled")
                 } else {
                     runtime
                         .map(|forward| match forward.status {
-                            ForwardLifecycle::Starting => "Starting",
-                            ForwardLifecycle::Active => "Listening",
-                            ForwardLifecycle::Stopping => "Stopping",
-                            ForwardLifecycle::Stopped => "Stopped",
-                            ForwardLifecycle::Failed => "Failed",
+                            ForwardLifecycle::Starting => i18n::tr("tunnels.forward.starting"),
+                            ForwardLifecycle::Active => i18n::tr("tunnels.forward.listening"),
+                            ForwardLifecycle::Stopping => i18n::tr("tunnels.forward.stopping"),
+                            ForwardLifecycle::Stopped => i18n::tr("tunnels.forward.stopped"),
+                            ForwardLifecycle::Failed => i18n::tr("tunnels.forward.failed"),
                         })
-                        .unwrap_or("Stopped")
-                        .to_string()
+                        .unwrap_or_else(|| i18n::tr("tunnels.forward.stopped"))
                 };
                 let value = destination
                     .map(|destination| format!("{bind} → {destination}"))
@@ -195,7 +201,7 @@ pub fn open(
                     div()
                         .text_size(px(11.))
                         .text_color(cx.theme().muted_foreground)
-                        .child("All configured forwards are disabled."),
+                        .child(i18n::tr("tunnels.all_disabled")),
                 );
             }
             if let Some(status) = status {
@@ -254,14 +260,14 @@ pub fn open(
                                 Button::new(index as u64)
                                     .ghost()
                                     .small()
-                                    .label("Start")
+                                    .label(i18n::tr("tunnels.start"))
                                     .disabled(running || connection.tunnel_count == 0)
                                     .on_click(move |_, _, cx| {
                                         let result = {
                                             let guard = vault_service::lock_state(&start_vault);
                                             guard
                                                 .as_ref()
-                                                .ok_or_else(|| "The vault is locked.".to_string())
+                                                .ok_or_else(|| i18n::tr("tunnels.vault_locked"))
                                                 .and_then(|vault| {
                                                     start_manager
                                                         .start(vault, &start_id)
@@ -276,7 +282,7 @@ pub fn open(
                                 Button::new(index as u64 + 100000)
                                     .ghost()
                                     .small()
-                                    .label("Stop")
+                                    .label(i18n::tr("tunnels.stop"))
                                     .disabled(!running)
                                     .on_click(move |_, _, cx| {
                                         *stop_error.borrow_mut() =
@@ -294,9 +300,9 @@ pub fn open(
                     .text_size(px(12.))
                     .text_color(cx.theme().muted_foreground)
                     .child(if query.is_empty() {
-                        "No connections have port forwards configured."
+                        i18n::tr("tunnels.none_configured")
                     } else {
-                        "No matching tunnel connections."
+                        i18n::tr("tunnels.no_matches")
                     }),
             );
         }
@@ -314,7 +320,7 @@ pub fn open(
                     Button::new("tunnels-start-all")
                         .ghost()
                         .small()
-                        .label("Start all")
+                        .label(i18n::tr("tunnels.start_all"))
                         .on_click({
                             let state = Rc::clone(&state);
                             move |_, _, cx| {
@@ -335,7 +341,7 @@ pub fn open(
                                         (!errors.is_empty()).then(|| errors.join("\n"));
                                 } else {
                                     *start_all_error.borrow_mut() =
-                                        Some("The vault is locked.".to_string());
+                                        Some(i18n::tr("tunnels.vault_locked"));
                                 }
                                 search_update_start_all.update(cx, |_, cx| cx.notify());
                             }
@@ -345,7 +351,7 @@ pub fn open(
                     Button::new("tunnels-stop-all")
                         .ghost()
                         .small()
-                        .label("Stop all")
+                        .label(i18n::tr("tunnels.stop_all"))
                         .on_click(move |_, _, cx| {
                             *stop_all_error.borrow_mut() = stop_all_manager.stop_all().err();
                             search_update_stop_all.update(cx, |_, cx| cx.notify());
@@ -365,13 +371,13 @@ pub fn open(
         let body = body.child(list);
 
         dialog
-            .title("Tunnel Manager")
+            .title(i18n::tr("tunnels.title"))
             .bg(theme::opaque_surface(cx.theme().popover))
             .width(px(660.))
             .child(body)
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Close"))),
+                    .child(DialogClose::new().trigger(|button| button.label(i18n::tr("tunnels.close")))),
             )
     });
 

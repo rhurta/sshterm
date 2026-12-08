@@ -375,6 +375,7 @@ export const en = {
   "import.source.ssh_config": "~/.ssh/config",
   "import.source.putty": "PuTTY (registry)",
   "import.source.winsshterm": "WinSSHTerm (connections.xml)",
+  "import.source.json": "SSH Term JSON export",
   "import.path": "Config file path",
   "import.pathHint": "Leave empty to use the default path.",
   "import.preview": "Preview",
@@ -399,6 +400,7 @@ export const en = {
   "import.warning.winsshterm_password_not_imported": "Saved password not imported",
   "import.notice.include_ignored": "Include directives were ignored.",
   "import.notice.winsshterm_no_records": "No connections recognised in this file.",
+  "import.notice.json_plaintext_secrets": "This file may contain plaintext passwords; import only trusted exports.",
 
   "tree.openSftp": "Open SFTP browser",
   "sftp.title": "SFTP",

@@ -20,11 +20,12 @@ use sshterm_core::vault_service::{self, VaultState};
 use tokio::runtime::Handle;
 
 use crate::file_picker;
+use crate::i18n;
 use crate::theme::opaque_surface;
 
 const FORMATS: [(&str, &str); 2] = [
-    ("json", "JSON (all settings, including passwords in plain text)"),
-    ("ssh_config", "OpenSSH client config (no passwords or keys)"),
+    ("json", "export.format.json"),
+    ("ssh_config", "export.format.ssh_config"),
 ];
 
 pub fn open(
@@ -93,7 +94,7 @@ impl ExportDialog {
             window,
             cx,
             rt.clone(),
-            "Export connections".to_string(),
+            i18n::tr("export.title"),
             suggested,
             extensions,
             move |_window, cx, path| {
@@ -133,7 +134,7 @@ impl ExportDialog {
                                 this.exported_format = Some(format);
                             }
                             Ok(Err(code)) => this.error = Some(explain(&code).into()),
-                            Err(_) => this.error = Some("The export was cancelled.".into()),
+                            Err(_) => this.error = Some(i18n::tr("export.cancelled").into()),
                         }
                         cx.notify();
                     });
@@ -152,8 +153,8 @@ impl ExportDialog {
         let current_label = FORMATS
             .iter()
             .find(|(value, _)| *value == self.format)
-            .map(|(_, label)| *label)
-            .unwrap_or("JSON");
+            .map(|(_, label)| i18n::tr(label))
+            .unwrap_or_else(|| i18n::tr("export.format.json"));
 
         let mut body = v_flex().gap_3().p_1().child(
             h_flex()
@@ -164,7 +165,7 @@ impl ExportDialog {
                         .text_size(px(12.))
                         .text_color(theme.muted_foreground)
                         .w(px(52.))
-                        .child("Format"),
+                        .child(i18n::tr("export.format")),
                 )
                 .child(
                     DropdownButton::new("export-format")
@@ -172,7 +173,7 @@ impl ExportDialog {
                         .dropdown_menu(move |mut menu, _, _| {
                             for (value, label) in FORMATS {
                                 let weak_format = weak_format.clone();
-                                menu = menu.item(PopupMenuItem::new(label).on_click(
+                                menu = menu.item(PopupMenuItem::new(i18n::tr(label)).on_click(
                                     move |_, _, cx| {
                                         let _ = weak_format.update(cx, |this, cx| {
                                             this.set_format(value, cx)
@@ -194,9 +195,9 @@ impl ExportDialog {
                     theme.muted_foreground
                 })
                 .child(if self.format == "json" {
-                    "The JSON export is plain text and includes every saved password. Store it somewhere private."
+                    i18n::tr("export.warning.json")
                 } else {
-                    "The OpenSSH config omits passwords and private-key contents; it is safe to share."
+                    i18n::tr("export.warning.ssh_config")
                 }),
         );
 
@@ -206,40 +207,40 @@ impl ExportDialog {
 
         if let Some(report) = &self.result {
             let note = if self.exported_format == Some("json") {
-                " (plain-text JSON)"
+                i18n::tr("export.complete.note.json")
             } else {
-                " (OpenSSH config)"
+                i18n::tr("export.complete.note.ssh_config")
+            };
+            let skipped = if report.skipped > 0 {
+                i18n::tr_with("export.complete.skipped", "count", report.skipped)
+            } else {
+                String::new()
             };
             body = body.child(
                 v_flex()
                     .gap_1()
                     .text_size(px(12.))
-                    .child(format!(
-                        "Exported {} connection(s){}{}.",
-                        report.connections,
-                        note,
-                        if report.skipped > 0 {
-                            format!("; {} skipped", report.skipped)
-                        } else {
-                            String::new()
-                        }
-                    )),
+                    .child(
+                        i18n::tr_with("export.complete", "count", report.connections)
+                            .replace("%{note}", &note)
+                            .replace("%{skipped}", &skipped),
+                    ),
             );
         }
 
         dialog
-            .title("Export connections")
+            .title(i18n::tr("export.title"))
             .bg(opaque_surface(theme.popover))
             .width(px(560.))
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Close")))
+                    .child(DialogClose::new().trigger(|button| button.label(i18n::tr("export.close"))))
                     .child(DialogAction::new().child(
                         Button::new("export-run")
                             .small()
                             .primary()
                             .icon(IconName::FolderOpen)
-                            .label("Choose file…")
+                            .label(i18n::tr("export.choose_file"))
                             .disabled(busy)
                             .on_click(move |_, window, cx| {
                                 let _ = weak_export.update(cx, |this, cx| {
@@ -260,10 +261,10 @@ impl Render for ExportDialog {
 
 fn explain(code: &str) -> String {
     match code {
-        "locked" => "Unlock the vault first.".into(),
-        "bad_export_path" => "Choose a valid export file path.".into(),
-        "io_error" => "Could not write the export file.".into(),
-        "serialize_error" => "Could not serialize the connection data.".into(),
-        other => format!("Export failed ({other})."),
+        "locked" => i18n::tr("export.error.locked"),
+        "bad_export_path" => i18n::tr("export.error.bad_path"),
+        "io_error" => i18n::tr("export.error.io"),
+        "serialize_error" => i18n::tr("export.error.serialize"),
+        other => i18n::tr_with("export.error.other", "code", other),
     }
 }

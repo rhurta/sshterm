@@ -1510,7 +1510,13 @@ fn key_path_cell(fields: &Fields, cx: &mut Context<PropertiesPanel>) -> AnyEleme
                     let start = path.read(cx).value().to_string();
                     let input = path.clone();
                     let weak = cx.entity().downgrade();
-                    file_picker::open(window, cx, rt, start, move |window, cx, chosen| {
+                    file_picker::open(
+                        window,
+                        cx,
+                        rt,
+                        crate::i18n::tr("editor.choose_key_file"),
+                        start,
+                        move |window, cx, chosen| {
                         let _ = weak.update(cx, |this, cx| {
                             input.update(cx, |input, cx| input.set_value(chosen, window, cx));
                             this.commit(cx);

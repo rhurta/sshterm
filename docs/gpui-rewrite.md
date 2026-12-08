@@ -86,8 +86,9 @@ Santoni. Local changes (documented in `src/lib.rs` header):
 
 - local-shell `pty.rs` replaced by `backend.rs` (`TerminalIo` / `OutputSink`
   traits) so the same view renders local PTYs and ssh sessions;
-- settings trimmed to terminal options; i18n routed through `rust-i18n`
-  catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`;
+- settings trimmed to terminal options; i18n routed through a translator hook
+  (`sshterm_terminal::i18n::set_translator`) into the `rust-i18n` catalogs in
+  `crates/sshterm-gpui/locales/{en,es}.yml`, with English fallbacks;
 - **highlight overlay added**: `HighlightSpan { start, end, fg, bg, bold }`,
   `TerminalView::set_highlight(HashMap<i32, Vec<HighlightSpan>>)`,
   `highlight_snapshot() -> (i32, Vec<String>)`.
@@ -110,7 +111,8 @@ run-extend comparison; when spans overlap, later rules win
   Rename…, and Delete. Typing while the tree has focus moves to the search box and seeds it with the typed character; Down leaves the search box and hands navigation to the tree's own arrow keys.
 - `import_dialog.rs` / `export_dialog.rs` — connection-tree import/export flows
   backed by `sshterm_core::store`. Import supports OpenSSH `~/.ssh/config`,
-  PuTTY's Windows registry, and WinSSHTerm `connections.xml`; it previews
+  PuTTY's Windows registry, WinSSHTerm `connections.xml`, and SSH Term JSON
+  exports (so an export can be restored on another machine); it previews
   candidates, skipped entries, warnings and notices before applying, with a
   duplicate policy (`skip` or `copy`). Export writes either the full JSON
   connection payload (including plaintext secrets, with an explicit warning) or
@@ -399,21 +401,21 @@ Local modifications to vendored code are listed in the
 ## Deferred / not yet ported
 
 - Settings: **localization is now live** for the lock screen, settings dialog,
-  workspace title bar, connection tree, terminal panel, connection editor,
-  properties pane, command console, SFTP panel, scripts dialog, highlighting
-  tester and tray menu, via rust-i18n catalogs in
+  workspace title bar, connection tree, terminal panel, terminal context menu and
+  multi-line paste confirmation, tunnel manager, import/export dialogs,
+  connection editor, properties pane, command console, SFTP panel, scripts
+  dialog, highlighting tester and tray menu, via rust-i18n catalogs in
   `crates/sshterm-gpui/locales/{en,es}.yml`; the language selector in Settings
-  (and on the lock screen) applies `set_locale` immediately and persists. Still
-  pending: import/export dialogs, tunnel manager, theme labels, and a live
-  tray-menu rebuild after switching language. Terminal diagnostics now include
-  typed size/layout metrics (terminal view, dock panel, workspace row) written
-  only when sizes change; buffer-change and redraw events remain. Vault lock and
-  its keep-open options are implemented; manual verification against live SSH is
-  outstanding.
-- Workspace / connection management: connection import/export flows and WSL
-  distribution discovery/selection. **Correction:** GPUI import/export dialogs
-  and connection-tree header actions are now implemented; manual parity and
-  round-trip verification remain tracked in the parity test plan/checklist.
+  (and on the lock screen) applies `set_locale` immediately and persists. Theme
+  names intentionally stay in English, and the native tray menu picks up a
+  language switch on the next launch. Terminal diagnostics now include typed size/layout metrics (terminal view, dock
+  panel, workspace row) written only when sizes change; buffer-change and redraw
+  events remain. Vault lock and its keep-open options are implemented; manual
+  verification against live SSH is outstanding.
+- Workspace / connection management: import/export flows are implemented and
+  manually verified, including JSON export → JSON import round-trips with folder
+  hierarchy, auth and duplicate policy. WSL distribution discovery/selection is
+  still open.
 - Tunnels / application shell: live SSH verification of independent tunnel
   start/stop and confirmation of native window size/position persistence remain.
   The separate-password scripts-library unlock path is implemented and awaits

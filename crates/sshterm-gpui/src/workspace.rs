@@ -2127,9 +2127,13 @@ impl Render for Workspace {
                                 let vault = Arc::clone(&tunnel_vault);
                                 let manager = Arc::clone(&tunnel_manager);
                                 let label = if running_tunnels > 0 {
-                                    format!("{running_tunnels} tunnel(s)")
+                                    i18n::tr_with(
+                                        "workspace.tunnels_count",
+                                        "count",
+                                        running_tunnels,
+                                    )
                                 } else {
-                                    i18n::tr("workspace.tunnels").to_string()
+                                    i18n::tr("workspace.tunnels")
                                 };
                                 this.child(
                                     Button::new("title-tunnels")

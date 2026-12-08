@@ -16,6 +16,7 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
     rt: Handle,
+    title: String,
     start: String,
     on_pick: impl Fn(&mut Window, &mut App, String) + 'static,
 ) {
@@ -23,7 +24,7 @@ pub fn open(
     let on_pick = std::rc::Rc::new(on_pick);
     let (tx, rx) = oneshot::channel();
     rt.spawn(async move {
-        let picked = tokio::task::spawn_blocking(move || pick(&start))
+        let picked = tokio::task::spawn_blocking(move || pick(&title, &start))
             .await
             .ok()
             .flatten();
@@ -41,8 +42,8 @@ pub fn open(
 }
 
 /// Blocking half: show the dialog and return the chosen path.
-fn pick(start: &str) -> Option<String> {
-    let mut dialog = rfd::FileDialog::new().set_title("Choose a private key file");
+fn pick(title: &str, start: &str) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
     if let Some(directory) = start_directory(start) {
         dialog = dialog.set_directory(directory);
     }

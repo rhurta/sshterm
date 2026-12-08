@@ -25,8 +25,23 @@ pub fn tr_with(key: &str, name: &str, value: impl std::fmt::Display) -> String {
     tr(key).replace(&format!("%{{{name}}}"), &value.to_string())
 }
 
+/// Translate `prefix + code`; when the catalog has no such key, return the code
+/// itself so unmapped backend reason/warning codes still show something.
+pub fn tr_code(prefix: &str, code: &str) -> String {
+    let key = format!("{prefix}{code}");
+    let value = tr(&key);
+    if value == key {
+        code.to_string()
+    } else {
+        value
+    }
+}
+
 /// Apply the saved language at startup. Called once, before the first window.
 pub fn init() {
+    // The vendored terminal crate cannot depend on this crate's rust-i18n
+    // catalogs, so it looks strings up through this shared function.
+    sshterm_terminal::i18n::set_translator(tr);
     let language = Config::load(&paths::config_path()).language;
     component::set_locale(&normalize(&language));
 }

@@ -7,7 +7,7 @@ mod backend;
 mod colors;
 mod context;
 mod hyperlink;
-mod i18n;
+pub mod i18n;
 mod input;
 mod mouse;
 mod render;

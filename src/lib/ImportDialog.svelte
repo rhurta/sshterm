@@ -11,7 +11,7 @@
     ondone: (report: ImportReport) => void;
   } = $props();
 
-  const sources = ["ssh_config", "putty", "winsshterm"] as const;
+  const sources = ["ssh_config", "putty", "winsshterm", "json"] as const;
   let source = $state<string>("ssh_config");
   let path = $state("");
   let copyDuplicates = $state(false);

@@ -147,12 +147,16 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
 - The GPUI app ships English by default; Spanish is available through the
   rust-i18n catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`. The lock
   screen (including its language selector), Settings dialog, workspace title
-  bar, connection tree, terminal panel, connection editor, properties pane,
-  command console, SFTP panel, scripts dialog, highlighting tester and tray
-  menu are translated; import/export, the tunnel manager and theme labels still
-  use English literals. Use `crate::i18n::tr("key")` for any new user-visible
-  string and add the key to both catalogs. The native tray menu is built once at
-  startup, so a live language switch reaches it on the next launch.
+  bar, connection tree, terminal panel and its context menu/paste confirmation,
+  tunnel manager, import/export dialogs, connection editor, properties pane,
+  command console, SFTP panel, scripts dialog, highlighting tester and tray menu
+  are translated. Use `crate::i18n::tr("key")` for any new user-visible string
+  and add the key to both catalogs; `i18n::tr_code(prefix, code)` maps dynamic
+  backend reason/warning codes. Theme names intentionally stay in English. The
+  vendored `sshterm-terminal` crate looks strings up through
+  `sshterm_terminal::i18n::set_translator`, installed by `i18n::init`. The native
+  tray menu is built once at startup, so a live language switch reaches it on the
+  next launch.
 - The native file chooser is opened ownerless (a modal loop inside a GPUI update is
   a re-entrancy hazard); it appears above the window but is not strictly modal.
 - Tab-level "close others / close all in pane" are a right-click `context_menu`

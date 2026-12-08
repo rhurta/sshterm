@@ -174,11 +174,12 @@ remaining GPUI literals.
 
 - [x] Introduce a GPUI string layer (`rust-i18n` + `crate::i18n::tr`).
 - [x] Port `en.yml`/`es.yml` keys used by the lock screen, settings, workspace,
-      connection tree, terminal panel, editor, properties pane, console, SFTP,
-      scripts, highlight and tray.
-- [ ] Translate the remaining GPUI surfaces: import/export dialogs, tunnel
-      manager, theme labels in Settings/workspace, native file-picker titles,
-      and any remaining empty states or validation messages.
+      connection tree, terminal panel, terminal context menu and paste
+      confirmation, tunnel manager, import/export dialogs, editor, properties
+      pane, console, SFTP, scripts, highlight and tray.
+- [x] Translate the remaining GPUI surfaces, including file-picker titles.
+      Theme names intentionally stay in English, and the native tray menu picks
+      up a language switch on the next launch.
 - [x] Add a language selector to Settings; apply immediately and persist.
 - [x] Add a language selector to the lock screen (Svelte: `LockScreen.svelte:62`).
 - [x] Remove the stale Settings hint at `settings_dialog.rs:186` once live.
@@ -215,21 +216,26 @@ tree header now has icon-only New connection, New folder, Import, and Export
 actions. Import uses the native file chooser where a source file is needed,
 previews candidates/skips/warnings/notices before applying, and supports `skip`
 or `copy` duplicate handling. Sources are OpenSSH `~/.ssh/config`, PuTTY
-(Windows registry), and WinSSHTerm `connections.xml`. Export supports JSON (the
-full decrypted payload, including plaintext secrets, with a warning) and
-OpenSSH config (no passwords or private-key contents), using the native save
-chooser. Dialogs and file work are wired through GPUI and worker tasks.
+(Windows registry), WinSSHTerm `connections.xml`, and SSH Term JSON exports.
+Export supports JSON (the full decrypted payload, including plaintext secrets,
+with a warning) and OpenSSH config (no passwords or private-key contents), using
+the native save chooser. Dialogs and file work are wired through GPUI and
+worker tasks.
 
-Manual parity, security-warning, malformed-input, and round-trip verification
-remain outstanding. The core APIs are:
-`store::import_preview` (`store/mod.rs:720`), `store::import_apply` (`:727`),
-`conn_export` (`:564`), `conn_export_ssh_config` (`:580`). Import parsers for
-`~/.ssh/config`, PuTTY, and WinSSHTerm are in `crates/sshterm-core/src/store/import/`.
+Manual verification is complete, including export → JSON import round-trips,
+malformed input and the plaintext-secret warning. JSON import restores
+connections, their folder hierarchy and per-connection settings (auth, tunnels,
+highlights, colors); it deliberately does not carry the exporting machine's
+`known_hosts` trust. The core APIs are:
+`store::import_preview` (`store/mod.rs:725`), `store::import_apply` (`:732`),
+`conn_export` (`:569`), `conn_export_ssh_config` (`:585`). Import parsers for
+`~/.ssh/config`, PuTTY, WinSSHTerm and JSON are in
+`crates/sshterm-core/src/store/import/`.
 
-- [ ] Verify round-trip export→import and a malformed sample.
-- [ ] Manually verify each import source, skipped/warning reasons, duplicate
+- [x] Verify round-trip export→import and a malformed sample.
+- [x] Manually verify each import source, skipped/warning reasons, duplicate
       policy, source-file cancellation, and JSON's plaintext-secret warning.
-- [ ] Verify both export formats, save-dialog cancellation, JSON round-trip,
+- [x] Verify both export formats, save-dialog cancellation, JSON round-trip,
       and that OpenSSH config contains no secrets.
 
 ### 2.4 WSL distribution selection — `P3` — ✅ code done, live check pending

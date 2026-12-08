@@ -28,13 +28,15 @@ use sshterm_core::vault_service::VaultState;
 use tokio::runtime::Handle;
 
 use crate::file_picker;
+use crate::i18n;
 use crate::theme::opaque_surface;
 use crate::workspace::Workspace;
 
-const SOURCES: [(&str, &str); 3] = [
-    ("ssh_config", "OpenSSH config (~/.ssh/config)"),
-    ("putty", "PuTTY (Windows registry)"),
-    ("winsshterm", "WinSSHTerm connections.xml"),
+const SOURCES: [(&str, &str); 4] = [
+    ("ssh_config", "import.source.ssh_config"),
+    ("putty", "import.source.putty"),
+    ("winsshterm", "import.source.winsshterm"),
+    ("json", "import.source.json"),
 ];
 
 /// Default path for a source: the file it reads, or empty.
@@ -90,7 +92,7 @@ impl ImportDialog {
             rt,
             path_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Path to the source file")
+                    .placeholder(i18n::tr("import.path_placeholder"))
                     .default_value(initial_path)
             }),
             source: "ssh_config",
@@ -144,7 +146,7 @@ impl ImportDialog {
                 match result {
                     Ok(Ok(preview)) => this.preview = Some(preview),
                     Ok(Err(code)) => this.error = Some(explain(&code).into()),
-                    Err(_) => this.error = Some("The preview was cancelled.".into()),
+                    Err(_) => this.error = Some(i18n::tr("import.cancelled.preview").into()),
                 }
                 cx.notify();
             });
@@ -194,7 +196,7 @@ impl ImportDialog {
                         let _ = workspace.update(cx, |ws, cx| ws.refresh_tree(cx));
                     }
                     Ok(Err(code)) => this.error = Some(explain(&code).into()),
-                    Err(_) => this.error = Some("The import was cancelled.".into()),
+                    Err(_) => this.error = Some(i18n::tr("import.cancelled.apply").into()),
                 }
                 cx.notify();
             });
@@ -229,7 +231,7 @@ impl ImportDialog {
                         .text_size(px(12.))
                         .text_color(theme.muted_foreground)
                         .w(px(52.))
-                        .child("Source"),
+                        .child(i18n::tr("import.source")),
                 )
                 .child(
                     DropdownButton::new("import-source").button(
@@ -237,15 +239,15 @@ impl ImportDialog {
                             SOURCES
                                 .iter()
                                 .find(|(value, _)| *value == self.source)
-                                .map(|(_, label)| *label)
-                                .unwrap_or("OpenSSH config"),
+                                .map(|(_, label)| i18n::tr(label))
+                                .unwrap_or_else(|| i18n::tr("import.source.ssh_config")),
                         ),
                     )
                     .dropdown_menu(move |mut menu, _, _| {
                         for (value, label) in SOURCES {
                             let weak_source = weak_source.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                PopupMenuItem::new(i18n::tr(label)).on_click(move |_, window, cx| {
                                     let _ = weak_source.update(cx, |this, cx| {
                                         this.set_source(value, window, cx)
                                     });
@@ -270,7 +272,7 @@ impl ImportDialog {
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
                             .w(px(52.))
-                            .child("Path"),
+                            .child(i18n::tr("import.path")),
                     )
                     .child(div().flex_1().min_w_0().child(Input::new(&self.path_input)))
                     .child(
@@ -278,7 +280,7 @@ impl ImportDialog {
                             .small()
                             .ghost()
                             .icon(IconName::FolderOpen)
-                            .label("Browse")
+                            .label(i18n::tr("import.browse"))
                             .on_click(move |_, window, cx| {
                                 let weak_pick = weak_pick.clone();
                                 let path_input = path_input.clone();
@@ -286,6 +288,7 @@ impl ImportDialog {
                                     window,
                                     cx,
                                     rt.clone(),
+                                    i18n::tr("import.choose_source_file"),
                                     path_input.read(cx).value().to_string(),
                                     move |window, cx, picked| {
                                         let _ = weak_pick.update(cx, |this, cx| {
@@ -305,7 +308,7 @@ impl ImportDialog {
 
         body = body.child(
             Checkbox::new("import-copy")
-                .label("Create a copy when a connection already exists")
+                .label(i18n::tr("import.copy"))
                 .checked(self.copy_duplicates)
                 .on_click(move |checked, _, cx| {
                     let _ = weak_copy.update(cx, |this, cx| {
@@ -324,15 +327,15 @@ impl ImportDialog {
                 v_flex()
                     .gap_1()
                     .text_size(px(12.))
-                    .child(format!(
-                        "Imported {} connection(s); skipped {}.",
-                        report.created,
-                        report.skipped.len()
+                    .child(i18n::tr_with("import.result", "created", report.created).replace(
+                        "%{skipped}",
+                        &report.skipped.len().to_string(),
                     ))
                     .when(report.folders_created > 0, |this| {
-                        this.child(format!(
-                            "Created {} folder(s) to reproduce the source layout.",
-                            report.folders_created
+                        this.child(i18n::tr_with(
+                            "import.folders",
+                            "count",
+                            report.folders_created,
                         ))
                     }),
             );
@@ -345,11 +348,10 @@ impl ImportDialog {
                         div()
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} to create · {} skipped — preview only, nothing is written until Import.",
-                                rows.len(),
-                                preview.skipped.len()
-                            )),
+                            .child(
+                                i18n::tr_with("import.summary", "candidates", rows.len())
+                                    .replace("%{skipped}", &preview.skipped.len().to_string()),
+                            ),
                     )
                     .child(
                         div()
@@ -385,23 +387,23 @@ impl ImportDialog {
                 div()
                     .text_size(px(12.))
                     .text_color(theme.muted_foreground)
-                    .child("Preview the source to see what will be imported."),
+                    .child(i18n::tr("import.hint")),
             );
         }
 
         let _ = weak;
 
         dialog
-            .title("Import connections")
+            .title(i18n::tr("import.title"))
             .bg(opaque_surface(theme.popover))
             .width(px(580.))
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Close")))
+                    .child(DialogClose::new().trigger(|button| button.label(i18n::tr("import.close"))))
                     .child(
                         Button::new("import-preview-button")
                             .small()
-                            .label("Preview")
+                            .label(i18n::tr("import.preview"))
                             .disabled(busy)
                             .on_click(move |_, _, cx| {
                                 let _ = weak_preview.update(cx, |this, cx| this.preview(cx));
@@ -411,7 +413,7 @@ impl ImportDialog {
                         Button::new("import-apply-button")
                             .small()
                             .primary()
-                            .label("Import")
+                            .label(i18n::tr("import.apply"))
                             .disabled(busy || !has_preview)
                             .on_click(move |_, _, cx| {
                                 let _ = weak_apply.update(cx, |this, cx| this.apply(cx));
@@ -440,7 +442,13 @@ fn preview_rows(preview: &import::ImportPreview) -> Vec<SharedString> {
         let warn = if candidate.warnings.is_empty() {
             String::new()
         } else {
-            format!("  ⚠ {}", candidate.warnings.join("; "))
+            let warnings = candidate
+                .warnings
+                .iter()
+                .map(|warning| i18n::tr_code("import.warning.", warning))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("  ⚠ {warnings}")
         };
         rows.push(
             format!(
@@ -451,22 +459,29 @@ fn preview_rows(preview: &import::ImportPreview) -> Vec<SharedString> {
         );
     }
     for skipped in &preview.skipped {
-        rows.push(format!("✕ {} — {}", skipped.label, skipped.reason).into());
+        rows.push(
+            format!(
+                "✕ {} — {}",
+                skipped.label,
+                i18n::tr_code("import.reason.", &skipped.reason)
+            )
+            .into(),
+        );
     }
     for notice in &preview.notices {
-        rows.push(format!("• {notice}").into());
+        rows.push(format!("• {}", i18n::tr_code("import.notice.", notice)).into());
     }
     rows
 }
 
 fn explain(code: &str) -> String {
     match code {
-        "unknown_import_source" => "Unknown import source.".into(),
-        "home_not_found" => "Could not find the home directory.".into(),
-        "platform_unsupported" => "This source is only available on Windows.".into(),
-        "not_found" | "io_error" => "The source file could not be read.".into(),
-        "locked" => "Unlock the vault first.".into(),
-        other => format!("Import failed ({other})."),
+        "unknown_import_source" => i18n::tr("import.error.unknown"),
+        "home_not_found" => i18n::tr("import.error.home"),
+        "platform_unsupported" => i18n::tr("import.error.platform"),
+        "not_found" | "io_error" => i18n::tr("import.error.read"),
+        "locked" => i18n::tr("import.error.locked"),
+        other => i18n::tr_with("import.error.other", "code", other),
     }
 }
 
