@@ -13,12 +13,15 @@ here lives in the Cargo workspace at the repo root.
   colors and mark connection tabs with a slim color bar beside the title while
   tinting terminal backgrounds.
 - **Settings dialog** — ported with live search, theme and terminal preference
-  updates, background image and opacity, startup window backdrop, the global
-  highlight-rule tester, config persistence, shortcut help, session-log controls,
-  and the lock-behavior options (keep terminal sessions, tunnels or SFTP sessions
-  open while locked). Windows close-to-tray behavior and tray restore/exit are
-  implemented and manually verified. Remaining settings gaps and other Tauri
-  differences are in the [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
+  updates (including scrollback size), background image and opacity, startup
+  window backdrop, the global highlight-rule tester, config persistence,
+  shortcut help, session-log controls, and the lock-behavior options (keep
+  terminal sessions, tunnels or SFTP sessions open while locked). Sections are
+  sorted into Language / Appearance / Terminal / Keyboard / Behavior /
+  Diagnostics with separator lines, standard gpui-kit controls and outlined
+  buttons. Windows close-to-tray behavior and tray restore/exit are implemented
+  and manually verified. Remaining settings gaps and other Tauri differences
+  are in the [Tauri parity checklist](./gpui-tauri-parity-checklist.md).
 
 Run it:
 
@@ -141,9 +144,12 @@ run-extend comparison; when spans overlap, later rules win
 - `console.rs` — command console (send-to targeting, broadcast confirmation).
 - `sftp_panel.rs` — SFTP dual-pane browser (local + remote), opened from the
   tree's **Open SFTP** action. See the SFTP section below.
-- `settings_dialog.rs` — fixed-size searchable settings dialog. Theme,
-  appearance, and terminal behavior apply live; unsupported shell behavior is
-  identified in the dialog and tracked in the parity checklist.
+- `settings_dialog.rs` — sizeable searchable settings dialog. Sections are
+  collected and sorted, separated by `Separator::horizontal()`, and use
+  gpui-kit `Label`, `Checkbox`, `Input`, `Slider`, `DropdownButton` and outlined
+  `Button`s. Theme, appearance and terminal behavior (including scrollback lines)
+  apply live; unsupported shell behavior is identified in the dialog and tracked
+  in the parity checklist.
 - `lock_screen.rs` — vault unlock, themed from `config.toml` before unlock. The
   reverse transition lives in `Workspace::lock` (title bar, tray, Ctrl+Alt+L),
   which honors the keep-open preferences before dropping the vault.
@@ -399,9 +405,11 @@ Local modifications to vendored code are listed in the
   `crates/sshterm-gpui/locales/{en,es}.yml`; the language selector in Settings
   (and on the lock screen) applies `set_locale` immediately and persists. Still
   pending: import/export dialogs, tunnel manager, theme labels, and a live
-  tray-menu rebuild after switching language. Expanded terminal diagnostics
-  (buffer and redraw events) remain. Vault lock and its keep-open options are
-  implemented; manual verification against live SSH is outstanding.
+  tray-menu rebuild after switching language. Terminal diagnostics now include
+  typed size/layout metrics (terminal view, dock panel, workspace row) written
+  only when sizes change; buffer-change and redraw events remain. Vault lock and
+  its keep-open options are implemented; manual verification against live SSH is
+  outstanding.
 - Workspace / connection management: connection import/export flows and WSL
   distribution discovery/selection. **Correction:** GPUI import/export dialogs
   and connection-tree header actions are now implemented; manual parity and

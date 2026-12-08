@@ -8047,6 +8047,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "serde",
+ "sshterm-core",
  "url",
 ]
 

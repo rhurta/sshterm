@@ -189,15 +189,23 @@ remaining GPUI literals.
 
 ### 2.2 Terminal diagnostics: buffer & redraw events — `P3`
 
-Core logs only 5 typed events (`logger/mod.rs:31-45`). Tauri also emits
-`terminal.created`, `terminal.buffer.change`, and `terminal.csi.erase_display`
-from `TerminalPane.svelte:112-174`.
+Core logs typed events (`logger/mod.rs`): session start/end, PTY resize
+request/result/failure, terminal size and font metrics, and layout bounds.
+Metrics are sampled in paint callbacks but deduplicated per source on the
+size-related fields only, so `debug.log` is written when sizes change, not on
+every refresh. Tauri also emits `terminal.created`, `terminal.buffer.change`,
+and `terminal.csi.erase_display` from `TerminalPane.svelte:112-174`.
 
 - [ ] Add allowlisted `DebugEvent` variants for buffer change and screen erase
       (reuse the `terminal.rs` snapshot machinery that already feeds highlighting).
-- [ ] Emit them only while `debug_logging` is enabled; never log terminal text,
+- [x] Emit only while `debug_logging` is enabled; never log terminal text,
       commands, credentials, or keys (keep the typed-event guarantee).
-- [ ] Update the Settings hint (`settings_dialog.rs:338`) to match the new coverage.
+- [x] Log terminal-view bounds, dock-panel bounds and the workspace row wrapper
+      bounds, plus `bounds.height`, `cell_height`, `rows`, `screen_lines`,
+      `grid_height`, font size and line height, to isolate clipping upstream
+      from cell-metric mismatches.
+- [x] Deduplicate metric lines by size so screen refreshes do not rewrite the log.
+- [x] Update the Settings hint to match the new coverage.
 - [ ] Verify `logs/debug.log` content on connect / scroll / resize / erase.
 
 ### 2.3 Connection import / export — `P2`

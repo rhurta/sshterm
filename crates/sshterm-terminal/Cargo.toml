@@ -6,6 +6,7 @@ license = "MIT"
 description = "GPUI terminal view vendored from kivutar/zzy (MIT), with a pluggable I/O backend"
 
 [dependencies]
+sshterm-core = { path = "../sshterm-core" }
 gpui-kit.workspace = true
 alacritty_terminal = "0.25.1"
 futures = "0.3"

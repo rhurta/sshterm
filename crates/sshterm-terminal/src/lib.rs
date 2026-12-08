@@ -34,6 +34,54 @@ use gpui_kit::{
 };
 pub use render::DEFAULT_FONT_SIZE;
 pub use settings::{AppSettings, BoldText, ScrollbarVisibility};
+use sshterm_core::logger::{DebugEvent, append_debug_event};
+
+/// Frame-level layout metrics: bounded to numbers so debug logging never
+/// captures terminal text. `source` is a fixed tag, never user data.
+pub fn log_terminal_metrics(
+    source: &'static str,
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    cell_width: f32,
+    cell_height: f32,
+    cols: usize,
+    rows: usize,
+    screen_lines: usize,
+    total_lines: usize,
+    display_offset: usize,
+    font_size: f32,
+    line_height: f32,
+    cell_metrics_measured: bool,
+) {
+    let width: f32 = bounds.size.width.into();
+    let height: f32 = bounds.size.height.into();
+    let _ = append_debug_event(DebugEvent::TerminalMetrics {
+        source,
+        bounds_width: width,
+        bounds_height: height,
+        cell_width,
+        cell_height,
+        cols,
+        rows,
+        screen_lines,
+        total_lines,
+        display_offset,
+        font_size,
+        line_height,
+        cell_metrics_measured,
+    });
+}
+
+/// Bounds of an upstream layout element (terminal view, dock panel, workspace
+/// row). Comparing these with `terminal.metrics` isolates where clipping starts.
+pub fn log_layout_bounds(source: &'static str, bounds: gpui_kit::Bounds<gpui_kit::Pixels>) {
+    let width: f32 = bounds.size.width.into();
+    let height: f32 = bounds.size.height.into();
+    let _ = append_debug_event(DebugEvent::LayoutBounds {
+        source,
+        width,
+        height,
+    });
+}
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -608,6 +656,7 @@ impl TerminalView {
     }
 
     fn record_bounds(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+        log_layout_bounds("terminal-view", bounds);
         self.last_bounds = Some(bounds);
         self.update_dimensions(bounds, cx);
     }
@@ -618,6 +667,27 @@ impl TerminalView {
 
         let cols = (width / self.cell_width).floor().max(1.0) as usize;
         let rows = (height / self.cell_height).floor().max(1.0) as usize;
+
+        // Log before the early return: an unchanged row count is still useful
+        // when the bounds or font metrics are wrong.
+        {
+            let term = self.term.lock();
+            let grid = term.grid();
+            log_terminal_metrics(
+                "update_dimensions",
+                bounds,
+                self.cell_width,
+                self.cell_height,
+                cols,
+                rows,
+                grid.screen_lines(),
+                grid.total_lines(),
+                grid.display_offset(),
+                self.font_size,
+                self.settings.line_height,
+                self.cell_metrics_measured,
+            );
+        }
 
         if cols == self.cols && rows == self.rows {
             return;

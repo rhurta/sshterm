@@ -57,7 +57,7 @@ settings.behavior.close_to_tray: "Cerrar la ventana principal a la bandeja del s
 settings.behavior.close_to_tray_hint: "En Windows, cerrar la ventana principal oculta SSHTerm en la bandeja del sistema; usa el icono de la bandeja para restaurarla o salir."
 settings.diagnostics.title: "Diagnóstico"
 settings.diagnostics.debug_logging: "Activar el diagnóstico de la aplicación"
-settings.diagnostics.debug_logging_hint: "Escribe los eventos de inicio/fin de sesión y de redimensionado del terminal en logs/debug.log (rotado a los 2 MiB). El texto del terminal, los comandos, las contraseñas y las claves SSH nunca se registran."
+settings.diagnostics.debug_logging_hint: "Escribe los eventos de inicio/fin de sesión, el redimensionado y las métricas de diseño del terminal/dock en logs/debug.log (rotado a los 2 MiB). El texto del terminal, los comandos, las contraseñas y las claves SSH nunca se registran."
 settings.diagnostics.session_logs: "Escribir un archivo de registro por cada sesión nueva"
 settings.diagnostics.log_mode: "Modo de registro"
 settings.diagnostics.rendered_screen: "Pantalla renderizada"

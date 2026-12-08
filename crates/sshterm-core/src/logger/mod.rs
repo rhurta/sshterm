@@ -26,14 +26,55 @@ use crate::paths;
 
 const MAX_DEBUG_LOG_BYTES: u64 = 2 * 1024 * 1024;
 static DEBUG_LOG_LOCK: Mutex<()> = Mutex::new(());
+/// Last logged size signature per source. Keyed by source because the terminal
+/// view, dock panel and workspace row are sampled in the same paint pass.
+static LOGGED_METRICS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
 
 #[derive(Clone, Copy)]
-pub(crate) enum DebugEvent {
-    SessionStarted { local: bool },
-    SessionEnded { local: bool },
-    TerminalResizeRequested { cols: u16, rows: u16 },
-    TerminalResizeCompleted { cols: u16, rows: u16 },
-    TerminalResizeFailed { cols: u16, rows: u16 },
+pub enum DebugEvent {
+    SessionStarted {
+        local: bool,
+    },
+    SessionEnded {
+        local: bool,
+    },
+    TerminalResizeRequested {
+        cols: u16,
+        rows: u16,
+    },
+    TerminalResizeCompleted {
+        cols: u16,
+        rows: u16,
+    },
+    TerminalResizeFailed {
+        cols: u16,
+        rows: u16,
+    },
+    /// Layout and font metrics for one terminal view. Only numbers and the
+    /// fixed `source` tag are logged; no terminal text or user input.
+    TerminalMetrics {
+        source: &'static str,
+        bounds_width: f32,
+        bounds_height: f32,
+        cell_width: f32,
+        cell_height: f32,
+        cols: usize,
+        rows: usize,
+        screen_lines: usize,
+        total_lines: usize,
+        display_offset: usize,
+        font_size: f32,
+        line_height: f32,
+        cell_metrics_measured: bool,
+    },
+    /// Bounds of an upstream layout element. Comparing this with the terminal
+    /// view's bounds tells whether clipping starts above the terminal.
+    LayoutBounds {
+        source: &'static str,
+        width: f32,
+        height: f32,
+    },
 }
 
 impl DebugEvent {
@@ -52,14 +93,78 @@ impl DebugEvent {
             Self::TerminalResizeFailed { cols, rows } => {
                 format!("terminal.resize.error cols={cols} rows={rows}")
             }
+            Self::TerminalMetrics {
+                source,
+                bounds_width,
+                bounds_height,
+                cell_width,
+                cell_height,
+                cols,
+                rows,
+                screen_lines,
+                total_lines,
+                display_offset,
+                font_size,
+                line_height,
+                cell_metrics_measured,
+            } => format!(
+                "terminal.metrics source={source} bounds={bounds_width:.1}x{bounds_height:.1} cell={cell_width:.2}x{cell_height:.2} cols={cols} rows={rows} screen_lines={screen_lines} total_lines={total_lines} display_offset={display_offset} grid_height={:.1} font_size={font_size:.1} line_height={line_height:.2} measured={cell_metrics_measured}",
+                rows as f32 * cell_height
+            ),
+            Self::LayoutBounds {
+                source,
+                width,
+                height,
+            } => format!("layout.bounds source={source} width={width:.1} height={height:.1}"),
         }
+    }
+}
+
+/// Signature of the values that mean "the size changed". Volatile fields such
+/// as display offset and total line count are recorded in the line but must not
+/// trigger a write on every refresh.
+fn metrics_key(event: DebugEvent) -> Option<String> {
+    match event {
+        DebugEvent::TerminalMetrics {
+            source,
+            bounds_width,
+            bounds_height,
+            cell_width,
+            cell_height,
+            cols,
+            rows,
+            screen_lines,
+            font_size,
+            line_height,
+            cell_metrics_measured,
+            ..
+        } => Some(format!(
+            "{source}:{bounds_width:.1}x{bounds_height:.1}:{cell_width:.2}x{cell_height:.2}:{cols}x{rows}:{screen_lines}:{font_size:.1}:{line_height:.2}:{cell_metrics_measured}"
+        )),
+        DebugEvent::LayoutBounds {
+            source,
+            width,
+            height,
+        } => Some(format!("{source}:{width:.1}x{height:.1}")),
+        _ => None,
     }
 }
 
 /// Writes allowlisted diagnostic events only when opted in. Event payloads are
 /// deliberately typed so terminal text, credentials, and arbitrary user input
 /// cannot reach this log.
-pub(crate) fn append_debug_event(event: DebugEvent) -> Result<(), String> {
+pub fn append_debug_event(event: DebugEvent) -> Result<(), String> {
+    // Metrics are sampled from paint callbacks. Deduplicate before touching the
+    // config file so unchanged sizes cost nothing per frame.
+    if let Some(key) = metrics_key(event) {
+        let mut last = LOGGED_METRICS
+            .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !last.insert(key) {
+            return Ok(());
+        }
+    }
     if !Config::load(&paths::config_path()).debug_logging {
         return Ok(());
     }
@@ -338,6 +443,83 @@ mod tests {
         );
         let current = fs::read_to_string(dir.path().join("debug.log")).unwrap();
         assert!(current.contains("session.ended transport=local"));
+    }
+
+    #[test]
+    fn metrics_signature_ignores_scroll_and_output_changes() {
+        let metrics =
+            |total_lines: usize, display_offset: usize, bounds_height: f32, rows: usize| {
+                DebugEvent::TerminalMetrics {
+                    source: "test-size",
+                    bounds_width: 800.0,
+                    bounds_height,
+                    cell_width: 8.0,
+                    cell_height: 18.0,
+                    cols: 100,
+                    rows,
+                    screen_lines: rows,
+                    total_lines,
+                    display_offset,
+                    font_size: 14.0,
+                    line_height: 1.0,
+                    cell_metrics_measured: true,
+                }
+            };
+        let base = metrics(100, 0, 600.0, 33);
+        assert_eq!(metrics_key(base), metrics_key(metrics(140, 40, 600.0, 33)));
+        assert_ne!(metrics_key(base), metrics_key(metrics(100, 0, 580.0, 32)));
+        assert_ne!(
+            metrics_key(DebugEvent::LayoutBounds {
+                source: "test-dock",
+                width: 800.0,
+                height: 600.0
+            }),
+            metrics_key(DebugEvent::LayoutBounds {
+                source: "test-row",
+                width: 800.0,
+                height: 600.0
+            })
+        );
+    }
+
+    #[test]
+    fn terminal_metrics_are_allowlisted_and_typed() {
+        let dir = tempdir().unwrap();
+        append_debug_event_in(
+            dir.path(),
+            DebugEvent::TerminalMetrics {
+                source: "test-metrics",
+                bounds_width: 800.0,
+                bounds_height: 600.0,
+                cell_width: 8.0,
+                cell_height: 18.0,
+                cols: 100,
+                rows: 33,
+                screen_lines: 33,
+                total_lines: 133,
+                display_offset: 0,
+                font_size: 14.0,
+                line_height: 1.0,
+                cell_metrics_measured: true,
+            },
+        )
+        .unwrap();
+        append_debug_event_in(
+            dir.path(),
+            DebugEvent::LayoutBounds {
+                source: "test-dock",
+                width: 800.0,
+                height: 590.0,
+            },
+        )
+        .unwrap();
+        let log = fs::read_to_string(dir.path().join("debug.log")).unwrap();
+        assert!(log.contains("terminal.metrics source=test-metrics"));
+        assert!(log.contains("bounds=800.0x600.0"));
+        assert!(log.contains("screen_lines=33 total_lines=133"));
+        assert!(log.contains("layout.bounds source=test-dock"));
+        assert!(log.contains("height=590.0"));
+        assert!(!log.contains("password"));
     }
 
     #[test]

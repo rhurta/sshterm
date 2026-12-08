@@ -19,8 +19,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement as _,
-    Render, Rgba, SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, div,
-    img, px,
+    Render, Rgba, SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, canvas,
+    div, img, px,
 };
 use sshterm_core::config::{AppBehaviorSettings, AppTheme, Config, WindowBackdrop};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
@@ -29,7 +29,7 @@ use sshterm_core::sftp::{self, SftpManager};
 use sshterm_core::tunnel::TunnelManager;
 use sshterm_core::vault_service::{self, VaultState};
 use sshterm_core::{paths, store};
-use sshterm_terminal::{AppSettings, TerminalExited};
+use sshterm_terminal::{AppSettings, TerminalExited, log_layout_bounds};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
@@ -282,6 +282,19 @@ fn terminal_app_settings(config: &Config, active_backdrop: WindowBackdrop) -> Ap
         ..AppSettings::default()
     }
     .sanitized()
+}
+
+/// Invisible canvas used only when debug logging is enabled: its paint pass
+/// reports the containing element's bounds. The core logger deduplicates
+/// unchanged lines, so this does not grow debug.log on every frame.
+fn layout_bounds_canvas(source: &'static str) -> AnyElement {
+    canvas(
+        move |bounds, _, _| log_layout_bounds(source, bounds),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
 }
 
 impl Workspace {
@@ -2328,7 +2341,15 @@ impl Render for Workspace {
         let right: AnyElement = if let (Some(dock), Some(console)) = (&self.dock, &self.console) {
             let persist_workspace = cx.entity().downgrade();
             v_resizable("sshterm-right-column")
-                .child(resizable_panel().child(dock.clone()))
+                .child(
+                    resizable_panel().child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(dock.clone())
+                            .child(layout_bounds_canvas("dock-panel")),
+                    ),
+                )
                 .child(
                     resizable_panel()
                         // Fixed-size slot: without flex_none the column can
@@ -2350,7 +2371,12 @@ impl Render for Workspace {
                 })
                 .into_any_element()
         } else if let Some(dock) = &self.dock {
-            dock.clone().into_any_element()
+            div()
+                .relative()
+                .size_full()
+                .child(dock.clone())
+                .child(layout_bounds_canvas("dock-panel"))
+                .into_any_element()
         } else {
             div().into_any_element()
         };
@@ -2383,7 +2409,14 @@ impl Render for Workspace {
                 .items_stretch()
                 .overflow_hidden()
                 .child(toolbar)
-                .child(div().flex_1().overflow_hidden().child(row)),
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(row)
+                        .child(layout_bounds_canvas("workspace-row")),
+                ),
         )
     }
 }

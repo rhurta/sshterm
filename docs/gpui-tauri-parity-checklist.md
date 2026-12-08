@@ -26,8 +26,10 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   normally. Manually verified on the rebuilt Windows app: close-to-tray,
   tray-menu restore, double-click restore, Exit, and close with the option off.
 - [ ] Expand GPUI diagnostic coverage to match Tauri's terminal lifecycle,
-  buffer, and redraw events. Session start/end and PTY resize request/result
-  events are logged when enabled; terminal text and IDs are excluded.
+  buffer, and redraw events. Session start/end, PTY resize request/result,
+  terminal metrics and layout bounds are logged when enabled, and metric lines
+  are deduplicated by size so refreshes do not rewrite `debug.log`. Terminal
+  text and IDs are excluded.
 - [x] Lock the vault from the title bar, tray menu or `Ctrl+Alt+L`. On lock, stop
   independent tunnels unless the inverse "Keep independent tunnels running when
   locking the vault" option is set; drop the vault and scripts library; show the
@@ -114,6 +116,8 @@ persistence is required.
   behavior in both apps (0-50000 lines, default 5000).
 - Session logging and log mode are read by the core when new sessions open.
 - Settings search, keyboard-shortcut help, and config persistence are present.
+  Sections are sorted with separators, use standard gpui-kit controls and
+  outlined buttons, and the dialog surface is always opaque.
 
 ## Verification before declaring parity
 

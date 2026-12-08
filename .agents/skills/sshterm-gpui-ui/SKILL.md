@@ -46,7 +46,10 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
   the raised surface and muted text.
 - Surfaces over a background image or a see-through window keep the opacity rules
   in `theme.rs` (`panel_alpha`, `raised_alpha >= 0.85`); do not paint an opaque
-  panel color.
+  panel color. Dialog surfaces are the exception: always set
+  `.bg(theme::opaque_surface(cx.theme().popover))` (or
+  `cx.theme().popover.opacity(1.0)` in `sshterm-terminal`), including alert
+  dialogs such as the multi-line paste confirmation.
 - Adding a theme touches `AppTheme` (core), `palette_for` in `theme.rs`, the Svelte
   side and both guides. Theme ids are persisted: never rename them.
 
@@ -65,6 +68,13 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
   hints, everything on the 4 px spacing grid.
 - Dialogs are fixed or proportional to the viewport (the settings dialog resizes,
   the connection editor is 560 px wide) and they scroll their own body.
+- Settings sections are sorted (Language, Appearance, Terminal, Keyboard,
+  Behavior, Diagnostics) and joined with `Separator::horizontal()`. Keep the
+  search box; every section/row label must be searchable. Use gpui-kit `Label`,
+  `Checkbox`, `Input`, `Slider`, `DropdownButton` and `.outline()` `Button`s for
+  clickable controls so they have visible borders.
+- Layout-related debug events (`terminal.metrics`, `layout.bounds`) are typed
+  numbers only and deduplicated by size per source; do not log terminal text.
 
 ## 4. Controls
 

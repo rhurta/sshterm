@@ -5,8 +5,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, WindowExt, h_flex, v_flex};
 use gpui_kit::{
@@ -166,9 +168,13 @@ pub fn open(
             .width(px(width))
             .centered()
             .keyboard(false)
-            .footer(DialogFooter::new().child(
-                DialogClose::new().trigger(|button| button.label(i18n::tr("settings.close"))),
-            ))
+            .footer(
+                DialogFooter::new().child(
+                    DialogClose::new().trigger(|button| {
+                        button.outline().small().label(i18n::tr("settings.close"))
+                    }),
+                ),
+            )
             .child(
                 v_flex()
                     .id("settings-content")
@@ -201,6 +207,9 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
         .pr_1()
         .overflow_y_scroll();
     let mut any = false;
+    // Sections are collected with a fixed order and joined by separators so
+    // search can hide individual rows without leaving stray divider lines.
+    let mut sections: Vec<(usize, AnyElement)> = Vec::new();
     if let Some(error) = state.borrow().save_error.clone() {
         body = body.child(
             div()
@@ -216,9 +225,12 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
         &query,
     ) {
         any = true;
-        body = body.child(section(
-            i18n::tr("settings.language.label"),
-            vec![language_row(state, cx)],
+        sections.push((
+            0,
+            section(
+                i18n::tr("settings.language.label"),
+                vec![language_row(state, cx)],
+            ),
         ));
     }
 
@@ -303,7 +315,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
             rows.push(opacity_row(state, true, cx));
         }
         rows.push(hint(i18n::tr("settings.appearance.opacity_hint"), cx));
-        body = body.child(section(i18n::tr("settings.appearance.title"), rows));
+        sections.push((1, section(i18n::tr("settings.appearance.title"), rows)));
     }
 
     if section_matches(
@@ -329,7 +341,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
         .filter(|label| row_matches(i18n::tr("settings.keyboard.title"), label, &query))
         .map(|label| hint(label, cx))
         .collect();
-        body = body.child(section(i18n::tr("settings.keyboard.title"), rows));
+        sections.push((3, section(i18n::tr("settings.keyboard.title"), rows)));
     }
 
     if section_matches(
@@ -408,7 +420,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
             ));
             rows.push(hint(i18n::tr("settings.behavior.close_to_tray_hint"), cx));
         }
-        body = body.child(section(i18n::tr("settings.behavior.title"), rows));
+        sections.push((4, section(i18n::tr("settings.behavior.title"), rows)));
     }
 
     if section_matches(
@@ -476,7 +488,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 .into_any_element(),
             );
         }
-        body = body.child(section(i18n::tr("settings.diagnostics.title"), rows));
+        sections.push((5, section(i18n::tr("settings.diagnostics.title"), rows)));
     }
 
     if section_matches(
@@ -576,7 +588,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
         ) {
             rows.push(
                 Button::new("settings-highlight-test")
-                    .ghost()
+                    .outline()
                     .small()
                     .label(i18n::tr("settings.terminal.highlight"))
                     .on_click(|_, window, cx| crate::highlight_dialog::open(window, cx))
@@ -602,10 +614,10 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 v_flex()
                     .gap_1()
                     .child(
-                        div()
+                        Label::new(i18n::tr("settings.terminal.scrollback_label"))
+                            .id("settings-scrollback-label")
                             .text_size(px(12.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(i18n::tr("settings.terminal.scrollback_label")),
+                            .text_color(cx.theme().muted_foreground),
                     )
                     .child(
                         h_flex()
@@ -617,7 +629,15 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                     .into_any_element(),
             );
         }
-        body = body.child(section(i18n::tr("settings.terminal.title"), rows));
+        sections.push((2, section(i18n::tr("settings.terminal.title"), rows)));
+    }
+
+    sections.sort_by_key(|(order, _)| *order);
+    for (index, (_, section)) in sections.into_iter().enumerate() {
+        if index > 0 {
+            body = body.child(Separator::horizontal());
+        }
+        body = body.child(section);
     }
 
     if !any {
@@ -651,25 +671,25 @@ fn row_matches<T1: AsRef<str>, T2: AsRef<str>>(title: T1, label: T2, query: &str
 }
 
 fn section(title: impl Into<String>, rows: Vec<AnyElement>) -> AnyElement {
-    let title = title.into();
+    let title: SharedString = title.into().into();
     v_flex()
         .gap_2()
         .child(
-            div()
-                .pt_1()
+            Label::new(title.clone())
+                .id(title)
                 .text_size(px(14.))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(title),
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD),
         )
         .children(rows)
         .into_any_element()
 }
 
 fn hint(text: impl Into<String>, cx: &App) -> AnyElement {
-    div()
+    let text: SharedString = text.into().into();
+    Label::new(text.clone())
+        .id(text)
         .text_size(px(12.))
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
         .into_any_element()
 }
 
@@ -713,16 +733,16 @@ fn choice_row<T: Copy + PartialEq + 'static, S: Into<SharedString> + Clone + 'st
     v_flex()
         .gap_1()
         .child(
-            div()
+            Label::new(label.clone())
+                .id(label)
                 .text_size(px(12.))
-                .text_color(cx.theme().muted_foreground)
-                .child(label),
+                .text_color(cx.theme().muted_foreground),
         )
         .child(
             DropdownButton::new(id)
                 .button(
                     Button::new((gpui_kit::ElementId::from(id), "button"))
-                        .ghost()
+                        .outline()
                         .small()
                         .label(current_label),
                 )
@@ -763,16 +783,16 @@ fn language_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
     v_flex()
         .gap_1()
         .child(
-            div()
+            Label::new(t!("settings.language.label").to_string())
+                .id("settings-language-label")
                 .text_size(px(12.))
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("settings.language.label")),
+                .text_color(cx.theme().muted_foreground),
         )
         .child(
             DropdownButton::new("settings-language")
                 .button(
                     Button::new((gpui_kit::ElementId::from("settings-language"), "button"))
-                        .ghost()
+                        .outline()
                         .small()
                         .label(current_label),
                 )
