@@ -27,6 +27,7 @@ use sshterm_core::script_store::{self, ScriptsState};
 use sshterm_core::session::SessionManager;
 use sshterm_core::vault::scripts::{FavoriteScript, ScriptDetail};
 
+use crate::i18n;
 use crate::scripts_dialog;
 use crate::workspace::Workspace;
 
@@ -45,11 +46,11 @@ pub enum TargetMode {
 }
 
 impl TargetMode {
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            TargetMode::Active => "Active",
-            TargetMode::Selected => "Selected",
-            TargetMode::All => "All",
+            TargetMode::Active => i18n::tr("console.mode.active"),
+            TargetMode::Selected => i18n::tr("console.mode.selected"),
+            TargetMode::All => i18n::tr("console.mode.all"),
         }
     }
 }
@@ -227,7 +228,7 @@ impl ConsolePanel {
         confirm_multi: bool,
     ) -> Self {
         let editor = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("Type a command…")
+            TextareaState::new(window, cx).placeholder(i18n::tr("console.placeholder"))
         });
         // The input's own `shift-enter` binding inserts a newline before any
         // event reaches us. Shadowing it inside the console keeps the draft
@@ -317,7 +318,7 @@ impl ConsolePanel {
     fn cancel_pending(&mut self, cx: &mut Context<Self>) {
         if self.pending.take().is_some() {
             self.status_error = false;
-            self.status = "Send cancelled.".into();
+            self.status = i18n::tr("console.status.cancelled").into();
             self.refresh_layout(cx);
             cx.notify();
         }
@@ -365,7 +366,7 @@ impl ConsolePanel {
         let resolution = self.current_resolution(cx);
         if resolution.targets.is_empty() {
             self.status_error = true;
-            self.status = "No connected session is targeted.".into();
+            self.status = i18n::tr("console.status.no_target").into();
             cx.notify();
             return;
         }
@@ -375,9 +376,14 @@ impl ConsolePanel {
         if lines > 1 || (multi_target && self.confirm_multi) {
             self.status_error = false;
             self.status = if multi_target {
-                format!("Confirm broadcast to {} sessions.", resolution.targets.len()).into()
+                i18n::tr_with(
+                    "console.status.confirm_broadcast",
+                    "count",
+                    resolution.targets.len(),
+                )
+                .into()
             } else {
-                format!("Confirm {} lines.", lines).into()
+                i18n::tr_with("console.status.confirm_lines", "count", lines).into()
             };
             self.pending = Some(PendingSend { text, targets: resolution.targets });
             self.refresh_layout(cx);
@@ -392,7 +398,7 @@ impl ConsolePanel {
         self.sending = true;
         self.status_error = false;
         let count = targets.len();
-        self.status = format!("Sending to {count} session{}...", plural(count)).into();
+        self.status = i18n::tr_with("console.status.sending", "count", count).into();
         cx.notify();
 
         let sessions = Arc::clone(&self.sessions);
@@ -414,15 +420,16 @@ impl ConsolePanel {
                 this.sending = false;
                 if errors.is_empty() {
                     this.status_error = false;
-                    this.status =
-                        format!("Sent to {sent} session{}.", plural(sent)).into();
+                    this.status = i18n::tr_with("console.status.sent", "count", sent).into();
                 } else {
                     this.status_error = true;
-                    this.status = format!(
-                        "Sent to {sent}; failed on {}: {}",
-                        errors.len(),
-                        errors.join("; ")
+                    this.status = i18n::tr_with(
+                        "console.status.sent_failed",
+                        "sent",
+                        sent,
                     )
+                    .replace("%{failed}", &errors.len().to_string())
+                    .replace("%{errors}", &errors.join("; "))
                     .into();
                 }
                 cx.notify();
@@ -471,7 +478,7 @@ impl ConsolePanel {
         } else {
             self.pending_load = Some(detail);
             self.status_error = false;
-            self.status = "The editor already has text.".into();
+            self.status = i18n::tr("console.status.editor_has_text").into();
             self.refresh_layout(cx);
             cx.notify();
         }
@@ -501,7 +508,7 @@ impl ConsolePanel {
         self.pending_load = None;
         self.pending = None;
         self.status_error = false;
-        self.status = format!("Script: {name}").into();
+        self.status = i18n::tr_with("console.status.script", "name", &name).into();
         self.refresh_layout(cx);
         cx.notify();
     }
@@ -555,10 +562,6 @@ impl ConsolePanel {
     }
 }
 
-fn plural(count: usize) -> &'static str {
-    if count == 1 { "" } else { "s" }
-}
-
 impl Render for ConsolePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -593,7 +596,7 @@ impl Render for ConsolePanel {
                 div()
                     .text_size(px(12.))
                     .text_color(theme.muted_foreground)
-                    .child("SEND TO"),
+                    .child(i18n::tr("console.send_to")),
             );
         for mode in [TargetMode::Active, TargetMode::Selected, TargetMode::All] {
             header = header.child(
@@ -618,10 +621,14 @@ impl Render for ConsolePanel {
                         theme.muted_foreground
                     })
                     .child(format!(
-                        "{target_count} target{}{}",
-                        plural(target_count),
+                        "{}{}",
+                        i18n::tr_with("console.target_count", "count", target_count),
                         if resolution.excluded_protected > 0 {
-                            format!(" ({} protected hidden)", resolution.excluded_protected)
+                            i18n::tr_with(
+                                "console.protected_hidden",
+                                "count",
+                                resolution.excluded_protected,
+                            )
                         } else {
                             String::new()
                         }
@@ -639,7 +646,7 @@ impl Render for ConsolePanel {
                     } else {
                         IconName::EyeOff
                     })
-                    .label("Include protected")
+                    .label(i18n::tr("console.include_protected"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.include_protected = !this.include_protected;
                         cx.notify();
@@ -651,7 +658,7 @@ impl Render for ConsolePanel {
                 .primary()
                 .xsmall()
                 .icon(IconName::ArrowUp)
-                .label("Send")
+                .label(i18n::tr("console.send"))
                 .disabled(!can_send)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.send_draft(cx);
@@ -673,7 +680,7 @@ impl Render for ConsolePanel {
                     .py_2()
                     .text_size(px(12.))
                     .text_color(theme.muted_foreground)
-                    .child("No open sessions."),
+                    .child(i18n::tr("console.no_sessions")),
             );
         }
         for (ix, session) in sessions.iter().enumerate() {
@@ -720,7 +727,7 @@ impl Render for ConsolePanel {
                     div()
                         .text_size(px(10.))
                         .text_color(theme.warning)
-                        .child("protected"),
+                        .child(i18n::tr("console.protected_badge")),
                 );
             }
             let sid = session.session_id.clone();
@@ -744,15 +751,15 @@ impl Render for ConsolePanel {
                         .flex_1()
                         .min_h_0()
                         .text_size(px(12.))
-                        .aria_label("Command input"),
+                        .aria_label(i18n::tr("console.aria_input")),
                 ),
             )
             .child({
                 let draft_empty = self.editor.read(cx).value().trim().is_empty();
                 let hints = if self.pending.is_some() || self.pending_load.is_some() {
-                    "Esc cancel"
+                    i18n::tr("console.hint.cancel")
                 } else {
-                    "Ctrl+Enter send · Shift+Enter send line"
+                    i18n::tr("console.hint.send")
                 };
                 let mut actions = h_flex()
                     .items_center()
@@ -777,7 +784,7 @@ impl Render for ConsolePanel {
                             .max_w(px(150.))
                             .truncate()
                             .text_color(theme.accent)
-                            .child(format!("Script: {}", loaded.name)),
+                            .child(i18n::tr_with("console.status.script", "name", &loaded.name)),
                     );
                 }
                 actions
@@ -785,7 +792,7 @@ impl Render for ConsolePanel {
                         Button::new("console-clear")
                             .ghost()
                             .xsmall()
-                            .label("Clear")
+                            .label(i18n::tr("console.clear"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.clear_draft(window, cx);
                             })),
@@ -795,7 +802,7 @@ impl Render for ConsolePanel {
                             .ghost()
                             .xsmall()
                             .icon(gpui_kit::assets::IconName::SquarePen)
-                            .label("Save script…")
+                            .label(i18n::tr("console.save_script"))
                             .disabled(draft_empty)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_save_dialog(window, cx);
@@ -806,7 +813,7 @@ impl Render for ConsolePanel {
                             .ghost()
                             .xsmall()
                             .icon(IconName::FolderOpen)
-                            .label("Load script…")
+                            .label(i18n::tr("console.load_script"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_load_dialog(window, cx);
                             })),
@@ -818,12 +825,14 @@ impl Render for ConsolePanel {
             let lines = pending.text.trim_end_matches(['\n', '\r']).split('\n').count();
             let targets = pending.targets.len();
             let message = if targets > 1 {
-                format!("Broadcast {lines} line{} to {targets} sessions?", plural(lines))
+                i18n::tr_with("console.confirm.broadcast", "lines", lines)
+                    .replace("%{targets}", &targets.to_string())
             } else {
-                format!(
-                    "Send {lines} line{} to \"{}\"?",
-                    plural(lines),
-                    pending.targets.first().map(|t| t.name.as_str()).unwrap_or("session")
+                i18n::tr_with("console.confirm.send", "lines", lines).replace(
+                    "%{name}",
+                    pending.targets.first().map(|t| t.name.as_str()).unwrap_or(
+                        &i18n::tr("console.confirm.session"),
+                    ),
                 )
             };
             right = right
@@ -848,7 +857,7 @@ impl Render for ConsolePanel {
                             Button::new("console-confirm")
                                 .primary()
                                 .small()
-                                .label("Send")
+                                .label(i18n::tr("console.send"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.confirm_pending(cx);
                                 })),
@@ -857,7 +866,7 @@ impl Render for ConsolePanel {
                             Button::new("console-cancel")
                                 .ghost()
                                 .small()
-                                .label("Cancel")
+                                .label(i18n::tr("console.cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.cancel_pending(cx);
                                 })),
@@ -884,13 +893,13 @@ impl Render for ConsolePanel {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(theme.foreground)
-                            .child(format!("Load “{name}” into the editor?")),
+                            .child(i18n::tr_with("console.confirm.load", "name", &name)),
                     )
                     .child(
                         Button::new("console-load-replace")
                             .primary()
                             .small()
-                            .label("Replace the text")
+                            .label(i18n::tr("console.load.replace"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(detail) = this.pending_load.take() {
                                     this.apply_loaded(detail, LoadHow::Replace, window, cx);
@@ -901,7 +910,7 @@ impl Render for ConsolePanel {
                         Button::new("console-load-append")
                             .ghost()
                             .small()
-                            .label("Append to the text")
+                            .label(i18n::tr("console.load.append"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(detail) = this.pending_load.take() {
                                     this.apply_loaded(detail, LoadHow::Append, window, cx);
@@ -912,7 +921,7 @@ impl Render for ConsolePanel {
                         Button::new("console-load-cancel")
                             .ghost()
                             .small()
-                            .label("Cancel")
+                            .label(i18n::tr("console.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel_pending_load(cx);
                             })),
@@ -981,7 +990,7 @@ impl Render for ConsolePanel {
                     .ghost()
                     .xsmall()
                     .icon(IconName::ChevronLeft)
-                    .tooltip("Previous favorite")
+                    .tooltip(i18n::tr("console.favorite.previous"))
                     .on_click(move |_, _, cx| {
                         previous_state.update(cx, |state, cx| state.select_previous(cx));
                     });
@@ -989,7 +998,7 @@ impl Render for ConsolePanel {
                     .ghost()
                     .xsmall()
                     .icon(IconName::ChevronRight)
-                    .tooltip("Next favorite")
+                    .tooltip(i18n::tr("console.favorite.next"))
                     .on_click(move |_, _, cx| {
                         next_state.update(cx, |state, cx| state.select_next(cx));
                     });

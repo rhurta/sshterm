@@ -585,6 +585,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let previous_theme = self.config.theme;
+        let previous_language = self.config.language.clone();
         self.apply_config_without_window(next, cx)?;
         if previous_theme != self.config.theme {
             Theme::change(theme::ui_theme_mode(self.config.theme), None, cx);
@@ -595,6 +596,13 @@ impl Workspace {
             &self.config.appearance,
             self.active_backdrop,
         );
+        // The properties pane keeps a snapshot of row labels built with the old
+        // language; rebuild it so a live language switch reaches those rows too.
+        if previous_language != self.config.language {
+            if let Some(properties) = &self.properties {
+                properties.update(cx, |properties, cx| properties.refresh(cx));
+            }
+        }
         self.refresh_terminal_settings(window, cx);
         cx.notify();
         Ok(())

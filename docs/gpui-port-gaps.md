@@ -165,16 +165,17 @@ register is the single place to track progress.
 `Config.language` is now loaded at startup (`i18n::init`), applied immediately
 when changed in Settings (`i18n::set_locale`), and routed through
 `rust-i18n` catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`. The lock
-screen, settings dialog, workspace title bar, connection tree and terminal
-panel/tab menus use the translations. Svelte's `src/lib/i18n/en.ts` / `es.ts`
-(~600 keys) remain the reference for the ~645 GPUI literals.
+screen, settings dialog, workspace title bar, connection tree, terminal
+panel/tab menus, connection editor, properties pane and command console use the
+translations. Svelte's `src/lib/i18n/en.ts` / `es.ts` (~600 keys) remain the
+reference for the remaining GPUI literals.
 
 - [x] Introduce a GPUI string layer (`rust-i18n` + `crate::i18n::tr`).
 - [x] Port `en.yml`/`es.yml` keys used by the lock screen, settings, workspace,
-      connection tree and terminal panel screens.
-- [ ] Translate the remaining GPUI screens: connection editor, properties pane,
-      console, SFTP panel, scripts dialogs, highlight tester, tray menu,
-      empty states, validation messages, keyboard hints.
+      connection tree, terminal panel, editor, properties pane and console.
+- [ ] Translate the remaining GPUI screens: SFTP panel, scripts dialogs,
+      highlight tester, tray menu, empty states, validation messages, keyboard
+      hints.
 - [x] Add a language selector to Settings; apply immediately and persist.
 - [ ] Add a language selector to the lock screen (Svelte: `LockScreen.svelte:62`).
 - [x] Remove the stale Settings hint at `settings_dialog.rs:186` once live.

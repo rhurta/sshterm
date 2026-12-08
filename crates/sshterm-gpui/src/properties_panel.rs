@@ -33,8 +33,11 @@ use sshterm_core::vault::{Auth, Colors, Connection, SftpOptions, TreeNode, Tunne
 use sshterm_core::vault_service::{self, VaultState};
 use tokio::runtime::Handle;
 
-use crate::connection_dialog::{self, AUTH_METHODS, AuthKind, IDENTITY_PRESETS, next_auth};
+use crate::connection_dialog::{
+    self, AuthKind, IDENTITY_PRESETS, auth_method_labels, next_auth,
+};
 use crate::file_picker;
+use crate::i18n;
 use crate::workspace::Workspace;
 
 /// Width of the label column, matching the reference 100px label / flexible
@@ -297,7 +300,9 @@ impl PropertiesPanel {
         workspace: WeakEntity<Workspace>,
         rt: Handle,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search parameters"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr("props.search"))
+        });
         let mut this = Self {
             vault,
             workspace,
@@ -385,10 +390,10 @@ impl PropertiesPanel {
         if let Some(id) = self.selection.clone() {
             let guard = vault_service::lock_state(&self.vault);
             match guard.as_ref() {
-                None => self.error = Some("The vault is locked.".into()),
+                None => self.error = Some(i18n::tr("props.error.locked").into()),
                 Some(vault) => match snapshot_for(&vault.data, &id) {
                     Some(snapshot) => self.snapshot = Some(snapshot),
-                    None => self.error = Some("This connection or folder no longer exists.".into()),
+                    None => self.error = Some(i18n::tr("props.error.missing").into()),
                 },
             }
         }
@@ -421,26 +426,41 @@ impl PropertiesPanel {
             id,
             kind: values.kind,
             auth_choice: values.auth,
-            name: input(window, cx, &values.name, "Display name"),
-            host: input(window, cx, &values.host, "Host"),
+            name: input(window, cx, &values.name, &i18n::tr("props.display_name")),
+            host: input(window, cx, &values.host, &i18n::tr("props.host_placeholder")),
             port: input(window, cx, &values.port, "22"),
-            user: input(window, cx, &values.user, "User"),
+            user: input(window, cx, &values.user, &i18n::tr("props.user_placeholder")),
             password: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(password_placeholder(values.auth))
                     .masked(true)
                     .default_value(secret_for(&values, values.auth))
             }),
-            key_path: input(window, cx, &values.key_path, "Path to a private key"),
+            key_path: input(
+                window,
+                cx,
+                &values.key_path,
+                &i18n::tr("props.key_placeholder"),
+            ),
             keepalive: input(window, cx, &values.keepalive, "30"),
-            fg: input(window, cx, &values.fg, "#RRGGBB (optional)"),
-            bg: input(window, cx, &values.bg, "#RRGGBB (optional)"),
-            sftp_port: input(window, cx, &values.sftp_port, "Inherits SSH port"),
-            sftp_dir: input(window, cx, &values.sftp_dir, "Start folder (optional)"),
+            fg: input(window, cx, &values.fg, &i18n::tr("props.hex_placeholder")),
+            bg: input(window, cx, &values.bg, &i18n::tr("props.hex_placeholder")),
+            sftp_port: input(
+                window,
+                cx,
+                &values.sftp_port,
+                &i18n::tr("props.sftp_port_placeholder"),
+            ),
+            sftp_dir: input(
+                window,
+                cx,
+                &values.sftp_dir,
+                &i18n::tr("props.start_folder_placeholder"),
+            ),
             protected: Rc::new(Cell::new(values.protected)),
             auth: cx.new(|cx| {
                 ComboboxState::new(
-                    SearchableVec::new(AUTH_METHODS.map(str::to_string).to_vec()),
+                    SearchableVec::new(auth_method_labels()),
                     vec![IndexPath::default().row(values.auth.index())],
                     window,
                     cx,
@@ -561,7 +581,7 @@ impl PropertiesPanel {
         let result = {
             let mut guard = vault_service::lock_state(&self.vault);
             match guard.as_mut() {
-                None => Err("The vault is locked.".to_string()),
+                    None => Err(i18n::tr("props.error.locked")),
                 Some(vault) => match fields.kind {
                     Kind::Connection => save_connection(vault, &fields, cx),
                     Kind::Folder => save_folder(vault, &fields, cx),
@@ -620,7 +640,9 @@ impl PropertiesPanel {
                 true
             }
             Err(code) => {
-                self.save_error = Some(format!("Could not save the identity color ({code}).").into());
+                self.save_error = Some(
+                    i18n::tr_with("props.error.identity_color", "code", code).into(),
+                );
                 cx.notify();
                 false
             }
@@ -656,10 +678,10 @@ fn input(
 }
 
 /// Placeholder for the secret field, which doubles as the key passphrase.
-fn password_placeholder(auth: AuthKind) -> &'static str {
+fn password_placeholder(auth: AuthKind) -> String {
     match auth {
-        AuthKind::Key => "Key passphrase (optional)",
-        _ => "Password",
+        AuthKind::Key => i18n::tr("props.passphrase_placeholder"),
+        _ => i18n::tr("props.password_placeholder"),
     }
 }
 
@@ -694,8 +716,9 @@ fn sync_inputs(
     }
     // Another surface may have switched the auth method: follow it here too.
     // `set_selected_values` emits no change event, so this cannot loop.
-    if fields.auth.read(cx).selected_value().as_deref() != Some(values.auth.label()) {
-        let labels = [values.auth.label().to_string()];
+    if fields.auth.read(cx).selected_value().as_deref() != Some(values.auth.display_label().as_str())
+    {
+        let labels = [values.auth.display_label()];
         fields
             .auth
             .update(cx, |state, cx| state.set_selected_values(&labels, window, cx));
@@ -803,7 +826,7 @@ fn next_sftp(port: &str, start_dir: &str) -> Result<Option<SftpOptions>, String>
     } else {
         match port.parse::<u16>() {
             Ok(port) if port > 0 => Some(port),
-            _ => return Err("The SFTP port must be 1-65535.".into()),
+            _ => return Err(i18n::tr("props.validation.sftp_port")),
         }
     };
     Ok(Some(SftpOptions {
@@ -822,30 +845,30 @@ fn next_colors(fg: &str, bg: &str) -> Result<Option<Colors>, String> {
             fg: fg.to_string(),
             bg: bg.to_string(),
         })),
-        _ => Err("Terminal colors need two #RRGGBB values, or none at all.".into()),
+        _ => Err(i18n::tr("props.validation.colors")),
     }
 }
 
 /// Save the connection fields, mirroring the full editor's validation.
 fn save_connection(vault: &mut Vault, fields: &Fields, cx: &App) -> Result<(), String> {
     let Some(mut conn) = store::find(vault, &fields.id) else {
-        return Err("This connection no longer exists.".into());
+        return Err(i18n::tr("props.validation.missing"));
     };
     conn.name = text(&fields.name, cx);
     conn.host = text(&fields.host, cx);
     conn.user = text(&fields.user, cx);
     let port: u16 = text(&fields.port, cx)
         .parse()
-        .map_err(|_| "The port must be a number from 1 to 65535.")?;
+        .map_err(|_| i18n::tr("props.validation.port"))?;
     if conn.name.is_empty() || conn.host.is_empty() || conn.user.is_empty() || port == 0 {
-        return Err("Name, host, user and a valid port (1-65535) are required.".into());
+        return Err(i18n::tr("props.validation.required"));
     }
     conn.port = port;
     let keepalive: u32 = text(&fields.keepalive, cx)
         .parse()
-        .map_err(|_| "Keepalive must be 0-3600 seconds.".to_string())?;
+        .map_err(|_| i18n::tr("props.validation.keepalive"))?;
     if keepalive > 3600 {
-        return Err("Keepalive must be 0-3600 seconds.".into());
+        return Err(i18n::tr("props.validation.keepalive"));
     }
     conn.keepalive_secs = keepalive;
     conn.auth = next_auth(
@@ -864,7 +887,7 @@ fn save_connection(vault: &mut Vault, fields: &Fields, cx: &App) -> Result<(), S
 fn save_folder(vault: &mut Vault, fields: &Fields, cx: &App) -> Result<(), String> {
     let name = text(&fields.name, cx);
     if name.is_empty() {
-        return Err("A folder needs a name.".into());
+        return Err(i18n::tr("props.validation.folder_name"));
     }
     store::folder_upsert(vault, Some(fields.id.clone()), None, name)?;
     let highlight = fields.highlight.read(cx).selected_values();
@@ -890,15 +913,31 @@ fn connection_view(data: &VaultData, conn: &Connection) -> ConnectionView {
 
     let highlight = store::tree::resolve_highlight_rules(&data.tree, &conn.id, &conn.highlight)
         .unwrap_or_default();
-    rows.push(PropertyRow::editable("Name", Field::Name, conn.name.clone()));
-    rows.push(PropertyRow::editable("Host IP", Field::Host, conn.host.clone()));
-    rows.push(PropertyRow::editable("Port", Field::Port, conn.port.to_string()));
-    rows.push(PropertyRow::editable("Username", Field::User, conn.user.clone()));
+    rows.push(PropertyRow::editable(
+        i18n::tr("props.name"),
+        Field::Name,
+        conn.name.clone(),
+    ));
+    rows.push(PropertyRow::editable(
+        i18n::tr("props.host"),
+        Field::Host,
+        conn.host.clone(),
+    ));
+    rows.push(PropertyRow::editable(
+        i18n::tr("props.port"),
+        Field::Port,
+        conn.port.to_string(),
+    ));
+    rows.push(PropertyRow::editable(
+        i18n::tr("props.username"),
+        Field::User,
+        conn.user.clone(),
+    ));
     let auth = AuthKind::from_auth(&conn.auth);
     rows.push(PropertyRow::editable(
-        "Auth method",
+        i18n::tr("props.auth_method"),
         Field::AuthMethod,
-        auth.label(),
+        auth.display_label(),
     ));
     // The credential rows are always listed; `row_visible` keeps the ones that
     // belong to the method picked in the combobox, so switching methods shows
@@ -909,21 +948,29 @@ fn connection_view(data: &VaultData, conn: &Connection) -> ConnectionView {
             or_none(path),
             passphrase.as_deref().is_some_and(|value| !value.is_empty()),
         ),
-        _ => ("None".to_string(), false),
+        _ => (i18n::tr("props.none"), false),
     };
     rows.push(PropertyRow::editable(
-        "Password",
+        i18n::tr("props.password"),
         Field::Password,
-        if password_saved { "Saved" } else { "Not saved" },
+        if password_saved {
+            i18n::tr("props.saved")
+        } else {
+            i18n::tr("props.not_saved")
+        },
     ));
-    rows.push(PropertyRow::editable("SSH key", Field::KeyPath, key_path));
     rows.push(PropertyRow::editable(
-        "Key passphrase",
+        i18n::tr("props.ssh_key"),
+        Field::KeyPath,
+        key_path,
+    ));
+    rows.push(PropertyRow::editable(
+        i18n::tr("props.key_passphrase"),
         Field::Passphrase,
         if passphrase_saved {
-            "Saved"
+            i18n::tr("props.saved")
         } else {
-            "Not saved"
+            i18n::tr("props.not_saved")
         },
     ));
 
@@ -933,30 +980,34 @@ fn connection_view(data: &VaultData, conn: &Connection) -> ConnectionView {
         .map(|id| {
             let name = names.get(id.as_str()).copied().unwrap_or(id.as_str());
             if conn.jump_disabled.contains(id) {
-                format!("{name} (disabled)")
+                i18n::tr_with("props.disabled_suffix", "name", name)
             } else {
                 name.to_string()
             }
         })
         .collect();
     rows.push(PropertyRow::read_only(
-        "Jump hosts",
+        i18n::tr("props.jump_hosts"),
         if jumps.is_empty() {
-            "None".to_string()
+            i18n::tr("props.none")
         } else {
             // The route reads as a chain, like the reference pane.
             jumps.join(" → ")
         },
     ));
     rows.push(PropertyRow::editable(
-        "Keepalive",
+        i18n::tr("props.keepalive"),
         Field::Keepalive,
-        format!("{} s", conn.keepalive_secs),
+        i18n::tr_with("props.seconds", "value", conn.keepalive_secs),
     ));
     rows.push(PropertyRow::editable(
-        "Broadcast protected",
+        i18n::tr("props.protected"),
         Field::Protected,
-        if conn.protected { "Yes" } else { "No" },
+        if conn.protected {
+            i18n::tr("props.yes")
+        } else {
+            i18n::tr("props.no")
+        },
     ));
 
     for (index, tunnel) in conn.tunnels.iter().enumerate() {
@@ -966,30 +1017,43 @@ fn connection_view(data: &VaultData, conn: &Connection) -> ConnectionView {
                 dest,
                 description,
                 enabled,
-            } => (format!("Local {bind} → {dest}"), description, *enabled),
+            } => (
+                i18n::tr_with("props.tunnel.local", "bind", bind).replace("%{dest}", dest),
+                description,
+                *enabled,
+            ),
             Tunnel::Remote {
                 bind,
                 dest,
                 description,
                 enabled,
-            } => (format!("Remote {bind} → {dest}"), description, *enabled),
+            } => (
+                i18n::tr_with("props.tunnel.remote", "bind", bind).replace("%{dest}", dest),
+                description,
+                *enabled,
+            ),
             Tunnel::Dynamic {
                 bind,
                 description,
                 enabled,
-            } => (format!("SOCKS {bind}"), description, *enabled),
+            } => (
+                i18n::tr_with("props.tunnel.dynamic", "bind", bind),
+                description,
+                *enabled,
+            ),
         };
         let value = if description.is_empty() {
             value
         } else {
-            format!("{value} · {description}")
+            i18n::tr_with("props.with_description", "value", value)
+                .replace("%{description}", description)
         };
         rows.push(PropertyRow::read_only(
-            format!("Forward {}", index + 1),
+            i18n::tr_with("props.forward", "index", index + 1),
             if enabled {
                 value
             } else {
-                format!("{value} · disabled")
+                i18n::tr_with("props.disabled_value", "value", value)
             },
         ));
     }
@@ -1005,34 +1069,42 @@ fn connection_view(data: &VaultData, conn: &Connection) -> ConnectionView {
         .map(|colors| colors.bg.clone())
         .unwrap_or_default();
     rows.push(PropertyRow::editable(
-        "Terminal foreground",
+        i18n::tr("props.terminal_foreground"),
         Field::Fg,
-        if fg.is_empty() { "Default".to_string() } else { fg },
-    ));
-    rows.push(PropertyRow::editable(
-        "Terminal background",
-        Field::Bg,
-        if bg.is_empty() { "Default".to_string() } else { bg },
-    ));
-
-    rows.push(PropertyRow::editable(
-        "SFTP port",
-        Field::SftpPort,
-        match conn.sftp.as_ref().and_then(|options| options.port) {
-            Some(port) => port.to_string(),
-            None => "Inherits SSH port".to_string(),
+        if fg.is_empty() {
+            i18n::tr("props.default")
+        } else {
+            fg
         },
     ));
     rows.push(PropertyRow::editable(
-        "SFTP start folder",
+        i18n::tr("props.terminal_background"),
+        Field::Bg,
+        if bg.is_empty() {
+            i18n::tr("props.default")
+        } else {
+            bg
+        },
+    ));
+
+    rows.push(PropertyRow::editable(
+        i18n::tr("props.sftp_port"),
+        Field::SftpPort,
+        match conn.sftp.as_ref().and_then(|options| options.port) {
+            Some(port) => port.to_string(),
+            None => i18n::tr("props.inherit_ssh_port"),
+        },
+    ));
+    rows.push(PropertyRow::editable(
+        i18n::tr("props.sftp_start_folder"),
         Field::SftpDir,
         conn.sftp
             .as_ref()
             .map(|options| or_default(&options.start_dir))
-            .unwrap_or_else(|| "Default".to_string()),
+            .unwrap_or_else(|| i18n::tr("props.default")),
     ));
     rows.push(PropertyRow::editable(
-        "Highlight sets",
+        i18n::tr("props.highlight_sets"),
         Field::Highlight,
         join_or_none(&highlight),
     ));
@@ -1053,10 +1125,10 @@ fn connection_view(data: &VaultData, conn: &Connection) -> ConnectionView {
 /// The folder's own saved values plus the color it inherits from its ancestors.
 fn folder_view(data: &VaultData, folder: FolderNode) -> FolderView {
     let rows = vec![
-        PropertyRow::editable("Name", Field::Name, folder.name.clone()),
-        PropertyRow::read_only("Items", folder.children.to_string()),
+        PropertyRow::editable(i18n::tr("props.name"), Field::Name, folder.name.clone()),
+        PropertyRow::read_only(i18n::tr("props.items"), folder.children.to_string()),
         PropertyRow::editable(
-            "Highlight sets",
+            i18n::tr("props.highlight_sets"),
             Field::Highlight,
             join_or_none(&folder.highlight),
         ),
@@ -1135,7 +1207,7 @@ fn inherited_folder_color(nodes: &[TreeNode], id: &str) -> Option<String> {
 
 fn join_or_none(values: &[String]) -> String {
     if values.is_empty() {
-        "None".to_string()
+        i18n::tr("props.none")
     } else {
         values.join(", ")
     }
@@ -1143,7 +1215,7 @@ fn join_or_none(values: &[String]) -> String {
 
 fn or_none(value: &str) -> String {
     if value.trim().is_empty() {
-        "None".to_string()
+        i18n::tr("props.none")
     } else {
         value.trim().to_string()
     }
@@ -1151,7 +1223,7 @@ fn or_none(value: &str) -> String {
 
 fn or_default(value: &str) -> String {
     if value.trim().is_empty() {
-        "Default".to_string()
+        i18n::tr("props.default")
     } else {
         value.trim().to_string()
     }
@@ -1180,7 +1252,7 @@ impl Render for PropertiesPanel {
                 div()
                     .text_size(px(14.))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Connection properties"),
+                    .child(i18n::tr("props.title")),
             );
         // Connections open the full editor for jump hosts and forwards.
         if let Some(Snapshot::Connection(view)) = &self.snapshot {
@@ -1192,8 +1264,8 @@ impl Render for PropertiesPanel {
                     .ghost()
                     .small()
                     .icon(IconName::Settings2)
-                    .label("Edit")
-                    .tooltip("Open the full connection editor")
+                    .label(i18n::tr("props.edit"))
+                    .tooltip(i18n::tr("props.edit_tooltip"))
                     .on_click(move |_, window, cx| {
                         connection_dialog::edit(
                             window,
@@ -1218,14 +1290,14 @@ impl Render for PropertiesPanel {
         }
         let Some(snapshot) = self.snapshot.clone() else {
             return panel.child(state_line(
-                SharedString::from("Select a connection or folder to inspect its properties."),
+                SharedString::from(i18n::tr("props.empty")),
                 theme.muted_foreground,
                 theme.secondary,
             ));
         };
         let Some(fields) = self.fields.clone() else {
             return panel.child(state_line(
-                SharedString::from("Select the node again once the vault is unlocked."),
+                SharedString::from(i18n::tr("props.unlock_hint")),
                 theme.muted_foreground,
                 theme.secondary,
             ));
@@ -1257,13 +1329,17 @@ impl Render for PropertiesPanel {
             matched += 1;
             grid = grid.child(property_row(&fields, row, &theme, reveal, cx));
         }
-        if query.is_empty() || "identity color".contains(&query) {
+        if query.is_empty()
+            || i18n::tr("props.identity_color")
+                .to_lowercase()
+                .contains(&query.to_lowercase())
+        {
             matched += 1;
             grid = grid.child(color_cell(&fields, &snapshot, &theme, cx));
         }
         if matched == 0 {
             return panel.child(state_line(
-                format!("No properties match “{query}”.").into(),
+                i18n::tr_with("props.no_matches", "query", &query).into(),
                 theme.muted_foreground,
                 theme.secondary,
             ));
@@ -1339,7 +1415,7 @@ fn property_row(
                 Combobox::new(&fields.highlight)
                     .small()
                     .menu_width(px(220.))
-                    .placeholder("None")
+                    .placeholder(i18n::tr("props.none"))
                     .cleanable(true),
             )
             .into_any_element(),
@@ -1399,9 +1475,9 @@ fn password_cell(
                 .small()
                 .icon(if reveal { IconName::EyeOff } else { IconName::Eye })
                 .tooltip(if reveal {
-                    "Hide the secret"
+                    i18n::tr("props.hide_secret")
                 } else {
-                    "Show the secret"
+                    i18n::tr("props.show_secret")
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.reveal_password = !this.reveal_password;
@@ -1427,8 +1503,8 @@ fn key_path_cell(fields: &Fields, cx: &mut Context<PropertiesPanel>) -> AnyEleme
                 .ghost()
                 .small()
                 .icon(IconName::FolderOpen)
-                .label("Browse")
-                .tooltip("Choose a private key file")
+                .label(i18n::tr("props.browse"))
+                .tooltip(i18n::tr("props.browse_tooltip"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let rt = this.rt.clone();
                     let start = path.read(cx).value().to_string();
@@ -1482,9 +1558,9 @@ fn color_cell(
         );
     }
     let note = match (&explicit, &effective) {
-        (Some(_), _) => "Custom color",
-        (None, Some(_)) => "Inherited from parent folder",
-        _ => "No identity color",
+        (Some(_), _) => i18n::tr("props.identity_custom"),
+        (None, Some(_)) => i18n::tr("props.identity_inherited"),
+        _ => i18n::tr("props.identity_none"),
     };
     let cell = v_flex()
         .flex_1()
@@ -1509,7 +1585,7 @@ fn color_cell(
                 .child(
                     ColorPicker::new(&fields.identity)
                         .with_size(Size::XSmall)
-                        .accessibility_label("Custom identity color"),
+                        .accessibility_label(i18n::tr("props.identity_aria")),
                 )
                 .child(
                     // A bordered text action: the only thing this cell does
@@ -1532,7 +1608,7 @@ fn color_cell(
                                     .text_color(theme.foreground)
                             })
                         })
-                        .child("Clear")
+                        .child(i18n::tr("props.clear"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this
                                 .snapshot
@@ -1550,7 +1626,7 @@ fn color_cell(
     h_flex()
         .items_stretch()
         .gap(px(1.))
-        .child(label_cell("Identity color", theme))
+        .child(label_cell(i18n::tr("props.identity_color"), theme))
         .child(cell)
         .into_any_element()
 }

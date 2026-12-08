@@ -22,12 +22,14 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div,
+    px,
 };
 use sshterm_core::vault::{Auth, Colors, Connection, SftpOptions, Tunnel};
 use sshterm_core::vault_service::{self, VaultState};
 use sshterm_core::{paths, store};
 
+use crate::i18n;
 use crate::theme::opaque_surface;
 use crate::workspace::Workspace;
 
@@ -51,11 +53,22 @@ pub(crate) enum AuthKind {
 }
 
 impl AuthKind {
+    /// The canonical label, stable regardless of the active language. Row
+    /// values and comparisons use this; the UI shows [`Self::display_label`].
     pub(crate) fn label(self) -> &'static str {
         match self {
             AuthKind::Password => AUTH_METHODS[0],
             AuthKind::Key => AUTH_METHODS[1],
             AuthKind::Agent => AUTH_METHODS[2],
+        }
+    }
+
+    /// The label shown in the auth-method combobox, in the active language.
+    pub(crate) fn display_label(self) -> String {
+        match self {
+            AuthKind::Password => i18n::tr("editor.auth.password"),
+            AuthKind::Key => i18n::tr("editor.auth.key"),
+            AuthKind::Agent => i18n::tr("editor.auth.agent"),
         }
     }
 
@@ -67,15 +80,21 @@ impl AuthKind {
         }
     }
 
+    fn from_index(index: usize) -> Self {
+        match index {
+            0 => AuthKind::Password,
+            1 => AuthKind::Key,
+            _ => AuthKind::Agent,
+        }
+    }
+
     pub(crate) fn from_label(label: &str) -> Option<Self> {
-        AUTH_METHODS
-            .iter()
-            .position(|method| *method == label)
-            .map(|index| match index {
-                0 => AuthKind::Password,
-                1 => AuthKind::Key,
-                _ => AuthKind::Agent,
-            })
+        if let Some(index) = AUTH_METHODS.iter().position(|method| *method == label) {
+            return Some(Self::from_index(index));
+        }
+        [Self::Password, Self::Key, Self::Agent]
+            .into_iter()
+            .find(|kind| kind.display_label() == label)
     }
 
     pub(crate) fn from_auth(auth: &Auth) -> Self {
@@ -87,6 +106,13 @@ impl AuthKind {
     }
 }
 
+/// The auth-method labels shown in the combobox, in the active language.
+pub(crate) fn auth_method_labels() -> Vec<String> {
+    [AuthKind::Password, AuthKind::Key, AuthKind::Agent]
+        .map(AuthKind::display_label)
+        .to_vec()
+}
+
 /// The auth saved for the picked method, or the message shown when it is
 /// incomplete. Neither password nor key auth falls back to the agent silently.
 pub(crate) fn next_auth(
@@ -96,12 +122,10 @@ pub(crate) fn next_auth(
 ) -> Result<Auth, String> {
     match kind {
         AuthKind::Password if password.is_empty() => {
-            Err("Type a password, or pick another auth method.".into())
+            Err(i18n::tr("editor.error.password_required"))
         }
         AuthKind::Password => Ok(Auth::Password { password }),
-        AuthKind::Key if key_path.is_empty() => {
-            Err("Choose a key file, or pick another auth method.".into())
-        }
+        AuthKind::Key if key_path.is_empty() => Err(i18n::tr("editor.error.key_required")),
         AuthKind::Key => Ok(Auth::Key {
             path: key_path,
             passphrase: (!password.is_empty()).then_some(password),
@@ -111,14 +135,14 @@ pub(crate) fn next_auth(
 }
 
 const SECTIONS: [&str; 8] = [
-    "General",
-    "Auth",
-    "Advanced",
-    "Jumps",
-    "Tunnels",
-    "SFTP",
-    "Highlight",
-    "Colors",
+    "editor.section.general",
+    "editor.section.auth",
+    "editor.section.advanced",
+    "editor.section.jumps",
+    "editor.section.tunnels",
+    "editor.section.sftp",
+    "editor.section.highlight",
+    "editor.section.colors",
 ];
 
 struct JumpRow {
@@ -260,7 +284,7 @@ fn build_dialog(
     let auth = Rc::new(Cell::new(saved_auth));
     let auth_picker = cx.new(|cx| {
         ComboboxState::new(
-            SearchableVec::new(AUTH_METHODS.map(str::to_string).to_vec()),
+            SearchableVec::new(auth_method_labels()),
             vec![IndexPath::default().row(saved_auth.index())],
             window,
             cx,
@@ -272,15 +296,15 @@ fn build_dialog(
         AuthKind::Agent => String::new(),
     };
     let secret_placeholder = if saved_auth == AuthKind::Key {
-        "Key passphrase (optional)"
+        i18n::tr("editor.passphrase_placeholder")
     } else {
-        "Password"
+        i18n::tr("editor.password_placeholder")
     };
     let editor = Rc::new(Editor {
         name: input(
             window,
             cx,
-            "Display name",
+            &i18n::tr("editor.display_name"),
             existing
                 .as_ref()
                 .map(|c| c.name.clone())
@@ -289,7 +313,7 @@ fn build_dialog(
         host: input(
             window,
             cx,
-            "Host",
+            &i18n::tr("editor.host"),
             existing
                 .as_ref()
                 .map(|c| c.host.clone())
@@ -307,7 +331,7 @@ fn build_dialog(
         user: input(
             window,
             cx,
-            "User",
+            &i18n::tr("editor.user"),
             existing
                 .as_ref()
                 .map(|c| c.user.clone())
@@ -319,7 +343,7 @@ fn build_dialog(
                 .masked(true)
                 .default_value(secret_default)
         }),
-        key_path: input(window, cx, "Key file path (optional)", auth_key),
+        key_path: input(window, cx, &i18n::tr("editor.key_path_placeholder"), auth_key),
         keepalive: input(
             window,
             cx,
@@ -332,7 +356,7 @@ fn build_dialog(
         fg: input(
             window,
             cx,
-            "#RRGGBB (optional)",
+            &i18n::tr("editor.hex_placeholder"),
             existing
                 .as_ref()
                 .and_then(|c| c.colors.as_ref())
@@ -342,7 +366,7 @@ fn build_dialog(
         bg: input(
             window,
             cx,
-            "#RRGGBB (optional)",
+            &i18n::tr("editor.hex_placeholder"),
             existing
                 .as_ref()
                 .and_then(|c| c.colors.as_ref())
@@ -352,7 +376,7 @@ fn build_dialog(
         sftp_port: input(
             window,
             cx,
-            "Inherits the SSH port",
+            &i18n::tr("editor.sftp_port_placeholder"),
             existing
                 .as_ref()
                 .and_then(|c| c.sftp.as_ref())
@@ -363,7 +387,7 @@ fn build_dialog(
         sftp_dir: input(
             window,
             cx,
-            "Start folder (optional)",
+            &i18n::tr("editor.start_folder_placeholder"),
             existing
                 .as_ref()
                 .and_then(|c| c.sftp.as_ref())
@@ -421,7 +445,7 @@ fn build_dialog(
                                 description: input(
                                     window,
                                     cx,
-                                    "Description (optional)",
+                                    &i18n::tr("editor.description_placeholder"),
                                     description.clone(),
                                 ),
                                 enabled: Rc::new(Cell::new(enabled)),
@@ -496,16 +520,25 @@ fn build_dialog(
         let workspace = workspace.clone();
         dialog
             .title(if is_edit {
-                "Edit connection"
+                i18n::tr("editor.title.edit")
             } else {
-                "New connection"
+                i18n::tr("editor.title.new")
             })
             .bg(opaque_surface(cx.theme().popover))
             .width(px(560.))
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(DialogAction::new().child(Button::new("save").label("Save").primary())),
+                    .child(
+                        DialogClose::new()
+                            .trigger(|button| button.label(i18n::tr("editor.cancel"))),
+                    )
+                    .child(
+                        DialogAction::new().child(
+                            Button::new("save")
+                                .label(i18n::tr("editor.save"))
+                                .primary(),
+                        ),
+                    ),
             )
             .child(
                 v_flex().gap_3().child(section_nav(&editor, cx)).child(
@@ -529,14 +562,14 @@ fn refresh(editor: &Editor, cx: &mut App) {
 fn section_nav(editor: &Rc<Editor>, cx: &mut App) -> impl IntoElement {
     let current = editor.section.get();
     let mut row = h_flex().gap_1().flex_wrap();
-    for (index, label) in SECTIONS.into_iter().enumerate() {
+    for (index, key) in SECTIONS.into_iter().enumerate() {
         let editor = editor.clone();
         row = row.child(
             Button::new(("section", index))
                 .ghost()
                 .small()
                 .selected(current == index)
-                .label(label)
+                .label(i18n::tr(key))
                 .on_click(move |_, _, cx| {
                     editor.section.set(index);
                     refresh(&editor, cx);
@@ -547,14 +580,14 @@ fn section_nav(editor: &Rc<Editor>, cx: &mut App) -> impl IntoElement {
     row
 }
 
-fn field(label: &'static str, input: &Entity<InputState>, cx: &App) -> impl IntoElement {
+fn field(label: impl Into<SharedString>, input: &Entity<InputState>, cx: &App) -> impl IntoElement {
     v_flex()
         .gap_1()
         .child(
             div()
                 .text_size(px(12.))
                 .text_color(cx.theme().muted_foreground)
-                .child(label),
+                .child(label.into()),
         )
         .child(Input::new(input))
 }
@@ -564,10 +597,10 @@ fn section_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
     match editor.section.get() {
         0 => v_flex()
             .gap_3()
-            .child(field("Name", &editor.name, cx))
-            .child(field("Host", &editor.host, cx))
-            .child(field("Port", &editor.port, cx))
-            .child(field("User", &editor.user, cx))
+            .child(field(i18n::tr("editor.name"), &editor.name, cx))
+            .child(field(i18n::tr("editor.host"), &editor.host, cx))
+            .child(field(i18n::tr("editor.port"), &editor.port, cx))
+            .child(field(i18n::tr("editor.user"), &editor.user, cx))
             .into_any_element(),
         1 => auth_body(editor, cx),
         2 => {
@@ -575,10 +608,14 @@ fn section_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
             let editor_for_click = editor.clone();
             v_flex()
                 .gap_3()
-                .child(field("Keepalive (seconds, 0-3600)", &editor.keepalive, cx))
+                .child(field(
+                    i18n::tr("editor.keepalive"),
+                    &editor.keepalive,
+                    cx,
+                ))
                 .child(
                     Checkbox::new("protected")
-                        .label("Broadcast protected")
+                        .label(i18n::tr("editor.broadcast_protected"))
                         .checked(protected.get())
                         .on_click(move |checked, _, cx| {
                             protected.set(*checked);
@@ -610,33 +647,28 @@ fn auth_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                 div()
                     .text_size(px(12.))
                     .text_color(cx.theme().muted_foreground)
-                    .child("Auth method"),
+                    .child(i18n::tr("editor.auth_method")),
             )
             .child(Combobox::new(&editor.auth_picker).small()),
     );
     match choice {
         AuthKind::Password => {
             body = body
-                .child(field("Password", &editor.password, cx))
-                .child(note(
-                    "The saved password is handed to ssh through the askpass helper.",
-                    cx,
-                ));
+                .child(field(i18n::tr("editor.password_label"), &editor.password, cx))
+                .child(note(i18n::tr("editor.note.password"), cx));
         }
         AuthKind::Key => {
             body = body
                 .child(key_file_row(editor, cx))
-                .child(field("Key passphrase (optional)", &editor.password, cx))
-                .child(note(
-                    "The key file stays on disk; a passphrase is saved with the connection.",
+                .child(field(
+                    i18n::tr("editor.passphrase_label"),
+                    &editor.password,
                     cx,
-                ));
+                ))
+                .child(note(i18n::tr("editor.note.key"), cx));
         }
         AuthKind::Agent => {
-            body = body.child(note(
-                "No secret is saved: ssh uses the keys already loaded in the agent.",
-                cx,
-            ));
+            body = body.child(note(i18n::tr("editor.note.agent"), cx));
         }
     }
     body.into_any_element()
@@ -651,7 +683,7 @@ fn key_file_row(editor: &Rc<Editor>, cx: &App) -> impl IntoElement {
             div()
                 .text_size(px(12.))
                 .text_color(cx.theme().muted_foreground)
-                .child("Key file"),
+                .child(i18n::tr("editor.key_file")),
         )
         .child(
             h_flex()
@@ -663,7 +695,7 @@ fn key_file_row(editor: &Rc<Editor>, cx: &App) -> impl IntoElement {
                         .ghost()
                         .small()
                         .icon(IconName::FolderOpen)
-                        .label("Browse")
+                        .label(i18n::tr("editor.browse"))
                         .on_click(move |_, window, cx| {
                             // The runtime context is entered on the UI thread for
                             // the whole session (main.rs).
@@ -689,11 +721,11 @@ fn key_file_row(editor: &Rc<Editor>, cx: &App) -> impl IntoElement {
 }
 
 /// A muted one-line hint under the auth fields.
-fn note(text: &'static str, cx: &App) -> impl IntoElement {
+fn note(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     div()
         .text_size(px(11.))
         .text_color(cx.theme().muted_foreground)
-        .child(text)
+        .child(text.into())
 }
 
 /// SFTP overrides: the port and the folder the browser starts in.
@@ -702,19 +734,20 @@ fn sftp_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
     v_flex()
         .gap_3()
         .child(field(
-            "SFTP port (empty inherits the SSH port)",
+            i18n::tr("editor.sftp_port_label"),
             &editor.sftp_port,
             cx,
         ))
-        .child(field("SFTP start folder", &editor.sftp_dir, cx))
+        .child(field(
+            i18n::tr("editor.sftp_start_folder"),
+            &editor.sftp_dir,
+            cx,
+        ))
         .child(
             div()
                 .text_size(px(11.))
                 .text_color(cx.theme().muted_foreground)
-                .child(
-                    "The SFTP browser uses these values. Leave both empty to \
-                     connect on the SSH port and start in the home folder.",
-                ),
+                .child(i18n::tr("editor.sftp_note")),
         )
         .into_any_element()
 }
@@ -751,7 +784,7 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                 )
                 .child(
                     Checkbox::new(("jump-disabled", index))
-                        .label("Disabled")
+                        .label(i18n::tr("editor.disabled"))
                         .checked(disabled.get())
                         .on_click(move |checked, _, cx| {
                             disabled.set(*checked);
@@ -806,7 +839,7 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
             div()
                 .text_size(px(12.))
                 .text_color(cx.theme().muted_foreground)
-                .child("No jump hosts. Connections are reached directly."),
+                .child(i18n::tr("editor.jump_none")),
         );
     }
     let picker_editor = editor.clone();
@@ -823,11 +856,13 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
-                    .label("Add jump host"),
+                    .label(i18n::tr("editor.jump_add")),
             )
             .dropdown_menu(move |mut menu, _, _| {
                 if candidates.is_empty() {
-                    return menu.item(PopupMenuItem::new("No other connections").disabled(true));
+                    return menu.item(
+                        PopupMenuItem::new(i18n::tr("editor.jump_no_candidates")).disabled(true),
+                    );
                 }
                 for (id, name) in &candidates {
                     let editor = picker_editor.clone();
@@ -875,16 +910,16 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                                         .ghost()
                                         .small()
                                         .label(match current_kind {
-                                            0 => "Local (-L)",
-                                            1 => "Remote (-R)",
-                                            _ => "Dynamic (-D)",
+                                            0 => i18n::tr("editor.tunnel.local"),
+                                            1 => i18n::tr("editor.tunnel.remote"),
+                                            _ => i18n::tr("editor.tunnel.dynamic"),
                                         }),
                                 )
                                 .dropdown_menu(move |mut menu, _, _| {
                                     for (value, label) in [
-                                        (0u8, "Local (-L)"),
-                                        (1, "Remote (-R)"),
-                                        (2, "Dynamic (-D)"),
+                                        (0u8, i18n::tr("editor.tunnel.local")),
+                                        (1, i18n::tr("editor.tunnel.remote")),
+                                        (2, i18n::tr("editor.tunnel.dynamic")),
                                     ] {
                                         let kind = kind.clone();
                                         let editor = editor_kind.clone();
@@ -903,7 +938,7 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                         .child(div().flex_1())
                         .child(
                             Checkbox::new(("tunnel-enabled", index))
-                                .label("Enabled")
+                                .label(i18n::tr("editor.enabled"))
                                 .checked(enabled.get())
                                 .on_click(move |checked, _, cx| {
                                     enabled.set(*checked);
@@ -938,7 +973,7 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
             div()
                 .text_size(px(12.))
                 .text_color(cx.theme().muted_foreground)
-                .child("No port forwards. Local binds here, remote binds on the server, dynamic is a SOCKS proxy."),
+                .child(i18n::tr("editor.tunnel_none")),
         );
     }
     let add_editor = editor.clone();
@@ -949,18 +984,26 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
-                    .label("Add tunnel"),
+                    .label(i18n::tr("editor.tunnel_add")),
             )
             .dropdown_menu(move |mut menu, window, _| {
-                for (value, label) in [(0u8, "Local (-L)"), (1, "Remote (-R)"), (2, "Dynamic (-D)")]
-                {
+                for (value, label) in [
+                    (0u8, i18n::tr("editor.tunnel.local")),
+                    (1, i18n::tr("editor.tunnel.remote")),
+                    (2, i18n::tr("editor.tunnel.dynamic")),
+                ] {
                     let editor = add_editor.clone();
                     menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                         editor.tunnels.borrow_mut().push(TunnelRow {
                             kind: Rc::new(Cell::new(value)),
                             bind: input(window, cx, "127.0.0.1:8080", String::new()),
                             dest: input(window, cx, "host:port", String::new()),
-                            description: input(window, cx, "Description (optional)", String::new()),
+                            description: input(
+                                window,
+                                cx,
+                                &i18n::tr("editor.description_placeholder"),
+                                String::new(),
+                            ),
                             enabled: Rc::new(Cell::new(true)),
                         });
                         refresh(&editor, cx);
@@ -982,7 +1025,7 @@ fn highlight_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
             div()
                 .text_size(px(12.))
                 .text_color(cx.theme().muted_foreground)
-                .child("No highlight rule sets installed. Drop TOML files into the config/highlight folder."),
+                .child(i18n::tr("editor.highlight_none")),
         );
     }
     for (index, name) in editor.available_sets.iter().enumerate() {
@@ -1011,7 +1054,7 @@ fn highlight_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
         div()
             .text_size(px(11.))
             .text_color(cx.theme().muted_foreground)
-            .child("Folder rule sets apply on top of these; a connection assignment overrides inheritance."),
+            .child(i18n::tr("editor.highlight_note")),
     );
     body.into_any_element()
 }
@@ -1028,7 +1071,7 @@ fn colors_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                 .ghost()
                 .small()
                 .selected(none_selected)
-                .label("None")
+                .label(i18n::tr("editor.none"))
                 .on_click(move |_, _, cx| {
                     *editor_none.identity.borrow_mut() = None;
                     refresh(&editor_none, cx);
@@ -1067,17 +1110,25 @@ fn colors_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                     div()
                         .text_size(px(12.))
                         .text_color(cx.theme().muted_foreground)
-                        .child("Identity color (tree tint)"),
+                        .child(i18n::tr("editor.identity_label")),
                 )
                 .child(swatches),
         )
-        .child(field("Terminal foreground override", &editor.fg, cx))
-        .child(field("Terminal background override", &editor.bg, cx))
+        .child(field(
+            i18n::tr("editor.fg_override"),
+            &editor.fg,
+            cx,
+        ))
+        .child(field(
+            i18n::tr("editor.bg_override"),
+            &editor.bg,
+            cx,
+        ))
         .child(
             div()
                 .text_size(px(11.))
                 .text_color(cx.theme().muted_foreground)
-                .child("Overrides use #RRGGBB. Leave both empty to follow the app theme."),
+                .child(i18n::tr("editor.colors_note")),
         )
         .into_any_element()
 }
@@ -1094,7 +1145,10 @@ fn save(
     cx: &mut App,
 ) -> bool {
     let fail = |window: &mut Window, cx: &mut App, message: String| -> bool {
-        window.push_notification(Notification::error(message).title("Connection"), cx);
+        window.push_notification(
+            Notification::error(message).title(i18n::tr("editor.notification_title")),
+            cx,
+        );
         false
     };
     let name = editor.name.read(cx).value().trim().to_string();
@@ -1105,12 +1159,12 @@ fn save(
         return fail(
             window,
             cx,
-            "Name, host, user and a valid port (1-65535) are required.".into(),
+            i18n::tr("editor.error.required"),
         );
     }
     let keepalive: u32 = match editor.keepalive.read(cx).value().trim().parse() {
         Ok(value) if value <= 3600 => value,
-        _ => return fail(window, cx, "Keepalive must be 0-3600 seconds.".into()),
+        _ => return fail(window, cx, i18n::tr("editor.error.keepalive")),
     };
     let password = editor.password.read(cx).value().to_string();
     let key_path = editor.key_path.read(cx).value().trim().to_string();
@@ -1129,7 +1183,7 @@ fn save(
             return fail(
                 window,
                 cx,
-                "Terminal overrides need two #RRGGBB colors (or none).".into(),
+                i18n::tr("editor.error.colors"),
             );
         }
     };
@@ -1143,7 +1197,7 @@ fn save(
         } else {
             match sftp_port.parse::<u16>() {
                 Ok(port) if port > 0 => Some(port),
-                _ => return fail(window, cx, "The SFTP port must be 1-65535.".into()),
+                _ => return fail(window, cx, i18n::tr("editor.error.sftp_port")),
             }
         };
         Some(SftpOptions {
@@ -1161,8 +1215,7 @@ fn save(
             return fail(
                 window,
                 cx,
-                "Every tunnel needs a bind address; local and remote also need a destination."
-                    .into(),
+                i18n::tr("editor.error.tunnel"),
             );
         }
         tunnels.push(match row.kind.get() {
@@ -1201,7 +1254,7 @@ fn save(
                 let mut conn = match &editor.editing_id {
                     Some(id) => match store::find(vault, id) {
                         Some(conn) => conn,
-                        None => return fail(window, cx, "The connection no longer exists.".into()),
+                        None => return fail(window, cx, i18n::tr("editor.error.missing")),
                     },
                     None => Connection {
                         id: store::tree::new_id("c"),
@@ -1235,7 +1288,7 @@ fn save(
         Err(code) => fail(
             window,
             cx,
-            format!("Could not save the connection ({code})."),
+            i18n::tr_with("editor.error.save", "code", code),
         ),
     }
 }
