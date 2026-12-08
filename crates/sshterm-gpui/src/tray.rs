@@ -8,6 +8,7 @@ use tray_icon::{
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
 
+use crate::i18n;
 use crate::workspace::Workspace;
 
 #[derive(Clone, Copy)]
@@ -91,15 +92,15 @@ pub fn install(cx: &mut App, main_window: AnyWindowHandle, workspace: WeakEntity
     let (width, height) = icon_image.dimensions();
     let icon = Icon::from_rgba(icon_image.into_raw(), width, height)
         .expect("failed to create the system tray icon");
-    let open_item = MenuItem::with_id("open", "Open SSH Term", true, None);
-    let lock_item = MenuItem::with_id("lock", "Lock the vault", true, None);
-    let exit_item = MenuItem::with_id("exit", "Exit", true, None);
+    let open_item = MenuItem::with_id("open", i18n::tr("tray.open"), true, None);
+    let lock_item = MenuItem::with_id("lock", i18n::tr("tray.lock"), true, None);
+    let exit_item = MenuItem::with_id("exit", i18n::tr("tray.exit"), true, None);
     let menu = Menu::with_items(&[&open_item, &lock_item, &exit_item])
         .expect("failed to create the system tray menu");
 
     let tray_icon = TrayIconBuilder::new()
         .with_icon(icon)
-        .with_tooltip("SSH Term")
+        .with_tooltip(i18n::tr("tray.tooltip"))
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()

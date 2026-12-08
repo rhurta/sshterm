@@ -35,6 +35,7 @@ use sshterm_core::sftp::{
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+use crate::i18n;
 use crate::theme::{background_with_opacity, opaque_surface};
 use crate::workspace::Workspace;
 
@@ -122,6 +123,14 @@ fn format_time(secs: u64) -> String {
         .unwrap_or_default()
 }
 
+fn direction_label(direction: &str) -> String {
+    if direction == "upload" {
+        i18n::tr("sftp.direction.upload")
+    } else {
+        i18n::tr("sftp.direction.download")
+    }
+}
+
 struct PaneState {
     path: String,
     parent: Option<String>,
@@ -150,7 +159,9 @@ impl PaneState {
             cursor: None,
             loading: false,
             error: None,
-            search: cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name")),
+            search: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(i18n::tr("sftp.filter_placeholder"))
+            }),
             path_input: cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)),
             sort_key: SortKey::Name,
             sort_desc: false,
@@ -238,8 +249,8 @@ impl SftpPanel {
             let _ = focus_workspace.update(cx, |ws, cx| ws.clear_active_panel(cx));
         }));
 
-        let local = PaneState::new(window, cx, "Local path");
-        let remote = PaneState::new(window, cx, "Remote path");
+        let local = PaneState::new(window, cx, &i18n::tr("sftp.local_path"));
+        let remote = PaneState::new(window, cx, &i18n::tr("sftp.remote_path"));
         for (which, input) in [
             (Which::Local, local.path_input.clone()),
             (Which::Remote, remote.path_input.clone()),
@@ -661,8 +672,7 @@ impl SftpPanel {
             )
         };
         if sources.is_empty() {
-            self.pane_mut(source_pane).error =
-                Some("Select at least one file or folder to transfer.".to_string());
+            self.pane_mut(source_pane).error = Some(i18n::tr("sftp.select_transfer"));
             cx.notify();
             return;
         }
@@ -754,19 +764,29 @@ impl SftpPanel {
                     div()
                         .text_size(px(12.))
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("… and {} more", conflicts.len() - 10)),
+                        .child(i18n::tr_with(
+                            "sftp.conflict_more",
+                            "count",
+                            conflicts.len() - 10,
+                        )),
                 );
             }
             dialog
-                .title("Overwrite existing files?")
+                .title(i18n::tr("sftp.overwrite_title"))
                 .bg(opaque_surface(cx.theme().popover))
                 .width(px(460.))
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
-                            DialogAction::new()
-                                .child(Button::new("sftp-overwrite").label("Overwrite").primary()),
+                            DialogClose::new()
+                                .trigger(|button| button.label(i18n::tr("sftp.cancel"))),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("sftp-overwrite")
+                                    .label(i18n::tr("sftp.overwrite"))
+                                    .primary(),
+                            ),
                         ),
                 )
                 .child(
@@ -776,7 +796,7 @@ impl SftpPanel {
                             div()
                                 .text_size(px(12.))
                                 .text_color(cx.theme().muted_foreground)
-                                .child("These destinations already exist:"),
+                                .child(i18n::tr("sftp.existing")),
                         )
                         .child(list),
                 )
@@ -818,16 +838,16 @@ impl SftpPanel {
         };
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Name")
+                .placeholder(i18n::tr("sftp.name_placeholder"))
                 .default_value(initial)
         });
         let weak = cx.entity().downgrade();
         let focused_once = std::rc::Rc::new(std::cell::Cell::new(false));
         let title = match (which, mode) {
-            (Which::Local, NameMode::Mkdir) => "New local folder",
-            (Which::Remote, NameMode::Mkdir) => "New remote folder",
-            (Which::Local, NameMode::Rename) => "Rename local entry",
-            (Which::Remote, NameMode::Rename) => "Rename remote entry",
+            (Which::Local, NameMode::Mkdir) => i18n::tr("sftp.new_local_folder"),
+            (Which::Remote, NameMode::Mkdir) => i18n::tr("sftp.new_remote_folder"),
+            (Which::Local, NameMode::Rename) => i18n::tr("sftp.rename_local"),
+            (Which::Remote, NameMode::Rename) => i18n::tr("sftp.rename_remote"),
         };
         window.open_dialog(cx, move |dialog, window, cx| {
             if !focused_once.get() {
@@ -838,15 +858,21 @@ impl SftpPanel {
             let input = input.clone();
             let target = target.clone();
             dialog
-                .title(title)
+                .title(title.clone())
                 .bg(opaque_surface(cx.theme().popover))
                 .width(px(420.))
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
-                            DialogAction::new()
-                                .child(Button::new("sftp-name-save").label("Save").primary()),
+                            DialogClose::new()
+                                .trigger(|button| button.label(i18n::tr("sftp.cancel"))),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("sftp-name-save")
+                                    .label(i18n::tr("sftp.save"))
+                                    .primary(),
+                            ),
                         ),
                 )
                 .child(v_flex().gap_2().child(Input::new(&input)))
@@ -948,19 +974,29 @@ impl SftpPanel {
                     div()
                         .text_size(px(12.))
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("… and {} more", targets.len() - 10)),
+                        .child(i18n::tr_with(
+                            "sftp.conflict_more",
+                            "count",
+                            targets.len() - 10,
+                        )),
                 );
             }
             dialog
-                .title(format!("Delete {count} item(s)?"))
+                .title(i18n::tr_with("sftp.delete_title", "count", count))
                 .bg(opaque_surface(cx.theme().popover))
                 .width(px(460.))
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
-                            DialogAction::new()
-                                .child(Button::new("sftp-delete-confirm").label("Delete").danger()),
+                            DialogClose::new()
+                                .trigger(|button| button.label(i18n::tr("sftp.cancel"))),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("sftp-delete-confirm")
+                                    .label(i18n::tr("sftp.delete"))
+                                    .danger(),
+                            ),
                         ),
                 )
                 .child(
@@ -970,7 +1006,7 @@ impl SftpPanel {
                             div()
                                 .text_size(px(12.))
                                 .text_color(cx.theme().muted_foreground)
-                                .child("This cannot be undone:"),
+                                .child(i18n::tr("sftp.delete_warning")),
                         )
                         .child(list),
                 )
@@ -1024,10 +1060,16 @@ impl SftpPanel {
                     match result {
                         Ok(failures) if failures.is_empty() => {}
                         Ok(failures) => {
-                            panel.notice =
-                                Some(format!("Could not delete: {}", failures.join("; ")));
+                            panel.notice = Some(i18n::tr_with(
+                                "sftp.delete_failed",
+                                "detail",
+                                failures.join("; "),
+                            ));
                         }
-                        Err(message) => panel.notice = Some(format!("Could not delete: {message}")),
+                        Err(message) => {
+                            panel.notice =
+                                Some(i18n::tr_with("sftp.delete_failed", "detail", message))
+                        }
                     }
                     panel.refresh(which, cx);
                 });
@@ -1044,7 +1086,7 @@ impl SftpPanel {
             String::new()
         };
         let label = if current.is_empty() {
-            "Drive".to_string()
+            i18n::tr("sftp.drive")
         } else {
             current.clone()
         };
@@ -1089,14 +1131,18 @@ impl SftpPanel {
         let delete_workspace = weak.clone();
         let transfer_workspace = weak;
         let label = if which == Which::Local {
-            "Local"
+            i18n::tr("sftp.local")
         } else {
-            "Remote"
+            i18n::tr("sftp.remote")
         };
         let (transfer_label, transfer_icon, direction) = if which == Which::Local {
-            ("Upload", IconName::ArrowUpToLine, "upload")
+            (i18n::tr("sftp.upload"), IconName::ArrowUpToLine, "upload")
         } else {
-            ("Download", IconName::ArrowDownToLine, "download")
+            (
+                i18n::tr("sftp.download"),
+                IconName::ArrowDownToLine,
+                "download",
+            )
         };
         h_flex()
             .items_center()
@@ -1116,7 +1162,7 @@ impl SftpPanel {
                     .ghost()
                     .xsmall()
                     .icon(IconName::FolderPlus)
-                    .tooltip("New folder")
+                    .tooltip(i18n::tr("sftp.new_folder"))
                     .disabled(!ops_ready)
                     .on_click(move |_, window, cx| {
                         let _ = mkdir_workspace.update(cx, |panel, cx| {
@@ -1129,7 +1175,7 @@ impl SftpPanel {
                     .ghost()
                     .xsmall()
                     .icon(IconName::SquarePen)
-                    .tooltip("Rename selected")
+                    .tooltip(i18n::tr("sftp.rename_selected"))
                     .disabled(!ops_ready || selected != 1)
                     .on_click(move |_, window, cx| {
                         let _ = rename_workspace.update(cx, |panel, cx| {
@@ -1146,7 +1192,7 @@ impl SftpPanel {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Trash)
-                    .tooltip("Delete selected")
+                    .tooltip(i18n::tr("sftp.delete_selected"))
                     .disabled(!ops_ready || selected == 0)
                     .on_click(move |_, window, cx| {
                         let _ = delete_workspace
@@ -1173,7 +1219,7 @@ impl SftpPanel {
         which: Which,
         key: SortKey,
         tag: &'static str,
-        label: &'static str,
+        label: String,
         width: Option<f32>,
         weak: WeakEntity<Self>,
         cx: &App,
@@ -1239,7 +1285,7 @@ impl SftpPanel {
                     div()
                         .text_size(px(12.))
                         .text_color(theme.muted_foreground)
-                        .child("Loading…"),
+                        .child(i18n::tr("sftp.loading")),
                 )
                 .into_any_element()
         } else if let Some(message) = error {
@@ -1267,7 +1313,7 @@ impl SftpPanel {
                     div()
                         .text_size(px(12.))
                         .text_color(theme.muted_foreground)
-                        .child("Empty folder"),
+                        .child(i18n::tr("sftp.empty")),
                 )
                 .into_any_element()
         } else {
@@ -1381,7 +1427,7 @@ impl SftpPanel {
                         Button::new(("sftp-up", which as usize))
                             .ghost()
                             .icon(IconName::ArrowUp)
-                            .tooltip("Parent folder")
+                            .tooltip(i18n::tr("sftp.parent"))
                             .disabled(parent_none)
                             .on_click(move |_, _, cx| {
                                 let _ = up_panel.update(cx, |panel, cx| panel.go_up(which, cx));
@@ -1391,7 +1437,7 @@ impl SftpPanel {
                         Button::new(("sftp-refresh", which as usize))
                             .ghost()
                             .icon(IconName::RotateCw)
-                            .tooltip("Refresh")
+                            .tooltip(i18n::tr("sftp.refresh"))
                             .on_click(move |_, _, cx| {
                                 let _ =
                                     refresh_panel.update(cx, |panel, cx| panel.refresh(which, cx));
@@ -1407,7 +1453,7 @@ impl SftpPanel {
                     .child(
                         Button::new(("sftp-go", which as usize))
                             .ghost()
-                            .label("Go")
+                            .label(i18n::tr("sftp.go"))
                             .on_click(move |_, _, cx| {
                                 let _ =
                                     go_panel.update(cx, |panel, cx| panel.enter_path(which, cx));
@@ -1465,7 +1511,7 @@ impl SftpPanel {
                         which,
                         SortKey::Name,
                         "name",
-                        "Name",
+                        i18n::tr("sftp.name"),
                         None,
                         cx.entity().downgrade(),
                         cx,
@@ -1474,7 +1520,7 @@ impl SftpPanel {
                         which,
                         SortKey::Size,
                         "size",
-                        "Size",
+                        i18n::tr("sftp.size"),
                         Some(70.),
                         cx.entity().downgrade(),
                         cx,
@@ -1483,7 +1529,7 @@ impl SftpPanel {
                         which,
                         SortKey::Modified,
                         "modified",
-                        "Modified",
+                        i18n::tr("sftp.modified"),
                         Some(110.),
                         cx.entity().downgrade(),
                         cx,
@@ -1558,7 +1604,7 @@ impl SftpPanel {
                         div()
                             .text_size(px(12.))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("Transfers"),
+                            .child(i18n::tr("sftp.transfers")),
                     )
                     .child(div().flex_1())
                     .when_some(self.transfer_error.clone(), |this, error| {
@@ -1573,7 +1619,7 @@ impl SftpPanel {
                         Button::new("sftp-clear-transfers")
                             .ghost()
                             .xsmall()
-                            .label("Clear finished")
+                            .label(i18n::tr("sftp.clear_finished"))
                             .on_click(move |_, _, cx| {
                                 let _ = clear_workspace.update(cx, |panel, cx| {
                                     panel
@@ -1594,23 +1640,26 @@ impl SftpPanel {
                 0.0
             };
             let status_text = match transfer.status {
-                SftpTransferStatus::Running => format!(
-                    "{} · {}/{} files · {} / {}",
-                    transfer.direction,
-                    transfer.files_completed,
-                    transfer.files_total,
-                    human_size(transfer.bytes_transferred),
-                    human_size(transfer.bytes_total)
-                ),
-                SftpTransferStatus::Completed => format!(
-                    "{} completed · {} files",
-                    transfer.direction, transfer.files_completed
-                ),
-                SftpTransferStatus::Cancelled => "cancelled".to_string(),
+                SftpTransferStatus::Running => i18n::tr_with(
+                    "sftp.transfer_running",
+                    "direction",
+                    direction_label(&transfer.direction),
+                )
+                .replace("%{done}", &transfer.files_completed.to_string())
+                .replace("%{total}", &transfer.files_total.to_string())
+                .replace("%{bytes_done}", &human_size(transfer.bytes_transferred))
+                .replace("%{bytes_total}", &human_size(transfer.bytes_total)),
+                SftpTransferStatus::Completed => i18n::tr_with(
+                    "sftp.transfer_completed",
+                    "direction",
+                    direction_label(&transfer.direction),
+                )
+                .replace("%{files}", &transfer.files_completed.to_string()),
+                SftpTransferStatus::Cancelled => i18n::tr("sftp.cancelled"),
                 SftpTransferStatus::Failed => transfer
                     .error
                     .clone()
-                    .unwrap_or_else(|| "failed".to_string()),
+                    .unwrap_or_else(|| i18n::tr("sftp.failed")),
             };
             let status_color = match transfer.status {
                 SftpTransferStatus::Failed => theme.danger,
@@ -1670,7 +1719,7 @@ impl SftpPanel {
                             .ghost()
                             .xsmall()
                             .icon(IconName::X)
-                            .tooltip("Cancel transfer")
+                            .tooltip(i18n::tr("sftp.cancel_transfer"))
                             .on_click(move |_, _, cx| {
                                 let id = cancel_id.clone();
                                 let _ = cancel_workspace
@@ -1749,13 +1798,13 @@ impl gpui_kit::component::dock::Panel for SftpPanel {
             .context_menu(move |menu, _, _| {
                 let close_others = close_workspace.clone();
                 let close_pane = close_workspace.clone();
-                menu.item(PopupMenuItem::new("Close all but this tab").on_click(
+                menu.item(PopupMenuItem::new(i18n::tr("sftp.close_others")).on_click(
                     move |_, window, cx| {
                         let _ = close_others
                             .update(cx, |ws, cx| ws.close_other_tabs(entity, window, cx));
                     },
                 ))
-                .item(PopupMenuItem::new("Close all tabs in this pane").on_click(
+                .item(PopupMenuItem::new(i18n::tr("sftp.close_pane")).on_click(
                     move |_, window, cx| {
                         let _ =
                             close_pane.update(cx, |ws, cx| ws.close_pane_tabs(entity, window, cx));
@@ -1793,15 +1842,19 @@ impl Render for SftpPanel {
         let theme = cx.theme().clone();
         let notice_weak = cx.entity().downgrade();
         let status = if self.connecting {
-            "Connecting…".to_string()
+            i18n::tr("sftp.connecting")
         } else if let Some(session) = &self.session {
             let mut label = format!("{}@{}:{}", session.user, session.host, session.port);
             if !session.jump_names.is_empty() {
-                label.push_str(&format!(" via {}", session.jump_names.join(", ")));
+                label.push_str(&i18n::tr_with(
+                    "sftp.via",
+                    "names",
+                    session.jump_names.join(", "),
+                ));
             }
             label
         } else {
-            "Not connected".to_string()
+            i18n::tr("sftp.not_connected")
         };
         let mut background = gpui_kit::Rgba::from(theme.background);
         if let Some(tint) = self.identity_color.map(gpui_kit::Rgba::from) {
@@ -1880,7 +1933,7 @@ impl Render for SftpPanel {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::X)
-                                .tooltip("Dismiss")
+                                .tooltip(i18n::tr("sftp.dismiss"))
                                 .on_click(move |_, _, cx| {
                                     let _ = notice_weak.update(cx, |panel, cx| {
                                         panel.notice = None;

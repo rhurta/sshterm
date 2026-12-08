@@ -429,6 +429,9 @@ impl Workspace {
     fn subscribe_lock_screen(&mut self, lock_screen: &Entity<LockScreen>, cx: &mut Context<Self>) {
         self._subscriptions.push(
             cx.subscribe(lock_screen, |this, _, _: &LockScreenEvent, cx| {
+                // The lock screen has its own language selector; mirror the
+                // persisted choice so a later Settings save cannot revert it.
+                this.config.language = Config::load(&paths::config_path()).language;
                 this.lock_screen = None;
                 if this.dock.is_none() {
                     this.layout_pending = true;

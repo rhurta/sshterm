@@ -166,19 +166,25 @@ register is the single place to track progress.
 when changed in Settings (`i18n::set_locale`), and routed through
 `rust-i18n` catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`. The lock
 screen, settings dialog, workspace title bar, connection tree, terminal
-panel/tab menus, connection editor, properties pane and command console use the
-translations. Svelte's `src/lib/i18n/en.ts` / `es.ts` (~600 keys) remain the
-reference for the remaining GPUI literals.
+panel/tab menus, connection editor, properties pane, command console, SFTP
+panel, scripts dialog, highlighting tester and tray menu use the translations.
+The lock screen also offers a compact language selector. Svelte's
+`src/lib/i18n/en.ts` / `es.ts` (~600 keys) remain the reference for the
+remaining GPUI literals.
 
 - [x] Introduce a GPUI string layer (`rust-i18n` + `crate::i18n::tr`).
 - [x] Port `en.yml`/`es.yml` keys used by the lock screen, settings, workspace,
-      connection tree, terminal panel, editor, properties pane and console.
-- [ ] Translate the remaining GPUI screens: SFTP panel, scripts dialogs,
-      highlight tester, tray menu, empty states, validation messages, keyboard
-      hints.
+      connection tree, terminal panel, editor, properties pane, console, SFTP,
+      scripts, highlight and tray.
+- [ ] Translate the remaining GPUI surfaces: import/export dialogs, tunnel
+      manager, theme labels in Settings/workspace, native file-picker titles,
+      and any remaining empty states or validation messages.
 - [x] Add a language selector to Settings; apply immediately and persist.
-- [ ] Add a language selector to the lock screen (Svelte: `LockScreen.svelte:62`).
+- [x] Add a language selector to the lock screen (Svelte: `LockScreen.svelte:62`).
 - [x] Remove the stale Settings hint at `settings_dialog.rs:186` once live.
+- [ ] Rebuild the native tray menu when the language changes; the `tray-icon`
+      menu is created once at startup, so a live switch only reaches it on the
+      next launch.
 - [ ] Verify every screen after switching to Spanish and restarting.
 
 ### 2.2 Terminal diagnostics: buffer & redraw events — `P3`

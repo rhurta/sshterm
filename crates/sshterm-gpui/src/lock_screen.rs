@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -18,6 +19,8 @@ use sshterm_core::script_store::ScriptsState;
 use sshterm_core::vault_service::{self, VaultState};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
+
+use crate::i18n;
 
 pub struct LockScreenEvent;
 
@@ -170,6 +173,17 @@ impl Render for LockScreen {
         let creating = self.creating;
         let confirm = self.confirm.clone();
         let weak = cx.entity().downgrade();
+        let language_current = i18n::current_language();
+        let language_options = [
+            ("en", t!("settings.language.english").to_string()),
+            ("es", t!("settings.language.spanish").to_string()),
+        ];
+        let language_label = language_options
+            .iter()
+            .find(|(value, _)| *value == language_current)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| t!("settings.language.english").to_string());
+        let language_weak = cx.entity().downgrade();
 
         div()
             .track_focus(&self.focus_handle)
@@ -235,6 +249,32 @@ impl Render for LockScreen {
                             })
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |this, cx| this.submit(cx));
+                            }),
+                    )
+                    .child(
+                        DropdownButton::new("lock-language")
+                            .button(
+                                Button::new("lock-language-button")
+                                    .ghost()
+                                    .small()
+                                    .label(language_label),
+                            )
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for (value, option_label) in &language_options {
+                                    let value = *value;
+                                    let language_weak = language_weak.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(option_label.clone())
+                                            .checked(value == language_current)
+                                            .on_click(move |_, _, cx| {
+                                                if i18n::set_locale(value).is_ok() {
+                                                    let _ = language_weak
+                                                        .update(cx, |_, cx| cx.notify());
+                                                }
+                                            }),
+                                    );
+                                }
+                                menu
                             }),
                     ),
             )

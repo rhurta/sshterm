@@ -30,6 +30,7 @@ use sshterm_core::vault::scripts::ScriptDetail;
 use tokio::sync::oneshot;
 
 use crate::console::{ConsolePanel, LoadedScript};
+use crate::i18n;
 use crate::scripts_tree;
 use crate::theme::opaque_surface;
 
@@ -156,14 +157,19 @@ fn build(
         search: input(
             window,
             cx,
-            "Search names, folders and contents",
+            &i18n::tr("scripts.search_placeholder"),
             String::new(),
         ),
-        name: input(window, cx, "Script name", suggested),
-        prompt_name: input(window, cx, "Name", String::new()),
+        name: input(window, cx, &i18n::tr("scripts.name_placeholder"), suggested),
+        prompt_name: input(
+            window,
+            cx,
+            &i18n::tr("scripts.prompt_name_placeholder"),
+            String::new(),
+        ),
         unlock_password: cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Scripts library password")
+                .placeholder(i18n::tr("scripts.password_placeholder"))
                 .masked(true)
         }),
         unlocking: Rc::new(Cell::new(false)),
@@ -220,11 +226,11 @@ fn build(
         }
 
         let primary = if is_load {
-            "Load"
+            i18n::tr("scripts.mode.load")
         } else if state.loaded.is_some() {
-            "Update"
+            i18n::tr("scripts.mode.update")
         } else {
-            "Save"
+            i18n::tr("scripts.mode.save")
         };
         let primary_enabled = prompt == Prompt::None
             && ready
@@ -236,22 +242,25 @@ fn build(
 
         dialog
             .title(if is_load {
-                "Load script"
+                i18n::tr("scripts.title.load")
             } else {
-                "Save script"
+                i18n::tr("scripts.title.save")
             })
             .bg(opaque_surface(cx.theme().popover))
             .width(px(620.))
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                    .child(
+                        DialogClose::new()
+                            .trigger(|button| button.label(i18n::tr("scripts.cancel"))),
+                    )
                     .when(!is_load && state.loaded.is_some(), |footer| {
                         let state = state.clone();
                         footer.child(
                             div().size_full().child(
                                 Button::new("scripts-save-as-new")
                                     .w_full()
-                                    .label("Save as new")
+                                    .label(i18n::tr("scripts.save_as_new"))
                                     .disabled(!primary_enabled)
                                     .on_click(move |_, window, cx| {
                                         if save(&state, true, false, cx) {
@@ -327,35 +336,31 @@ fn body_view(
                     v_flex()
                         .flex_1()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.warning)
-                                .child(match status.state {
-                                    "needs_password" => {
-                                        "This library has its own password. Enter it to unlock."
-                                    }
-                                    "closed" => "The scripts library is locked.",
-                                    _ => "The scripts library is unavailable.",
-                                }),
-                        )
+                        .child(div().text_size(px(12.)).text_color(theme.warning).child(
+                            match status.state {
+                                "needs_password" => i18n::tr("scripts.needs_password"),
+                                "closed" => i18n::tr("scripts.locked"),
+                                _ => i18n::tr("scripts.unavailable"),
+                            },
+                        ))
                         .when(status.state == "needs_password", |this| {
                             let state = state.clone();
                             let handle = window_handle.clone();
                             this.child(
-                                h_flex().gap_2().child(
-                                    div().w(px(240.)).child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().w(px(240.)).child(
                                         Input::new(&state.unlock_password).small().mask_toggle(),
+                                    ))
+                                    .child(
+                                        Button::new("scripts-unlock")
+                                            .small()
+                                            .label(i18n::tr("scripts.unlock"))
+                                            .disabled(state.unlocking.get())
+                                            .on_click(move |_, _, cx| {
+                                                unlock_library(&state, handle.clone(), cx)
+                                            }),
                                     ),
-                                ).child(
-                                    Button::new("scripts-unlock")
-                                        .small()
-                                        .label("Unlock")
-                                        .disabled(state.unlocking.get())
-                                        .on_click(move |_, _, cx| {
-                                            unlock_library(&state, handle.clone(), cx)
-                                        }),
-                                ),
                             )
                         }),
                 ),
@@ -375,13 +380,13 @@ fn body_view(
                         div()
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
-                            .child("Name"),
+                            .child(i18n::tr("scripts.name")),
                     )
                     .child(Input::new(&state.name)),
             )
             .child(
                 Checkbox::new("scripts-favorite")
-                    .label("Add to favorites")
+                    .label(i18n::tr("scripts.add_favorite"))
                     .checked(state.favorite.get())
                     .on_click({
                         let state = state.clone();
@@ -431,7 +436,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .ghost()
                 .xsmall()
                 .icon(IconName::FolderPlus)
-                .label("New folder")
+                .label(i18n::tr("scripts.new_folder"))
                 .disabled(!can_manage)
                 .on_click({
                     let state = state.clone();
@@ -443,7 +448,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .ghost()
                 .xsmall()
                 .icon(IconName::SquarePen)
-                .label("Rename")
+                .label(i18n::tr("scripts.rename"))
                 .disabled(!can_manage || selected.is_none())
                 .on_click({
                     let state = state.clone();
@@ -460,7 +465,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .ghost()
                 .xsmall()
                 .icon(IconName::FolderOpen)
-                .label("Move to…")
+                .label(i18n::tr("scripts.move_to"))
                 .disabled(!can_manage || selected.is_none())
                 .on_click({
                     let state = state.clone();
@@ -482,7 +487,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .ghost()
                 .xsmall()
                 .icon(IconName::Trash)
-                .label("Delete")
+                .label(i18n::tr("scripts.delete"))
                 .disabled(!can_manage || selected.is_none())
                 .on_click({
                     let state = state.clone();
@@ -508,9 +513,9 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .xsmall()
                 .icon(IconName::Star)
                 .label(if favorite {
-                    "Remove favorite"
+                    i18n::tr("scripts.remove_favorite")
                 } else {
-                    "Favorite"
+                    i18n::tr("scripts.favorite")
                 })
                 .disabled(!can_manage || selected.is_none())
                 .on_click({
@@ -562,14 +567,14 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                     Button::new("scripts-prompt-ok")
                         .primary()
                         .xsmall()
-                        .label("OK")
+                        .label(i18n::tr("scripts.ok"))
                         .on_click(move |_, _, cx| confirm_prompt(&ok_state, cx)),
                 )
                 .child(
                     Button::new("scripts-prompt-cancel")
                         .ghost()
                         .xsmall()
-                        .label("Cancel")
+                        .label(i18n::tr("scripts.cancel"))
                         .on_click(move |_, _, cx| cancel_prompt(&cancel_state, cx)),
                 );
         }
@@ -581,7 +586,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .as_ref()
                 .and_then(|id| destinations.iter().find(|(folder_id, _)| folder_id == id))
                 .map(|(_, name)| name.clone())
-                .unwrap_or_else(|| "Top level".to_string());
+                .unwrap_or_else(|| i18n::tr("scripts.top_level"));
             let menu_state = state.clone();
             let move_state = state.clone();
             let cancel_state = state.clone();
@@ -589,7 +594,11 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
             let move_id = id.clone();
             let destination = destination.clone();
             prompt_row = prompt_row
-                .child(div().text_size(px(12.)).child("Move to"))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .child(i18n::tr("scripts.move_to_label")),
+                )
                 .child(
                     Button::new("scripts-move-destination")
                         .small()
@@ -598,15 +607,17 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                         .dropdown_menu(move |mut menu, _, _| {
                             let top_state = menu_state.clone();
                             let top_id = item_id.clone();
-                            menu = menu.item(PopupMenuItem::new("Top level").on_click(
-                                move |_, _, cx| {
-                                    *top_state.prompt.borrow_mut() = Prompt::Move {
-                                        id: top_id.clone(),
-                                        destination: None,
-                                    };
-                                    refresh(&top_state, cx);
-                                },
-                            ));
+                            menu = menu.item(
+                                PopupMenuItem::new(i18n::tr("scripts.top_level")).on_click(
+                                    move |_, _, cx| {
+                                        *top_state.prompt.borrow_mut() = Prompt::Move {
+                                            id: top_id.clone(),
+                                            destination: None,
+                                        };
+                                        refresh(&top_state, cx);
+                                    },
+                                ),
+                            );
                             for (folder_id, name) in &destinations {
                                 let option_state = menu_state.clone();
                                 let item_id = item_id.clone();
@@ -628,7 +639,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                     Button::new("scripts-move-confirm")
                         .primary()
                         .small()
-                        .label("Move")
+                        .label(i18n::tr("scripts.move"))
                         .on_click(move |_, _, cx| {
                             match script_store::move_node(
                                 &move_state.scripts,
@@ -654,7 +665,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                     Button::new("scripts-move-cancel")
                         .ghost()
                         .small()
-                        .label("Cancel")
+                        .label(i18n::tr("scripts.cancel"))
                         .on_click(move |_, _, cx| cancel_prompt(&cancel_state, cx)),
                 );
         }
@@ -668,13 +679,13 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                     div()
                         .text_size(px(11.))
                         .text_color(theme.warning)
-                        .child(format!("Delete “{label}” and everything inside it?")),
+                        .child(i18n::tr_with("scripts.delete_confirm", "name", label)),
                 )
                 .child(
                     Button::new("scripts-delete-confirm")
                         .danger()
                         .xsmall()
-                        .label("Delete")
+                        .label(i18n::tr("scripts.delete"))
                         .on_click(move |_, _, cx| {
                             match script_store::delete(&delete_state.scripts, &id) {
                                 Ok(()) => {
@@ -694,7 +705,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                     Button::new("scripts-delete-cancel")
                         .ghost()
                         .xsmall()
-                        .label("Cancel")
+                        .label(i18n::tr("scripts.cancel"))
                         .on_click(move |_, _, cx| cancel_prompt(&cancel_state, cx)),
                 );
         }
@@ -707,13 +718,13 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                     div()
                         .text_size(px(11.))
                         .text_color(theme.warning)
-                        .child(format!("Replace “{name}” in that folder?")),
+                        .child(i18n::tr_with("scripts.replace_confirm", "name", name)),
                 )
                 .child(
                     Button::new("scripts-overwrite-confirm")
                         .danger()
                         .xsmall()
-                        .label("Replace")
+                        .label(i18n::tr("scripts.replace"))
                         .on_click(move |_, window, cx| {
                             *save_state.prompt.borrow_mut() = Prompt::None;
                             save_state.prompt_focused.set(false);
@@ -726,7 +737,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                     Button::new("scripts-overwrite-cancel")
                         .ghost()
                         .xsmall()
-                        .label("Cancel")
+                        .label(i18n::tr("scripts.cancel"))
                         .on_click(move |_, _, cx| cancel_prompt(&cancel_state, cx)),
                 );
         }
@@ -768,9 +779,9 @@ fn tree_view(
                 .text_size(px(12.))
                 .text_color(theme.muted_foreground)
                 .child(if is_load {
-                    "No scripts match."
+                    i18n::tr("scripts.no_match")
                 } else {
-                    "The library is empty."
+                    i18n::tr("scripts.library_empty")
                 }),
         );
     }
@@ -870,7 +881,7 @@ fn preview_view(detail: Option<&ScriptDetail>, cx: &mut App) -> impl IntoElement
         None => panel.child(
             div()
                 .text_color(theme.muted_foreground)
-                .child("Select a script to preview it."),
+                .child(i18n::tr("scripts.preview_empty")),
         ),
     };
     panel
@@ -931,19 +942,17 @@ fn set_error(state: &Rc<State>, code: &str) {
 
 fn explain(code: &str) -> String {
     match code {
-        "invalid_name" => {
-            "Names cannot be empty, longer than 100 characters, or hold control characters.".into()
-        }
-        "name_exists" => "That name already exists in this folder.".into(),
-        "too_large" => "Scripts are limited to 256 KB.".into(),
-        "not_found" => "That script or folder no longer exists.".into(),
-        "cycle" => "A folder cannot be moved inside itself.".into(),
-        "locked" | "closed" => "The scripts library is locked.".into(),
-        "needs_password" => "Enter the scripts library password to unlock it.".into(),
-        "empty_password" => "Enter the scripts library password.".into(),
-        "wrong_password" => "Wrong scripts library password.".into(),
-        "unlock_failed" => "Could not unlock the scripts library.".into(),
-        other => format!("The scripts library reported: {other}"),
+        "invalid_name" => i18n::tr("scripts.error.invalid_name"),
+        "name_exists" => i18n::tr("scripts.error.name_exists"),
+        "too_large" => i18n::tr("scripts.error.too_large"),
+        "not_found" => i18n::tr("scripts.error.not_found"),
+        "cycle" => i18n::tr("scripts.error.cycle"),
+        "locked" | "closed" => i18n::tr("scripts.error.locked"),
+        "needs_password" => i18n::tr("scripts.error.needs_password"),
+        "empty_password" => i18n::tr("scripts.error.empty_password"),
+        "wrong_password" => i18n::tr("scripts.error.wrong_password"),
+        "unlock_failed" => i18n::tr("scripts.error.unlock_failed"),
+        other => i18n::tr_with("scripts.error.other", "detail", other),
     }
 }
 
@@ -1067,12 +1076,12 @@ fn save(state: &Rc<State>, as_new: bool, overwrite: bool, cx: &mut App) -> bool 
         typed
     };
     if name.is_empty() {
-        *state.message.borrow_mut() = Some(("Enter a name for the script.".into(), true));
+        *state.message.borrow_mut() = Some((i18n::tr("scripts.error.name_required"), true));
         refresh(state, cx);
         return false;
     }
     if state.body.trim().is_empty() {
-        *state.message.borrow_mut() = Some(("There is nothing to save yet.".into(), true));
+        *state.message.borrow_mut() = Some((i18n::tr("scripts.error.nothing_to_save"), true));
         refresh(state, cx);
         return false;
     }
@@ -1100,7 +1109,7 @@ fn save(state: &Rc<State>, as_new: bool, overwrite: bool, cx: &mut App) -> bool 
                         id,
                         name: name.clone(),
                     });
-                    console.set_status(format!("Saved script “{name}”."), false);
+                    console.set_status(i18n::tr_with("scripts.saved", "name", &name), false);
                     console.refresh_favorites(cx);
                     cx.notify();
                 });

@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use sshterm_core::highlight::{self, HighlightMatch, HighlightTestResult, RuleSetStatus};
 
+use crate::i18n;
 use crate::paths;
 use crate::theme::opaque_surface;
 
@@ -27,10 +28,12 @@ struct DialogState {
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
-    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search rule sets"));
+    let search = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(i18n::tr("highlight.search_placeholder"))
+    });
     let sample = cx.new(|cx| {
         TextareaState::new(window, cx)
-            .placeholder("Sample terminal text")
+            .placeholder(i18n::tr("highlight.sample_placeholder"))
             .default_value(
                 "admin@db-01:~$ sudo systemctl status sshd\n\
                  10.20.30.40:22 connection established\n\
@@ -113,7 +116,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             set_list = set_list.child(row);
         }
         if visible_sets == 0 {
-            set_list = set_list.child(hint("No matching rule sets.", cx));
+            set_list = set_list.child(hint(i18n::tr("highlight.no_matching_sets"), cx));
         }
 
         let mut results = v_flex().gap_1();
@@ -123,13 +126,13 @@ pub fn open(window: &mut Window, cx: &mut App) {
                     div()
                         .text_size(px(13.))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("Matches"),
+                        .child(i18n::tr("highlight.matches")),
                 )
                 .child(hint(
                     if result.prompt_matches {
-                        "Prompt pattern detected."
+                        i18n::tr("highlight.prompt_detected")
                     } else {
-                        "Prompt pattern not detected."
+                        i18n::tr("highlight.prompt_not_detected")
                     },
                     cx,
                 ));
@@ -137,39 +140,36 @@ pub fn open(window: &mut Window, cx: &mut App) {
                 results = results.child(match_row(matched, &sample_value, cx));
             }
             if result.matches.is_empty() {
-                results = results.child(hint("No rules matched the sample.", cx));
+                results = results.child(hint(i18n::tr("highlight.no_matches"), cx));
             }
         }
 
         let error_state = test_state.clone();
         let chosen = selected.clone();
         dialog
-            .title("Syntax highlighting tester")
+            .title(i18n::tr("highlight.title"))
             .bg(opaque_surface(cx.theme().popover))
             .width(px(560.))
             .centered()
             .footer(DialogFooter::new().child(
-                DialogClose::new().trigger(|button| button.label("Close")),
+                DialogClose::new().trigger(|button| button.label(i18n::tr("highlight.close"))),
             ))
             .child(
                 v_flex()
                     .gap_2()
                     .max_h(px(620.))
                     .overflow_y_scrollbar()
-                    .child(hint(
-                        "Select a TOML rule set and test its patterns against sample terminal text.",
-                        cx,
-                    ))
+                    .child(hint(i18n::tr("highlight.hint"), cx))
                     .child(Input::new(&search).cleanable(true))
                     .child(set_list)
-                    .child(hint("Sample terminal text", cx))
+                    .child(hint(i18n::tr("highlight.sample_label"), cx))
                     .child(Textarea::new(&sample).h(px(120.)))
                     .child(
                         h_flex().gap_2().child(
                             Button::new("highlight-test")
                                 .primary()
                                 .small()
-                                .label("Test rules")
+                                .label(i18n::tr("highlight.test"))
                                 .disabled(chosen.is_none())
                                 .on_click(move |_, _, cx| {
                                     let Some(name) = chosen.clone() else {
@@ -202,10 +202,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                         )
                     })
                     .when(state.sets.is_empty(), |body| {
-                        body.child(hint(
-                            "No TOML rule sets found in config/highlight.",
-                            cx,
-                        ))
+                        body.child(hint(i18n::tr("highlight.no_sets"), cx))
                     })
                     .child(results),
             )

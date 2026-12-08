@@ -394,13 +394,14 @@ Local modifications to vendored code are listed in the
 
 - Settings: **localization is now live** for the lock screen, settings dialog,
   workspace title bar, connection tree, terminal panel, connection editor,
-  properties pane and command console, via rust-i18n catalogs in
+  properties pane, command console, SFTP panel, scripts dialog, highlighting
+  tester and tray menu, via rust-i18n catalogs in
   `crates/sshterm-gpui/locales/{en,es}.yml`; the language selector in Settings
-  applies `set_locale` immediately and persists. Still pending: the SFTP panel,
-  scripts/highlight dialogs, tray menu and a lock-screen selector. Expanded
-  terminal diagnostics (buffer and redraw events) remain. Vault lock and its
-  keep-open options are implemented; manual verification against live SSH is
-  outstanding.
+  (and on the lock screen) applies `set_locale` immediately and persists. Still
+  pending: import/export dialogs, tunnel manager, theme labels, and a live
+  tray-menu rebuild after switching language. Expanded terminal diagnostics
+  (buffer and redraw events) remain. Vault lock and its keep-open options are
+  implemented; manual verification against live SSH is outstanding.
 - Workspace / connection management: connection import/export flows and WSL
   distribution discovery/selection. **Correction:** GPUI import/export dialogs
   and connection-tree header actions are now implemented; manual parity and

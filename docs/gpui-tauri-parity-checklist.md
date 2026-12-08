@@ -13,8 +13,9 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 
 - [x] Translate GPUI screens and controls for English and Spanish, driven by
   rust-i18n catalogs in `crates/sshterm-gpui/locales/{en,es}.yml`. Switching the
-  language in Settings applies immediately and persists. Pending: the remaining
-  screens (SFTP, scripts, highlight, tray) plus a lock-screen selector.
+  language in Settings applies immediately and persists; the lock screen has its
+  own selector. Pending: import/export dialogs, tunnel manager, theme labels, and
+  a live tray-menu rebuild (the native menu is built at startup).
 - [x] Render the configured background image in the GPUI shell and apply
   interface and terminal opacity over it.
 - [x] Apply the configured window backdrop (off, transparent, or Windows 11
