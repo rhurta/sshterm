@@ -40,7 +40,7 @@ impl TerminalView {
         if mods.shift
             && !mods.control
             && !mods.alt
-            && !self.term.lock().mode().contains(TermMode::ALT_SCREEN)
+            && !self.cached_mode().contains(TermMode::ALT_SCREEN)
         {
             let scroll = match keystroke.key.as_str() {
                 "pageup" => Some(Scroll::PageUp),
@@ -106,7 +106,7 @@ impl TerminalView {
             cx.stop_propagation();
         }
 
-        let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
+        let app_cursor = self.cached_mode().contains(TermMode::APP_CURSOR);
         if let Some(bytes) = keystroke_to_bytes(keystroke, app_cursor, event.prefer_character_input) {
             self.cursor_visible = true;
             self.scroll_to_bottom_for_input(cx);
@@ -329,7 +329,7 @@ impl TerminalView {
         self.clear_selection();
         self.cursor_visible = true;
         self.scroll_to_bottom_for_input(cx);
-        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let bracketed = self.cached_mode().contains(TermMode::BRACKETED_PASTE);
         self.write_bytes(&paste_bytes(text, bracketed));
         cx.notify();
     }
