@@ -140,6 +140,8 @@ pub struct TerminalView {
     last_mouse_cell: Option<CellPosition>,
     /// Fractional wheel lines carried over between (trackpad) scroll events.
     scroll_lines_remainder: f32,
+    scroll_remainder_mode: Option<WheelMode>,
+    scroll_remainder_direction: i8,
     /// Root / SSH state of the foreground program, polled (see `context.rs`).
     process_context: ProcessContext,
     last_bell: Option<Instant>,
@@ -163,6 +165,14 @@ pub struct TerminalView {
     render_cache_cols: usize,
     render_cache_cursor_shape: Option<ansi::CursorShape>,
     render_cache_invalidated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WheelMode {
+    Zoom,
+    Scrollback,
+    MouseReport,
+    AlternateScroll,
 }
 
 /// A character-range color override on one grid line, produced by the host's
@@ -330,6 +340,8 @@ impl TerminalView {
             mouse_button_down: None,
             last_mouse_cell: None,
             scroll_lines_remainder: 0.0,
+            scroll_remainder_mode: None,
+            scroll_remainder_direction: 0,
             process_context: ProcessContext::Normal,
             last_bell: None,
             flash_until: None,
