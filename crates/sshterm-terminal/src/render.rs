@@ -189,31 +189,105 @@ impl Render for TerminalView {
         // One consistent snapshot under a single lock: the PTY thread may be
         // parsing more output concurrently.
         let (buffer, selection, history, hovered_link) = {
-            let term = self.term.lock();
+            let mut term = self.term.lock();
             // The link under the pointer, as the grid holds it now: output,
             // scrolling or a resize may have changed it since the pointer moved.
             let hovered_link = self
                 .hover_position
                 .and_then(|position| self.link_in(&term, position));
-            // The visible screen, starting at alacritty's display offset.
             let start = viewport_start(&term);
-            let buffer = Self::buffer_segments_for_term(
+            let grid = term.grid();
+            let history = grid.total_lines().saturating_sub(grid.screen_lines());
+            let screen_lines = grid.screen_lines();
+            let columns = grid.columns();
+            let display_offset = grid.display_offset();
+
+            // Alacritty tracks changed cells per screen row. At the live bottom,
+            // those row indices map directly to our visible viewport. While
+            // scrolled back, conservatively refresh the viewport if any visible
+            // damage is reported because its grid coordinates include an offset.
+            let damaged_rows: Vec<usize> = match term.damage() {
+                alacritty_terminal::term::TermDamage::Full => (0..screen_lines).collect(),
+                alacritty_terminal::term::TermDamage::Partial(lines) => {
+                    let rows: Vec<usize> = lines.map(|damage| damage.line).collect();
+                    if display_offset > 0 && !rows.is_empty() {
+                        (0..screen_lines).collect()
+                    } else {
+                        rows
+                    }
+                }
+            };
+            term.reset_damage();
+
+            let cache_invalid = self.render_cache_invalidated
+                || self.render_cache_start != Some(start)
+                || self.render_cache_cols != columns
+                || self.render_cache.len() != screen_lines
+                || hovered_link != self.hovered_link;
+            if cache_invalid {
+                self.render_cache = vec![Vec::new(); screen_lines];
+            }
+
+            let rows_to_rebuild: Vec<usize> = if cache_invalid {
+                (0..screen_lines).collect()
+            } else {
+                damaged_rows
+                    .into_iter()
+                    .filter(|row| *row < screen_lines)
+                    .collect()
+            };
+
+            for row in rows_to_rebuild {
+                let row_snapshot = Self::buffer_segments_for_term(
+                    &term,
+                    self.theme,
+                    self.settings.bold_text.bright_colors(),
+                    self.settings.minimum_contrast,
+                    start + row,
+                    start + row + 1,
+                    hovered_link.as_ref(),
+                    &self.highlight,
+                    self.custom_colors,
+                );
+                self.render_cache[row] = row_snapshot
+                    .segments_by_line
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+            }
+
+            self.render_cache_start = Some(start);
+            self.render_cache_cols = columns;
+            self.render_cache_invalidated = false;
+
+            // Build frame metadata without walking terminal cells. Cached row
+            // runs are cloned cheaply relative to reparsing and restyling cells.
+            let mut buffer = Self::buffer_segments_for_term(
                 &term,
                 self.theme,
                 self.settings.bold_text.bright_colors(),
                 self.settings.minimum_contrast,
                 start,
-                start + term.grid().screen_lines(),
+                start,
                 hovered_link.as_ref(),
                 &self.highlight,
                 self.custom_colors,
             );
+            buffer.segments_by_line = self.render_cache.clone();
+            let cursor = term.renderable_content().cursor;
+            let cursor_line = history as i32 + cursor.point.line.0;
+            buffer.cursor_position = (cursor_line >= start as i32
+                && cursor_line < (start + screen_lines) as i32)
+                .then_some(super::CellPosition {
+                    line: cursor_line as usize,
+                    column: cursor.point.column.0,
+                });
+
             let selection = term.selection.as_ref().and_then(|s| s.to_range(&term));
-            let grid = term.grid();
             (
                 buffer,
                 selection,
-                grid.total_lines().saturating_sub(grid.screen_lines()),
+                history,
                 hovered_link,
             )
         };
