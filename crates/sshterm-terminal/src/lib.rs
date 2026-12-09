@@ -31,7 +31,7 @@ pub use context::ProcessContext;
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
     Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Hsla, Rgba, SharedString,
-    Subscription, TextRun, Window, font, px,
+    Subscription, Task, TextRun, Window, font, px,
 };
 pub use render::DEFAULT_FONT_SIZE;
 pub use settings::{AppSettings, BoldText, ScrollbarVisibility};
@@ -121,8 +121,10 @@ pub struct TerminalView {
     title: Option<String>,
     error: Option<String>,
     keystroke_sub: Option<Subscription>,
-    /// Blinking pauses while the window isn't active (see `start_cursor_blink`).
+    /// Cursor blinking is active only while this view is visible and its window is active.
     window_active: bool,
+    is_visible: bool,
+    cursor_blink_task: Option<Task<()>>,
     _activation_sub: Option<Subscription>,
     cursor_visible: bool,
     cell_metrics_measured: bool,
@@ -288,6 +290,8 @@ impl TerminalView {
             error: None,
             keystroke_sub: None,
             window_active: window.is_window_active(),
+            is_visible: false,
+            cursor_blink_task: None,
             _activation_sub: None,
             cursor_visible: true,
             cell_metrics_measured: false,
@@ -311,12 +315,9 @@ impl TerminalView {
 
         view.install_tab_passthrough(cx);
         view.spawn_event_loop(rx, cx);
-        view.start_cursor_blink(cx);
         view._activation_sub = Some(cx.observe_window_activation(window, |view, window, cx| {
             view.window_active = window.is_window_active();
-            // Show the cursor right away, whether blinking resumes or pauses.
-            view.cursor_visible = true;
-            cx.notify();
+            view.sync_cursor_blink_task(cx);
         }));
         view.start_context_polling(cx);
         view
@@ -466,26 +467,49 @@ impl TerminalView {
         self.flash_until.is_some_and(|until| Instant::now() < until)
     }
 
-    fn start_cursor_blink(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |view, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(530))
-                    .await;
-                let alive = view.update(cx, |view, cx| {
-                    // No blinking (hence no redraws) while the window is in the
-                    // background: an idle zzy then costs almost nothing.
-                    if view.settings.cursor_blink && view.window_active {
-                        view.cursor_visible = !view.cursor_visible;
-                        cx.notify();
+    /// Starts or cancels the cursor timer to match the terminal's lifecycle.
+    /// Dropping the stored GPUI task cancels its timer immediately.
+    fn sync_cursor_blink_task(&mut self, cx: &mut Context<Self>) {
+        let should_blink = self.settings.cursor_blink && self.window_active && self.is_visible;
+        if should_blink {
+            if self.cursor_blink_task.is_none() {
+                self.cursor_blink_task = Some(cx.spawn(async move |view, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(530))
+                            .await;
+                        let alive = view.update(cx, |view, cx| {
+                            if view.settings.cursor_blink
+                                && view.window_active
+                                && view.is_visible
+                            {
+                                view.cursor_visible = !view.cursor_visible;
+                                cx.notify();
+                            }
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
                     }
-                });
-                if alive.is_err() {
-                    break;
-                }
+                }));
             }
-        })
-        .detach();
+        } else {
+            // Keep the cursor steady and visible whenever blinking is paused.
+            self.cursor_blink_task.take();
+            if !self.cursor_visible {
+                self.cursor_visible = true;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Called by the owning dock panel whenever its selected-tab visibility changes.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.is_visible == visible {
+            return;
+        }
+        self.is_visible = visible;
+        self.sync_cursor_blink_task(cx);
     }
 
     fn update_cell_metrics(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
@@ -732,9 +756,7 @@ impl TerminalView {
             self.refresh_font(window, cx);
         }
 
-        if !settings.cursor_blink {
-            self.cursor_visible = true;
-        }
+        self.sync_cursor_blink_task(cx);
 
         // The configured cursor is the terminal's *default* style: programs can
         // still override it (DECSCUSR) and resetting goes back to this one.
