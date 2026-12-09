@@ -248,6 +248,7 @@ pub(crate) struct BufferSnapshot {
     start_line: usize,
     cursor_shape: ansi::CursorShape,
     cursor_position: Option<CellPosition>,
+    cursor_cells: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
