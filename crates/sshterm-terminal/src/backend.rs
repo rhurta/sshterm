@@ -37,6 +37,8 @@ pub(crate) struct PlainTextCapture {
     state: CaptureState,
     line: Vec<char>,
     cursor: usize,
+    utf8: Vec<u8>,
+    utf8_expected: usize,
     ready: String,
     has_output: bool,
     last_was_blank: bool,
@@ -55,22 +57,46 @@ enum CaptureState {
 }
 
 impl PlainTextCapture {
+    fn feed_ground_byte(&mut self, byte: u8) {
+        if self.utf8_expected > 0 {
+            if (0x80..=0xbf).contains(&byte) {
+                self.utf8.push(byte);
+                if self.utf8.len() == self.utf8_expected {
+                    let decoded = std::str::from_utf8(&self.utf8)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|_| "\u{fffd}".to_string());
+                    for ch in decoded.chars() { self.put_char(ch); }
+                    self.utf8.clear();
+                    self.utf8_expected = 0;
+                }
+                return;
+            }
+            self.put_char('\u{fffd}');
+            self.utf8.clear();
+            self.utf8_expected = 0;
+        }
+        match byte {
+            0x1b => self.state = CaptureState::Escape,
+            b'\n' => self.commit_line(),
+            b'\r' => self.cursor = 0,
+            0x08 => self.cursor = self.cursor.saturating_sub(1),
+            b'\t' => {
+                let spaces = 8 - (self.cursor % 8);
+                for _ in 0..spaces { self.put_char(' '); }
+            }
+            0x00..=0x1f | 0x7f => {}
+            0x20..=0x7e => self.put_char(byte as char),
+            0xc2..=0xdf => { self.utf8.push(byte); self.utf8_expected = 2; }
+            0xe0..=0xef => { self.utf8.push(byte); self.utf8_expected = 3; }
+            0xf0..=0xf4 => { self.utf8.push(byte); self.utf8_expected = 4; }
+            _ => self.put_char('\u{fffd}'),
+        }
+    }
+
     pub(crate) fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             match self.state {
-                CaptureState::Ground => match byte {
-                    0x1b => self.state = CaptureState::Escape,
-                    b'\n' => self.commit_line(),
-                    b'\r' => self.cursor = 0,
-                    0x08 => self.cursor = self.cursor.saturating_sub(1),
-                    b'\t' => {
-                        let spaces = 8 - (self.cursor % 8);
-                        for _ in 0..spaces { self.put_char(' '); }
-                    }
-                    0x00..=0x1f | 0x7f => {}
-                    0x20..=0x7e => self.put_char(byte as char),
-                    _ => self.put_char(char::from(byte)),
-                },
+                CaptureState::Ground => self.feed_ground_byte(byte),
                 CaptureState::Escape => {
                     self.state = match byte {
                         b'[' => CaptureState::Csi,
@@ -141,6 +167,11 @@ impl PlainTextCapture {
 
     /// Drain completed lines; on exit, include the final unterminated line.
     pub(crate) fn drain(&mut self, final_chunk: bool) -> String {
+        if final_chunk && self.utf8_expected > 0 {
+            self.put_char('\u{fffd}');
+            self.utf8.clear();
+            self.utf8_expected = 0;
+        }
         if final_chunk && (!self.line.is_empty() || self.cursor > 0) {
             self.commit_line();
         }
@@ -172,6 +203,14 @@ mod log_capture_tests {
         capture.feed(b"mred\x1b[0m\r\nnext\x1b]0;title");
         capture.feed(b"\x07\r\n");
         assert_eq!(capture.drain(false), "hello red\nnext\n");
+    }
+
+    #[test]
+    fn preserves_utf8_across_chunk_boundaries() {
+        let mut capture = PlainTextCapture::default();
+        capture.feed(&[0xc3]);
+        capture.feed(&[0xa9, b'\n']);
+        assert_eq!(capture.drain(false), "é\n");
     }
 
     #[test]
