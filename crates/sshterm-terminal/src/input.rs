@@ -481,6 +481,9 @@ fn keystroke_to_bytes(
     if keystroke.key == "tab" && (mods.control || mods.alt) {
         return None;
     }
+    if keystroke.key == "tab" && mods.shift {
+        return Some(b"\\x1b[Z".to_vec());
+    }
     // Windows reports AltGr as Ctrl+Alt and flags the keystroke as character
     // input. The layout's character has to reach the PTY verbatim: on a Spanish
     // layout Ctrl+Alt+2 is '@', not the NUL that Ctrl+2 encodes.
