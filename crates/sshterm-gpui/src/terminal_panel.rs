@@ -113,6 +113,12 @@ impl TerminalPanel {
         }
     }
 
+    /// Controls cursor animation independently from the active-pane focus cue.
+    pub fn set_is_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.view
+            .update(cx, |view, cx| view.set_visible(visible, cx));
+    }
+
     pub fn view(&self) -> &Entity<TerminalView> {
         &self.view
     }
