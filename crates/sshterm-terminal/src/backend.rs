@@ -14,7 +14,7 @@ use alacritty_terminal::{
     term::Term,
     vte::ansi,
 };
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 /// Input side of a session, implemented by the app over its transport.
 pub trait TerminalIo: Send + Sync {
@@ -230,6 +230,7 @@ pub struct OutputSink {
     parser: ansi::Processor,
     wakeup_pending: Arc<AtomicBool>,
     log_capture: Arc<Mutex<PlainTextCapture>>,
+    mode_cache: Arc<AtomicU32>,
 }
 
 impl OutputSink {
@@ -238,6 +239,7 @@ impl OutputSink {
         proxy: TerminalEventProxy,
         wakeup_pending: Arc<AtomicBool>,
         log_capture: Arc<Mutex<PlainTextCapture>>,
+        mode_cache: Arc<AtomicU32>,
     ) -> Self {
         Self {
             term,
@@ -245,13 +247,18 @@ impl OutputSink {
             parser: ansi::Processor::new(),
             wakeup_pending,
             log_capture,
+            mode_cache,
         }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
         for chunk in bytes.chunks(64 * 1024) {
             self.log_capture.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).feed(chunk);
-            self.parser.advance(&mut *self.term.lock(), chunk);
+            let mut term = self.term.lock();
+            self.parser.advance(&mut *term, chunk);
+            // Publish mode changes while still holding the Term lock so the
+            // cached snapshot cannot lag behind a completed parser update.
+            self.mode_cache.store(term.mode().bits(), Ordering::Release);
         }
         if !self.wakeup_pending.swap(true, Ordering::AcqRel) {
             self.proxy.send_event(Event::Wakeup);
