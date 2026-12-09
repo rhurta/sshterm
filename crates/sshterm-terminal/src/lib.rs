@@ -387,6 +387,8 @@ impl TerminalView {
         let weak = cx.entity().downgrade();
         self.keystroke_sub = Some(cx.intercept_keystrokes(move |event, window, cx| {
             if event.keystroke.key == "tab"
+                && !event.keystroke.modifiers.control
+                && !event.keystroke.modifiers.alt
                 && window
                     .focused(cx)
                     .is_some_and(|focused| focused.contains(&focus, window))
@@ -454,7 +456,10 @@ impl TerminalView {
             // A program asks for a palette color (OSC 4/10/11/12), e.g. Neovim or
             // tmux detecting a dark background. Answer from what we draw with.
             Event::ColorRequest(index, formatter) => {
-                let palette = Palette::new(self.term.lock().colors(), palette_for(self.theme));
+                let mut palette = Palette::new(self.term.lock().colors(), palette_for(self.theme));
+                if let Some((fg, bg)) = self.custom_colors {
+                    palette = palette.with_default_colors(fg, bg);
+                }
                 self.write_bytes(formatter(palette.rgb_for_slot(index)).as_bytes());
             }
             // OSC 52 copy (tmux, vim, also over SSH).
