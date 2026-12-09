@@ -115,7 +115,7 @@ impl TerminalView {
                 // always get a run of their own, exactly two cells wide.
                 let extends = runs.last().is_some_and(|run| {
                     !wide
-                        && run.cells == run.text.chars().count()
+                        && run.cells == run.chars
                         && run.fg == fg
                         && run.bg == bg
                         && run.is_cursor == is_cursor
@@ -126,6 +126,7 @@ impl TerminalView {
                         text: String::new(),
                         column: col_idx,
                         cells: 0,
+                        chars: 0,
                         fg,
                         bg,
                         is_cursor,
@@ -141,6 +142,7 @@ impl TerminalView {
                 }
                 char_idx += chars;
                 run.cells += if wide { 2 } else { 1 };
+                run.chars += chars;
             }
             segments.push(runs);
         }
@@ -347,14 +349,18 @@ impl Render for TerminalView {
                     {
                         let view = view.clone();
                         move |bounds, window, cx| {
-                            view.update(cx, |view, cx| view.record_bounds(bounds, cx));
-                            // A notify raised during a draw only marks the view
-                            // dirty without scheduling a frame; defer it so the
-                            // frame with the new row count is actually drawn.
-                            let view = view.clone();
-                            window.defer(cx, move |_, cx| {
-                                view.update(cx, |_, cx| cx.notify());
-                            });
+                            let dimensions_changed = view
+                                .update(cx, |view, cx| view.record_bounds(bounds, cx))
+                                .unwrap_or(false);
+                            // Only defer a redraw when prepaint changed the PTY
+                            // grid dimensions. Unconditional notify here creates
+                            // an idle render loop.
+                            if dimensions_changed {
+                                let view = view.clone();
+                                window.defer(cx, move |_, cx| {
+                                    view.update(cx, |_, cx| cx.notify());
+                                });
+                            }
                         }
                     },
                     {
