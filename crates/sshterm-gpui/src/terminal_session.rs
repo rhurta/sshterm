@@ -18,7 +18,6 @@ use tokio::sync::mpsc as tokio_mpsc;
 pub struct SessionIo {
     sessions: Arc<SessionManager>,
     id: String,
-    rt: Handle,
     log_tx: tokio_mpsc::UnboundedSender<ScreenLogMessage>,
     write_tx: tokio_mpsc::UnboundedSender<SessionOutput>,
     log_finished: AtomicBool,
@@ -74,7 +73,6 @@ impl SessionIo {
         Self {
             sessions,
             id,
-            rt,
             log_tx,
             write_tx,
             log_finished: AtomicBool::new(false),
