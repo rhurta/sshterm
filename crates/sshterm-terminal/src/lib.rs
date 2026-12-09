@@ -935,6 +935,25 @@ mod tests {
     }
 
     #[test]
+    fn palette_queries_include_per_connection_default_colors() {
+        use crate::colors::{Palette, palette_for};
+        let (tx, _rx) = mpsc::unbounded();
+        let term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(10, 4),
+            TerminalEventProxy { tx },
+        );
+        let fg = crate::colors::rgba_hex(0x123456ff);
+        let bg = crate::colors::rgba_hex(0xabcdefFF);
+        let palette = Palette::new(term.colors(), palette_for(ThemeChoice::Dracula))
+            .with_default_colors(fg, bg);
+        let reported_fg = palette.rgb_for_slot(ansi::NamedColor::Foreground as usize);
+        let reported_bg = palette.rgb_for_slot(ansi::NamedColor::Background as usize);
+        assert_eq!((reported_fg.r, reported_fg.g, reported_fg.b), (0x12, 0x34, 0x56));
+        assert_eq!((reported_bg.r, reported_bg.g, reported_bg.b), (0xab, 0xcd, 0xef));
+    }
+
+    #[test]
     fn viewport_follows_alacritty_scrolling() {
         let (tx, _rx) = mpsc::unbounded();
         let config = Config {
