@@ -149,6 +149,8 @@ pub struct TerminalView {
     /// Host-supplied highlight decorations, keyed by alacritty grid line.
     highlight: HashMap<i32, Vec<HighlightSpan>>,
     screen_log: ScreenLogCapture,
+    /// Remote OSC 52 clipboard writes are opt-in for each terminal session.
+    allow_remote_clipboard: bool,
     wakeup_pending: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -372,6 +374,7 @@ impl TerminalView {
                 has_output: false,
                 last_was_blank: false,
             },
+            allow_remote_clipboard: false,
             wakeup_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
 
@@ -471,6 +474,11 @@ impl TerminalView {
             }
             // OSC 52 copy (tmux, vim, also over SSH).
             Event::ClipboardStore(clipboard, text) => {
+                // Remote hosts must not silently populate the local clipboard.
+                // Bound accepted payloads even when a session explicitly opts in.
+                if !self.allow_remote_clipboard || text.len() > 1024 * 1024 {
+                    return;
+                }
                 let item = ClipboardItem::new_string(text);
                 match clipboard {
                     ClipboardType::Clipboard => cx.write_to_clipboard(item),
@@ -817,6 +825,12 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Allow or deny OSC 52 clipboard writes from this connection.
+    pub fn set_remote_clipboard_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.allow_remote_clipboard = enabled;
+        cx.notify();
+    }
+
     /// Applies a connection identity color to the default terminal background.
     pub fn set_identity_tint(&mut self, tint: Option<Rgba>, cx: &mut Context<Self>) {
         self.identity_tint = tint;
@@ -887,7 +901,7 @@ mod tests {
 
     #[test]
     fn program_titles_are_sanitized_and_bounded() {
-        let title = format!("safe\\x1b]0;evil\\x07{}", "x".repeat(300));
+        let title = format!("safe\x1b]0;evil\x07{}", "x".repeat(300));
         let clean = sanitize_program_title(&title);
         assert!(!clean.chars().any(char::is_control));
         assert!(clean.chars().count() <= 256);
