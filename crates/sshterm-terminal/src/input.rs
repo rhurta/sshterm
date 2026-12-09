@@ -122,16 +122,22 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(event.button, MouseButton::Right | MouseButton::Middle) {
+        if event.button == MouseButton::Right {
+            // Preserve the native context menu (including OSC 8 link actions).
+            // Shift+right-click remains an explicit opt-in paste gesture.
+            if event.modifiers.shift && self.settings.right_click_paste {
+                window.focus(&self.focus_handle, cx);
+                if self.paste_from_clipboard(window, cx) {
+                    cx.stop_propagation();
+                }
+            }
+            return;
+        }
+        if event.button == MouseButton::Middle {
             window.focus(&self.focus_handle, cx);
-            let (copy, paste) = if event.button == MouseButton::Right {
-                (self.settings.right_click_copy, self.settings.right_click_paste)
-            } else {
-                (self.settings.middle_click_copy, self.settings.middle_click_paste)
-            };
-            let handled = if copy && self.has_selection() {
+            let handled = if self.settings.middle_click_copy && self.has_selection() {
                 self.copy_selection_to_clipboard(cx)
-            } else if paste {
+            } else if self.settings.middle_click_paste {
                 self.paste_from_clipboard(window, cx)
             } else {
                 false
