@@ -14,7 +14,7 @@ use alacritty_terminal::{
     term::Term,
     vte::ansi,
 };
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 /// Input side of a session, implemented by the app over its transport.
 pub trait TerminalIo: Send + Sync {
@@ -30,6 +30,159 @@ pub trait TerminalIo: Send + Sync {
     }
 }
 
+/// A byte-stream text extractor for session logs. Unlike the terminal grid, this
+/// keeps advancing after alacritty's bounded scrollback has filled.
+#[derive(Default)]
+pub(crate) struct PlainTextCapture {
+    state: CaptureState,
+    line: Vec<char>,
+    cursor: usize,
+    ready: String,
+    has_output: bool,
+    last_was_blank: bool,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum CaptureState {
+    #[default]
+    Ground,
+    Escape,
+    Csi,
+    Osc,
+    OscEscape,
+    StringControl,
+    StringControlEscape,
+}
+
+impl PlainTextCapture {
+    pub(crate) fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match self.state {
+                CaptureState::Ground => match byte {
+                    0x1b => self.state = CaptureState::Escape,
+                    b'\n' => self.commit_line(),
+                    b'\r' => self.cursor = 0,
+                    0x08 => self.cursor = self.cursor.saturating_sub(1),
+                    b'\t' => {
+                        let spaces = 8 - (self.cursor % 8);
+                        for _ in 0..spaces { self.put_char(' '); }
+                    }
+                    0x00..=0x1f | 0x7f => {}
+                    0x20..=0x7e => self.put_char(byte as char),
+                    _ => self.put_char(char::from(byte)),
+                },
+                CaptureState::Escape => {
+                    self.state = match byte {
+                        b'[' => CaptureState::Csi,
+                        b']' => CaptureState::Osc,
+                        b'P' | b'X' | b'^' | b'_' => CaptureState::StringControl,
+                        0x20..=0x2f => CaptureState::Escape,
+                        _ => CaptureState::Ground,
+                    };
+                }
+                CaptureState::Csi => {
+                    if (0x40..=0x7e).contains(&byte) {
+                        self.state = CaptureState::Ground;
+                    }
+                }
+                CaptureState::Osc => match byte {
+                    0x07 => self.state = CaptureState::Ground,
+                    0x1b => self.state = CaptureState::OscEscape,
+                    _ => {}
+                },
+                CaptureState::OscEscape => {
+                    self.state = if byte == b'\\' { CaptureState::Ground } else if byte == 0x1b {
+                        CaptureState::OscEscape
+                    } else {
+                        CaptureState::Osc
+                    };
+                }
+                CaptureState::StringControl => {
+                    if byte == 0x1b { self.state = CaptureState::StringControlEscape; }
+                }
+                CaptureState::StringControlEscape => {
+                    self.state = if byte == b'\\' { CaptureState::Ground } else {
+                        CaptureState::StringControl
+                    };
+                }
+            }
+        }
+    }
+
+    fn put_char(&mut self, ch: char) {
+        if self.cursor > self.line.len() {
+            self.line.resize(self.cursor, ' ');
+        }
+        if self.cursor == self.line.len() {
+            self.line.push(ch);
+        } else {
+            self.line[self.cursor] = ch;
+        }
+        self.cursor += 1;
+    }
+
+    fn commit_line(&mut self) {
+        let line = self.line.iter().collect::<String>();
+        let line = line.trim_end();
+        if line.is_empty() {
+            if self.has_output && !self.last_was_blank {
+                self.ready.push('\n');
+                self.last_was_blank = true;
+            }
+        } else {
+            self.ready.push_str(line);
+            self.ready.push('\n');
+            self.has_output = true;
+            self.last_was_blank = false;
+        }
+        self.line.clear();
+        self.cursor = 0;
+    }
+
+    /// Drain completed lines; on exit, include the final unterminated line.
+    pub(crate) fn drain(&mut self, final_chunk: bool) -> String {
+        if final_chunk && (!self.line.is_empty() || self.cursor > 0) {
+            self.commit_line();
+        }
+        std::mem::take(&mut self.ready)
+    }
+}
+
+#[cfg(test)]
+mod log_capture_tests {
+    use super::PlainTextCapture;
+
+    #[test]
+    fn captures_lines_beyond_a_two_line_scrollback_limit() {
+        let mut capture = PlainTextCapture::default();
+        let mut expected = String::new();
+        for n in 1..=20 {
+            let line = format!("line {n}");
+            capture.feed(format!("{line}\\r\\n").as_bytes());
+            expected.push_str(&line);
+            expected.push('\\n');
+        }
+        assert_eq!(capture.drain(false), expected);
+    }
+
+    #[test]
+    fn strips_control_sequences_and_handles_split_chunks() {
+        let mut capture = PlainTextCapture::default();
+        capture.feed(b"hello \\x1b[31");
+        capture.feed(b"mred\\x1b[0m\\r\\nnext\\x1b]0;title");
+        capture.feed(b"\\x07\\r\\n");
+        assert_eq!(capture.drain(false), "hello red\\nnext\\n");
+    }
+
+    #[test]
+    fn preserves_final_unterminated_line() {
+        let mut capture = PlainTextCapture::default();
+        capture.feed(b"partial");
+        assert_eq!(capture.drain(false), "");
+        assert_eq!(capture.drain(true), "partial\\n");
+    }
+}
+
 /// Output side: parses session bytes into the shared `Term` and wakes the UI.
 /// Cheap to hold on a pump thread; `feed` may be called from any thread.
 pub struct OutputSink {
@@ -37,6 +190,7 @@ pub struct OutputSink {
     proxy: TerminalEventProxy,
     parser: ansi::Processor,
     wakeup_pending: Arc<AtomicBool>,
+    log_capture: Arc<Mutex<PlainTextCapture>>,
 }
 
 impl OutputSink {
@@ -44,17 +198,20 @@ impl OutputSink {
         term: Arc<FairMutex<Term<TerminalEventProxy>>>,
         proxy: TerminalEventProxy,
         wakeup_pending: Arc<AtomicBool>,
+        log_capture: Arc<Mutex<PlainTextCapture>>,
     ) -> Self {
         Self {
             term,
             proxy,
             parser: ansi::Processor::new(),
             wakeup_pending,
+            log_capture,
         }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
         for chunk in bytes.chunks(64 * 1024) {
+            self.log_capture.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).feed(chunk);
             self.parser.advance(&mut *self.term.lock(), chunk);
         }
         if !self.wakeup_pending.swap(true, Ordering::AcqRel) {
