@@ -20,7 +20,13 @@ pub struct SessionIo {
     id: String,
     rt: Handle,
     log_tx: tokio_mpsc::UnboundedSender<ScreenLogMessage>,
+    write_tx: tokio_mpsc::UnboundedSender<SessionOutput>,
     log_finished: AtomicBool,
+}
+
+enum SessionOutput {
+    Write(Vec<u8>),
+    Resize(WindowSize),
 }
 
 enum ScreenLogMessage {
@@ -31,6 +37,25 @@ enum ScreenLogMessage {
 impl SessionIo {
     pub fn new(sessions: Arc<SessionManager>, id: String, rt: Handle) -> Self {
         let (log_tx, mut log_rx) = tokio_mpsc::unbounded_channel();
+        let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel();
+        let writer_sessions = Arc::clone(&sessions);
+        let writer_id = id.clone();
+        rt.spawn(async move {
+            while let Some(message) = write_rx.recv().await {
+                match message {
+                    SessionOutput::Write(bytes) => {
+                        for chunk in bytes.chunks(8 * 1024) {
+                            if writer_sessions.write(&writer_id, chunk).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    SessionOutput::Resize(size) => {
+                        let _ = writer_sessions.resize(&writer_id, size.num_cols, size.num_lines).await;
+                    }
+                }
+            }
+        });
         let logger_sessions = Arc::clone(&sessions);
         let logger_id = id.clone();
         rt.spawn(async move {
@@ -51,6 +76,7 @@ impl SessionIo {
             id,
             rt,
             log_tx,
+            write_tx,
             log_finished: AtomicBool::new(false),
         }
     }
@@ -68,20 +94,13 @@ impl SessionIo {
 
 impl TerminalIo for SessionIo {
     fn write(&self, bytes: &[u8]) {
-        let sessions = Arc::clone(&self.sessions);
-        let id = self.id.clone();
-        let bytes = bytes.to_vec();
-        self.rt.spawn(async move {
-            let _ = sessions.write(&id, &bytes).await;
-        });
+        if !bytes.is_empty() {
+            let _ = self.write_tx.send(SessionOutput::Write(bytes.to_vec()));
+        }
     }
 
     fn resize(&self, size: WindowSize) {
-        let sessions = Arc::clone(&self.sessions);
-        let id = self.id.clone();
-        self.rt.spawn(async move {
-            let _ = sessions.resize(&id, size.num_cols, size.num_lines).await;
-        });
+        let _ = self.write_tx.send(SessionOutput::Resize(size));
     }
 
     fn log_text(&self, text: &str) {
