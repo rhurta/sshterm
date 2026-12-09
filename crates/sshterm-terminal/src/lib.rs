@@ -172,6 +172,8 @@ struct CellRender {
     column: usize,
     /// Number of grid cells the run covers (a wide character covers 2).
     cells: usize,
+    /// Character count in `text`, including zero-width combining marks.
+    chars: usize,
     fg: Rgba,
     bg: Rgba,
     is_cursor: bool,
@@ -663,10 +665,12 @@ impl TerminalView {
         (start as i32 - history as i32, lines)
     }
 
-    fn record_bounds(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+    fn record_bounds(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) -> bool {
         log_layout_bounds("terminal-view", bounds);
         self.last_bounds = Some(bounds);
+        let previous = (self.cols, self.rows);
         self.update_dimensions(bounds, cx);
+        previous != (self.cols, self.rows)
     }
 
     fn update_dimensions(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
