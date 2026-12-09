@@ -397,7 +397,8 @@ impl Render for TerminalView {
                             let w = weak.clone();
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                                 if phase.capture() {
-                                    let _ = w.update(cx, |view, cx| {                                        view.handle_mouse_move(event, window, cx)
+                                    let _ = w.update(cx, |view, cx| {
+                                        view.handle_mouse_move(event, window, cx)
                                     });
                                 }
                             });
