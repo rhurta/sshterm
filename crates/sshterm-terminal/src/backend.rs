@@ -269,9 +269,9 @@ mod log_capture_tests {
             cache,
         );
 
-        // DCS = 1 s ST starts a synchronized update. Subsequent output is
-        // buffered by Alacritty until DCS = 2 s ST or stop_sync is called.
-        sink.feed(b"\x1bP=1s\x1b\\buffered output");
+        // DECSET 2026 starts a synchronized update. Subsequent output is
+        // buffered by Alacritty until DECRST 2026 or stop_sync is called.
+        sink.feed(b"\x1b[?2026hbuffered output");
         assert!(sink.sync_timeout().is_some());
 
         sink.stop_sync();
