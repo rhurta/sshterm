@@ -525,9 +525,6 @@ impl Workspace {
     fn save_config(&self) {
         let _ = self.config.save(&paths::config_path());
     }
-    fn save_config(&self) {
-        let _ = self.config.save(&paths::config_path());
-    }
 
     /// Lock the vault. Interactive sessions, independent tunnels and SFTP
     /// sessions are closed unless the matching preference opts to keep them.
