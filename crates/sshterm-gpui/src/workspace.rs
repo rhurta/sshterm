@@ -169,8 +169,6 @@ pub struct Workspace {
     pending_closes: Vec<Entity<TerminalPanel>>,
     pending_drop: Option<(OpenRequest, DropTarget)>,
     welcome_visibility_pending: bool,
-    /// Reconcile terminal blink tasks with the dock's selected tab in each pane.
-    terminal_visibility_pending: bool,
     /// Debounced write of the last window size/position.
     geometry_save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -365,7 +363,6 @@ impl Workspace {
             pending_closes: Vec::new(),
             pending_drop: None,
             welcome_visibility_pending: false,
-            terminal_visibility_pending: false,
             geometry_save_task: None,
             _subscriptions: Vec::new(),
         };
@@ -493,33 +490,6 @@ impl Workspace {
                 cx.notify();
             }),
         );
-    }
-
-    /// Synchronize each terminal's animation lifecycle with the selected tab
-    /// in its dock pane. A terminal in another pane can remain visible even if
-    /// it is not the workspace's focus/active-pane target.
-    fn sync_terminal_visibility(&mut self, cx: &mut Context<Self>) {
-        let visible_ids = self
-            .dock
-            .as_ref()
-            .and_then(|dock| dock.read(cx).layout(DockPlacement::Center))
-            .map(|tree| {
-                let mut visible = Vec::new();
-                tree.root().walk(&mut |node| {
-                    if let PaneRef::Tabs { panels, active_ix } = node.kind()
-                        && let Some(panel_id) = panels.get(active_ix)
-                    {
-                        visible.push(*panel_id);
-                    }
-                });
-                visible
-            })
-            .unwrap_or_default();
-
-        for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {
-            let visible = visible_ids.contains(&PanelId::from(panel.entity_id()));
-            panel.update(cx, |panel, cx| panel.set_is_visible(visible, cx));
-        }
     }
 
     fn save_config(&self) {
@@ -993,7 +963,6 @@ impl Workspace {
             cx.subscribe(&dock, |ws, _, event: &DockEvent, cx| match event {
                 DockEvent::LayoutChanged => {
                     ws.welcome_visibility_pending = true;
-                    ws.terminal_visibility_pending = true;
                     cx.notify();
                 }
                 DockEvent::DragDrop { item, target } => {
@@ -2076,10 +2045,6 @@ impl Render for Workspace {
             self.build_layout(window, cx);
         }
         self.drain_closes(window, cx);
-        if self.terminal_visibility_pending {
-            self.terminal_visibility_pending = false;
-            self.sync_terminal_visibility(cx);
-        }
         // Drop events arrive without a Window; open the tab on the next frame.
         if let Some((request, target)) = self.pending_drop.take() {
             self.open_terminal_at(request, target, window, cx);
