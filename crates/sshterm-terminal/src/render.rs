@@ -201,6 +201,7 @@ impl Render for TerminalView {
             let screen_lines = grid.screen_lines();
             let columns = grid.columns();
             let display_offset = grid.display_offset();
+            let cursor = term.renderable_content().cursor;
 
             // Alacritty tracks changed cells per screen row. At the live bottom,
             // those row indices map directly to our visible viewport. While
@@ -223,6 +224,7 @@ impl Render for TerminalView {
                 || self.render_cache_start != Some(start)
                 || self.render_cache_cols != columns
                 || self.render_cache.len() != screen_lines
+                || self.render_cache_cursor_shape != Some(cursor.shape)
                 || hovered_link != self.hovered_link;
             if cache_invalid {
                 self.render_cache = vec![Vec::new(); screen_lines];
@@ -258,6 +260,7 @@ impl Render for TerminalView {
 
             self.render_cache_start = Some(start);
             self.render_cache_cols = columns;
+            self.render_cache_cursor_shape = Some(cursor.shape);
             self.render_cache_invalidated = false;
 
             // Build frame metadata without walking terminal cells. Cached row
@@ -274,9 +277,9 @@ impl Render for TerminalView {
                 self.custom_colors,
             );
             buffer.segments_by_line = self.render_cache.clone();
-            let cursor = term.renderable_content().cursor;
             let cursor_line = history as i32 + cursor.point.line.0;
-            buffer.cursor_position = (cursor_line >= start as i32
+            buffer.cursor_position = (cursor.shape != ansi::CursorShape::Hidden
+                && cursor_line >= start as i32
                 && cursor_line < (start + screen_lines) as i32)
                 .then_some(super::CellPosition {
                     line: cursor_line as usize,
