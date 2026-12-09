@@ -157,6 +157,11 @@ pub struct TerminalView {
     /// Remote OSC 52 clipboard writes are opt-in for each terminal session.
     allow_remote_clipboard: bool,
     wakeup_pending: Arc<std::sync::atomic::AtomicBool>,
+    /// Styled rows retained between frames; only rows reported by Alacritty damage are rebuilt.
+    render_cache: Vec<Vec<CellRender>>,
+    render_cache_start: Option<usize>,
+    render_cache_cols: usize,
+    render_cache_invalidated: bool,
 }
 
 /// A character-range color override on one grid line, produced by the host's
@@ -334,6 +339,10 @@ impl TerminalView {
             log_capture: Arc::new(std::sync::Mutex::new(PlainTextCapture::default())),
             allow_remote_clipboard: false,
             wakeup_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            render_cache: Vec::new(),
+            render_cache_start: None,
+            render_cache_cols: 0,
+            render_cache_invalidated: true,
         };
 
         view.install_tab_passthrough(cx);
@@ -634,6 +643,7 @@ impl TerminalView {
             .into_iter()
             .map(|(line, spans)| (line, HighlightLine::new(spans)))
             .collect();
+        self.render_cache_invalidated = true;
         cx.notify();
     }
 
@@ -787,6 +797,7 @@ impl TerminalView {
     ) {
         let old = std::mem::replace(&mut self.settings, settings.clone());
         self.theme = theme;
+        self.render_cache_invalidated = true;
 
         if old.font_size != settings.font_size
             || old.font_family != settings.font_family
@@ -835,6 +846,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.custom_colors = colors;
+        self.render_cache_invalidated = true;
         cx.notify();
     }
 }
