@@ -482,7 +482,7 @@ fn keystroke_to_bytes(
         return None;
     }
     if keystroke.key == "tab" && mods.shift {
-        return Some(b"\\x1b[Z".to_vec());
+        return Some(b"\x1b[Z".to_vec());
     }
     // Windows reports AltGr as Ctrl+Alt and flags the keystroke as character
     // input. The layout's character has to reach the PTY verbatim: on a Spanish
