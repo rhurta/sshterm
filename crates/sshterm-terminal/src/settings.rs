@@ -59,7 +59,7 @@ impl Default for AppSettings {
             copy_on_selection: true,
             right_click_copy: true,
             middle_click_copy: true,
-            right_click_paste: true,
+            right_click_paste: false,
             middle_click_paste: true,
             ctrl_c_copy: true,
             confirm_multiline_paste: true,
