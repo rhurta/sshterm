@@ -150,7 +150,7 @@ pub struct TerminalView {
     /// The link under the last right click, for the context menu.
     context_link: Option<alacritty_terminal::term::cell::Hyperlink>,
     /// Host-supplied highlight decorations, keyed by alacritty grid line.
-    highlight: HashMap<i32, Vec<HighlightSpan>>,
+    highlight: HashMap<i32, HighlightLine>,
     log_capture: Arc<std::sync::Mutex<PlainTextCapture>>,
     /// Remote OSC 52 clipboard writes are opt-in for each terminal session.
     allow_remote_clipboard: bool,
@@ -167,6 +167,23 @@ pub struct HighlightSpan {
     pub fg: Option<Rgba>,
     pub bg: Option<Rgba>,
     pub bold: bool,
+}
+
+/// A line's highlight spans indexed by start offset for a linear sweep during
+/// rendering. Original vector order remains the precedence order: later rules
+/// win when ranges overlap.
+#[derive(Debug, Clone, Default)]
+struct HighlightLine {
+    spans: Vec<HighlightSpan>,
+    by_start: Vec<usize>,
+}
+
+impl HighlightLine {
+    fn new(spans: Vec<HighlightSpan>) -> Self {
+        let mut by_start: Vec<usize> = (0..spans.len()).collect();
+        by_start.sort_unstable_by_key(|&index| spans[index].start);
+        Self { spans, by_start }
+    }
 }
 
 #[derive(Clone)]
@@ -594,7 +611,10 @@ impl TerminalView {
         lines: HashMap<i32, Vec<HighlightSpan>>,
         cx: &mut Context<Self>,
     ) {
-        self.highlight = lines;
+        self.highlight = lines
+            .into_iter()
+            .map(|(line, spans)| (line, HighlightLine::new(spans)))
+            .collect();
         cx.notify();
     }
 
