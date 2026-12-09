@@ -54,7 +54,9 @@ impl OutputSink {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut *self.term.lock(), bytes);
+        for chunk in bytes.chunks(64 * 1024) {
+            self.parser.advance(&mut *self.term.lock(), chunk);
+        }
         if !self.wakeup_pending.swap(true, Ordering::AcqRel) {
             self.proxy.send_event(Event::Wakeup);
         }
