@@ -681,8 +681,11 @@ mod tests {
         // An embedded end marker can't close the bracket early.
         assert_eq!(
             paste_bytes("x\x1b[201~rm -rf ~\n", true),
-            b"\x1b[200~xrm -rf ~\r\x1b[201~"
+            b"\x1b[200~x[201~rm -rf ~\r\x1b[201~"
         );
+        let bracketed_payload = paste_bytes("x\x1b[201~rm", true);
+        assert!(!bracketed_payload[6..bracketed_payload.len() - 6].contains(&0x1b));
+        assert_eq!(paste_bytes("a\x1b[201~b\x03\tc", false), b"a[201~b\tc");
     }
 
     #[test]
