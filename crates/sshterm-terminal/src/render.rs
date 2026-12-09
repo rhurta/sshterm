@@ -47,7 +47,7 @@ impl TerminalView {
         end_line: usize,
         // The link under the pointer: its cells are underlined.
         hovered_link: Option<&Hyperlink>,
-        highlight: &std::collections::HashMap<i32, Vec<super::HighlightSpan>>,
+        highlight: &std::collections::HashMap<i32, super::HighlightLine>,
         custom_colors: Option<(Rgba, Rgba)>,
     ) -> BufferSnapshot {
         let content = term.renderable_content();
@@ -70,6 +70,11 @@ impl TerminalView {
         for line_idx in clamped_start..clamped_end {
             let grid_line = Line(line_idx as i32 - history_size as i32);
             let spans = highlight.get(&grid_line.0);
+            let mut next_span = 0usize;
+            // The heap's highest original span index wins, matching the old
+            // reverse-vector search for overlapping rules. Expired lower
+            // priority spans are discarded lazily when they reach the top.
+            let mut active_spans = std::collections::BinaryHeap::<(usize, usize)>::new();
             let mut char_idx = 0usize;
             let mut runs: Vec<super::CellRender> = Vec::new();
             for col_idx in 0..cols {
@@ -87,13 +92,32 @@ impl TerminalView {
                 if hovered_link.is_some() && cell.hyperlink().as_ref() == hovered_link {
                     style |= Flags::UNDERLINE;
                 }
-                // Later rules win over earlier ones on overlapping ranges.
-                if let Some(span) = spans.and_then(|spans| {
-                    spans
-                        .iter()
-                        .rev()
-                        .find(|s| s.start <= char_idx && char_idx < s.end)
-                }) {
+                // Add spans whose start has been reached, then discard expired
+                // winners. This makes lookup O(log n) per cell instead of
+                // scanning every rule for every character.
+                if let Some(spans) = spans {
+                    while next_span < spans.by_start.len() {
+                        let index = spans.by_start[next_span];
+                        let span = &spans.spans[index];
+                        if span.start > char_idx {
+                            break;
+                        }
+                        if span.end > char_idx {
+                            active_spans.push((index, span.end));
+                        }
+                        next_span += 1;
+                    }
+                    while active_spans
+                        .peek()
+                        .is_some_and(|(_, end)| *end <= char_idx)
+                    {
+                        active_spans.pop();
+                    }
+                }
+                let active_span = active_spans
+                    .peek()
+                    .map(|(index, _)| &spans.expect("heap only populated for a line").spans[*index]);
+                if let Some(span) = active_span {
                     if let Some(color) = span.fg {
                         fg = color;
                     }
@@ -833,13 +857,13 @@ mod tests {
         let mut highlight = std::collections::HashMap::new();
         highlight.insert(
             0i32,
-            vec![crate::HighlightSpan {
+            crate::HighlightLine::new(vec![crate::HighlightSpan {
                 start: 5,
                 end: 13,
                 fg: Some(color),
                 bg: None,
                 bold: true,
-            }],
+            }]),
         );
         let snapshot = TerminalView::buffer_segments_for_term(
             &term,
