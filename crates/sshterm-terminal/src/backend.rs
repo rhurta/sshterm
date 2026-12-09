@@ -333,7 +333,7 @@ impl OutputSink {
     /// The session pump must service this deadline: unlike Alacritty's normal
     /// event loop, our custom byte pump does not have a poll timeout.
     pub fn sync_timeout(&self) -> Option<std::time::Instant> {
-        self.parser.sync_timeout().copied()
+        self.parser.sync_timeout().sync_timeout()
     }
 
     /// Release any buffered synchronized output after its deadline (or when
