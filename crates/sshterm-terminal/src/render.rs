@@ -797,7 +797,8 @@ mod tests {
             .map(|seg| seg.text.as_str())
             .collect::<String>();
 
-        let prefix: String = line.chars().take_while(|c| *c != 'r').collect();        assert!(!prefix.contains('\t'));
+        let prefix: String = line.chars().take_while(|c| *c != 'r').collect();
+        assert!(!prefix.contains('\t'));
         assert!(prefix.chars().all(|c| c == ' '));
         assert_eq!(prefix.len(), 8);
     }
