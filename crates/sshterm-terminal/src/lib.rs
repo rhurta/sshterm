@@ -168,7 +168,7 @@ pub struct TerminalView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WheelMode {
+pub(crate) enum WheelMode {
     Zoom,
     Scrollback,
     MouseReport,
