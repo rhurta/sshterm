@@ -410,16 +410,16 @@ Local modifications to vendored code are listed in the
   names intentionally stay in English, and the native tray menu picks up a
   language switch on the next launch. Terminal diagnostics now include typed size/layout metrics (terminal view, dock
   panel, workspace row) written only when sizes change; buffer-change and redraw
-  events remain. Vault lock and its keep-open options are implemented; manual
-  verification against live SSH is outstanding.
+  events remain. Vault lock and its keep-open options are live-verified (each
+  option alone, all on, and all off; kept tabs stay usable after unlock).
 - Workspace / connection management: import/export flows are implemented and
   manually verified, including JSON export → JSON import round-trips with folder
-  hierarchy, auth and duplicate policy. WSL distribution discovery/selection is
-  still open.
-- Tunnels / application shell: live SSH verification of independent tunnel
-  start/stop and confirmation of native window size/position persistence remain.
-  The separate-password scripts-library unlock path is implemented and awaits
-  live verification.
+  hierarchy, auth and duplicate policy. WSL distribution selection is
+  implemented and live-verified with a multi-distro machine.
+- Tunnels / application shell: independent tunnel start/stop is live-verified,
+  and the main window restores its last size/position/maximized state, clamped to
+  a connected display. The separate-password scripts-library unlock path is
+  live-verified too.
 - See the [Tauri parity checklist](./gpui-tauri-parity-checklist.md) for the
   complete pending list and agreed implementation order.
 - The old Svelte app's docs (`docs/*.md`, `.agents/skills/sshterm-ui-design`)

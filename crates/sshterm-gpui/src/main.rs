@@ -32,6 +32,7 @@ mod theme;
 #[cfg(windows)]
 mod tray;
 mod tunnel_manager;
+mod window_geometry;
 mod workspace;
 
 use std::sync::Arc;
@@ -87,6 +88,21 @@ fn main() {
                 ..TitleBar::title_bar_options()
             });
             options.window_min_size = Some(size(px(900.), px(560.)));
+            // Restore the last size/position, clamped to a connected display.
+            let displays: Vec<window_geometry::DisplayRect> = cx
+                .displays()
+                .iter()
+                .map(|display| {
+                    let bounds = display.bounds();
+                    window_geometry::DisplayRect {
+                        x: bounds.origin.x.as_f32(),
+                        y: bounds.origin.y.as_f32(),
+                        width: bounds.size.width.as_f32(),
+                        height: bounds.size.height.as_f32(),
+                    }
+                })
+                .collect();
+            options.window_bounds = window_geometry::restore(&config.window, &displays);
             options.window_background = match config.appearance.window_backdrop {
                 WindowBackdrop::Off => gpui_kit::WindowBackgroundAppearance::Opaque,
                 WindowBackdrop::Transparent => gpui_kit::WindowBackgroundAppearance::Transparent,
@@ -95,7 +111,15 @@ fn main() {
             let (main_window, workspace) = gpui_kit::open_window(options, cx, move |window, cx| {
                 #[cfg(windows)]
                 window.on_window_should_close(cx, |window, _cx| {
-                    if !Config::load(&paths::config_path())
+                    // Keep the last geometry even when the debounced save has
+                    // not fired yet (for example, resize then close at once).
+                    let mut saved = Config::load(&paths::config_path());
+                    let geometry = window_geometry::capture(window.window_bounds());
+                    if geometry.is_valid() && saved.window != geometry {
+                        saved.window = geometry;
+                        let _ = saved.save(&paths::config_path());
+                    }
+                    if !saved
                         .app_behavior
                         .close_to_tray
                     {

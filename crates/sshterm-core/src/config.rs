@@ -212,6 +212,49 @@ impl AppearanceSettings {
     }
 }
 
+/// Last known main-window geometry, restored on startup. Stored outside the
+/// vault so the window opens at the right place before unlocking. Zero width or
+/// height means "no saved geometry": the window opens centered at its default
+/// size instead.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// The window was maximized; `x`/`y`/`width`/`height` keep its restore bounds.
+    pub maximized: bool,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self { x: 0.0, y: 0.0, width: 0.0, height: 0.0, maximized: false }
+    }
+}
+
+impl WindowGeometry {
+    /// True once a real window size has been captured.
+    pub fn is_valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width >= 1.0
+            && self.height >= 1.0
+    }
+
+    /// Drop non-finite or degenerate values so a hand-edited config cannot
+    /// place the window off-screen or at zero size.
+    pub fn normalized(self) -> Self {
+        if self.is_valid() {
+            self
+        } else {
+            Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)] // missing fields take their default value
 pub struct Config {
@@ -234,6 +277,8 @@ pub struct Config {
     pub app_behavior: AppBehaviorSettings,
     /// Background image and transparency; stored outside the encrypted vault.
     pub appearance: AppearanceSettings,
+    /// Last main-window size and position; restored on startup.
+    pub window: WindowGeometry,
     /// Scripts library file (absolute, or relative to config/). Empty = `scripts.vault`.
     pub scripts_vault: String,
 }
@@ -251,6 +296,7 @@ impl Default for Config {
             workspace_panels: WorkspacePanelSettings::default(),
             app_behavior: AppBehaviorSettings::default(),
             appearance: AppearanceSettings::default(),
+            window: WindowGeometry::default(),
             scripts_vault: String::new(),
         }
     }
@@ -320,6 +366,23 @@ mod tests {
         assert_eq!(cfg.log_mode, LogMode::Screen);
         assert_eq!(cfg.app_behavior, AppBehaviorSettings::default());
         assert!(!dir.path().join("config.toml.tmp").exists());
+    }
+
+    #[test]
+    fn window_geometry_roundtrips_and_rejects_invalid_values() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let geometry = WindowGeometry { x: 120.0, y: 80.0, width: 1440.0, height: 900.0, maximized: true };
+        Config { window: geometry, ..Default::default() }.save(&path).unwrap();
+        assert_eq!(Config::load(&path).window, geometry);
+
+        // Missing section (older configs) keeps the centered default.
+        fs::write(&path, "language = \"en\"\n").unwrap();
+        assert_eq!(Config::load(&path).window, WindowGeometry::default());
+
+        let invalid = WindowGeometry { x: f32::NAN, y: 0.0, width: 0.0, height: -5.0, maximized: true };
+        assert_eq!(invalid.normalized(), WindowGeometry::default());
+        assert!(!WindowGeometry::default().is_valid());
     }
 
     #[test]

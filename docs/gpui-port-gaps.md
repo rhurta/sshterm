@@ -21,9 +21,9 @@ running build (see *How to verify*).
 
 ---
 
-## 1. High-priority items (1.1 implemented; live verification pending)
+## 1. High-priority items (1.1 verified live 2026-12)
 
-### 1.1 Vault lock action — implemented
+### 1.1 Vault lock action — verified live
 
 `Workspace::lock` is reachable from the title-bar **Lock** button, the Windows
 tray menu and `Ctrl+Alt+L`. It removes terminal/SFTP panels unless the matching
@@ -47,9 +47,12 @@ configs. `src-tauri/src/config.rs` carries the same fields for TOML parity, but
 the Tauri app still closes SFTP and its frontend tabs on lock — this behavior is
 GPUI-only for now.
 
-- [ ] Verify live: unlock → open a session, SFTP tab and tunnel → Lock with each
-      keep-open combination → confirm the surviving processes and that unlock
-      works without restart and without dropping kept tabs.
+- [x] Verified live with a terminal session, SFTP tab and `-L` tunnel: all off,
+      all on, and each option alone. All off closed both tabs and killed the
+      session/tunnel processes; each option kept exactly its own resource, and
+      unlock returned to the same process with kept tabs still usable. The
+      remaining pair combinations were skipped as redundant (`LockPlan` reads
+      the three flags independently).
 - [ ] Idle lock (ROADMAP M9) now builds on this action but is still unimplemented.
 
 Reference: Tauri title-bar Lock button, `src/lib/TitleBar.svelte:191`; lock flow
@@ -69,7 +72,12 @@ are saved with the tunnel and remain optional for existing vault entries.
 - [x] Show the running tunnel count in the GPUI title bar.
 - [x] Stop tunnel process trees on app exit and report stopped state after a
       process is taken by the stop path.
-- [ ] Verify local/reverse/SOCKS start and stop against live SSH servers.
+- [x] Verified live against a real server: one `ssh -N` process carried all
+      three forwards (`-L 127.0.0.1:8081`, `-R 127.0.0.1:8000`,
+      `-D 127.0.0.1:8888`); the local and SOCKS ports accepted TCP on the
+      client, the remote port listened on the server's loopback, and Stop
+      removed the process and closed all three ports. A second Start/Stop cycle
+      confirmed the connection restarts after being stopped.
 
 ### 1.3 Pane keyboard navigation — `P1` — ✅ done
 
@@ -151,7 +159,9 @@ status dot and the name (`terminal_panel.rs:222-252`), even though ROADMAP M5 sa
 
 - [x] Resolve the jump chain route per connection when opening a tab.
 - [x] Render a compact jump badge on the tab (`↗ hop +N` in accent color).
-- [ ] Verify with a saved 2-hop chain (badge renders only when hops exist).
+- [x] Verify with a saved 2-hop chain (badge renders only when hops exist).
+      Verified live 2026-12: 2-hop, 1-hop and direct connections, plus two tabs
+      side by side, all matched their routes.
 
 ---
 
@@ -186,7 +196,9 @@ remaining GPUI literals.
 - [ ] Rebuild the native tray menu when the language changes; the `tray-icon`
       menu is created once at startup, so a live switch only reaches it on the
       next launch.
-- [ ] Verify every screen after switching to Spanish and restarting.
+- [x] Verify every screen after switching to Spanish and restarting.
+      Verified live 2026-12: all checklist surfaces showed Spanish, the choice
+      persisted across a restart, and the tray menu was Spanish after relaunch.
 
 ### 2.2 Terminal diagnostics: buffer & redraw events — `P3`
 
@@ -207,7 +219,10 @@ and `terminal.csi.erase_display` from `TerminalPane.svelte:112-174`.
       from cell-metric mismatches.
 - [x] Deduplicate metric lines by size so screen refreshes do not rewrite the log.
 - [x] Update the Settings hint to match the new coverage.
-- [ ] Verify `logs/debug.log` content on connect / scroll / resize / erase.
+- [x] Verify `logs/debug.log` content on connect / scroll / resize / erase.
+      Verified live 2026-12 for connect, resize and metrics; scrolling and erase
+      stay silent until the buffer/erase variants above are added (not a test
+      failure).
 
 ### 2.3 Connection import / export — `P2`
 
@@ -238,7 +253,7 @@ highlights, colors); it deliberately does not carry the exporting machine's
 - [x] Verify both export formats, save-dialog cancellation, JSON round-trip,
       and that OpenSSH config contains no secrets.
 
-### 2.4 WSL distribution selection — `P3` — ✅ code done, live check pending
+### 2.4 WSL distribution selection — `P3` — ✅ done
 
 > **Done (Phase A).** `workspace.open_terminal` intercepts
 > `OpenRequest::Local(Wsl)`, runs `session::wsl_distros()` on the tokio runtime,
@@ -254,10 +269,13 @@ highlights, colors); it deliberately does not carry the exporting machine's
       (reuse `wsl_distros()`, handle no-distro and error states).
 - [x] Pass the chosen distro through `open_local` (`OpenRequest::WslDistro`).
 - [x] Keep the default-distro and drag-to-pane paths working.
-- [ ] Verify with multiple distros, a single distro, and WSL absent (needs a
-      multi-distro machine).
+- [x] Verify with multiple distros and the cancel path. Verified live 2026-12
+      with Ubuntu, docker-desktop and wsl-vpnkit installed: the picker listed
+      all three, Ubuntu opened as `wsl.exe -d Ubuntu`, and cancelling left the
+      app responsive. A single distro opens the default without a picker; the
+      WSL-absent error path needs a different machine (hardware limit).
 
-### 2.5 Scripts library with its own password — `P3`
+### 2.5 Scripts library with its own password — `P3` — ✅ done
 
 Implemented: the GPUI scripts dialog shows a masked password field and an
 **Unlock** button when `status == "needs_password"`, calls
@@ -265,19 +283,38 @@ Implemented: the GPUI scripts dialog shows a masked password field and an
 errors inline, and refreshes the console favorites on success. Tauri's
 equivalent is `src/lib/ScriptsDialog.svelte:340-373`.
 
-- [ ] Verify wrong password, cancel, vault lock, and relaunch against a real
-      scripts vault with its own password.
+To exercise it, the development `config/` folder needs a `scripts.vault` whose
+password differs from the connections vault: create one with
+`ScriptsVault::create` (for example through a throwaway example or test) and
+unlock the app with the regular master password. A missing or master-password
+library opens directly, so the prompt only appears for a separate-password file.
 
-### 2.6 Window size & position persistence — `P3` (scope decision needed)
+- [x] Verify wrong password, cancel, vault lock, and relaunch against a real
+      scripts vault with its own password. Verified live 2026-12 with a vault
+      protected by a different password: the dialog prompted for it, rejected a
+      wrong password inline, stayed open on cancel, unlocked with the correct
+      one (favorites refreshed), prompted again after a vault lock, and asked
+      again after relaunch.
 
-Tauri saves/restores physical geometry (`src-tauri/src/lib.rs:70-118`). GPUI's
-`Config` (`crates/sshterm-core/src/config.rs:184-206`) has no geometry fields and
-`main.rs` never restores.
+### 2.6 Window size & position persistence — `P3` — ✅ done
 
-- [ ] Decide whether native window geometry persistence is in scope for GPUI.
-- [ ] If yes: add non-secret config fields, restore on startup (clamped to the
-      visible desktop), save on move/resize.
-- [ ] Verify restore within desktop bounds and on multi-monitor setups.
+Tauri saves/restores physical geometry (`src-tauri/src/lib.rs:70-118`). GPUI now
+stores non-secret `[window]` fields (`x`, `y`, `width`, `height`, `maximized`) in
+`crates/sshterm-core/src/config.rs`. `window_geometry.rs` restores them clamped
+to a connected display (nearest display when the original monitor is gone) and
+captures changes on move/resize/maximize, debounced by 500 ms; closing the window
+also saves immediately. `src-tauri/src/config.rs` mirrors the section so a Tauri
+save keeps it.
+
+- [x] Decide whether native window geometry persistence is in scope for GPUI:
+      yes (requested 2026-12).
+- [x] Add non-secret config fields, restore on startup (clamped to the visible
+      desktop), save on move/resize.
+- [x] Verify restore within desktop bounds and on multi-monitor setups. Verified
+      live: a saved 1100×700 at (300,200) reopened with an identical client rect,
+      an oversized/off-screen rect was clamped to the saved monitor, maximize
+      round-tripped (`maximized = true` plus restore bounds → window opened
+      maximized), and unplugged-display fallback is unit-tested.
 
 ---
 
@@ -324,12 +361,15 @@ Not Tauri parity — they are still-open roadmap work.
 4. **Per-tab protection toggle (1.4)** and **tab context menu (1.5)**.
 5. **Import/export (2.3)** and **WSL picker (2.4)** — core is already done.
 6. **Localization (2.1)** and **diagnostic coverage (2.2)**.
-7. **Window geometry (2.6)** — after a scope decision.
+7. **Window geometry (2.6)** — done.
 8. **M9/M10 items (section 4)** as the roadmap dictates.
 
 ---
 
 ## 6. How to verify
+
+See [`gpui-manual-verification.md`](./gpui-manual-verification.md) for the
+remaining live checks and their expected results.
 
 - Build and run: `cargo run -p sshterm-gpui`; tests `cargo test --workspace --locked`;
   release `cargo build --workspace --locked --release`.

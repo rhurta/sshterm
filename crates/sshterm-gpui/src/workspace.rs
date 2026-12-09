@@ -3,6 +3,7 @@
 //! runtime; the UI thread only renders and routes input.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,8 +20,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement as _,
-    Render, Rgba, SharedString, Styled, StyledImage as _, Subscription, WeakEntity, Window, canvas,
-    div, img, px,
+    Render, Rgba, SharedString, Styled, StyledImage as _, Subscription, Task, WeakEntity, Window,
+    canvas, div, img, px,
 };
 use sshterm_core::config::{AppBehaviorSettings, AppTheme, Config, WindowBackdrop};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
@@ -47,6 +48,7 @@ use crate::terminal_panel::{EmptyPanel, TerminalPanel};
 use crate::terminal_session::{SessionIo, pump};
 use crate::theme::{self, terminal_theme};
 use crate::tunnel_manager;
+use crate::window_geometry;
 
 gpui_kit::actions!(
     sshterm,
@@ -167,6 +169,8 @@ pub struct Workspace {
     pending_closes: Vec<Entity<TerminalPanel>>,
     pending_drop: Option<(OpenRequest, DropTarget)>,
     welcome_visibility_pending: bool,
+    /// Debounced write of the last window size/position.
+    geometry_save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -297,6 +301,14 @@ fn layout_bounds_canvas(source: &'static str) -> AnyElement {
     .into_any_element()
 }
 
+/// Persist the last window geometry even when the debounced save has not fired
+/// yet (for example, resize and quit within 500 ms).
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = self.config.save(&paths::config_path());
+    }
+}
+
 impl Workspace {
     pub fn active_backdrop(&self) -> WindowBackdrop {
         self.active_backdrop
@@ -351,6 +363,7 @@ impl Workspace {
             pending_closes: Vec::new(),
             pending_drop: None,
             welcome_visibility_pending: false,
+            geometry_save_task: None,
             _subscriptions: Vec::new(),
         };
         cx.bind_keys([
@@ -432,6 +445,22 @@ impl Workspace {
                 {
                     cx.stop_propagation();
                 }
+            }));
+        // Persist the last size/position, debounced so dragging or resizing does
+        // not rewrite config.toml on every frame.
+        this._subscriptions
+            .push(cx.observe_window_bounds(window, |this, window, cx| {
+                let geometry = window_geometry::capture(window.window_bounds());
+                if !geometry.is_valid() || this.config.window == geometry {
+                    return;
+                }
+                this.config.window = geometry;
+                this.geometry_save_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    let _ = this.update(cx, |this, _cx| this.save_config());
+                }));
             }));
         this.subscribe_lock_screen(&lock_screen, cx);
         this

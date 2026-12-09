@@ -212,6 +212,43 @@ impl AppearanceSettings {
     }
 }
 
+/// Last known GPUI main-window geometry, mirrored here so a Tauri save keeps the
+/// section. The Tauri shell persists its own window state; GPUI reads this one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// The window was maximized; the bounds above keep its restore geometry.
+    pub maximized: bool,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self { x: 0.0, y: 0.0, width: 0.0, height: 0.0, maximized: false }
+    }
+}
+
+impl WindowGeometry {
+    /// True once a real window size has been captured.
+    pub fn is_valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width >= 1.0
+            && self.height >= 1.0
+    }
+
+    /// Drop non-finite or degenerate values so a hand-edited config cannot
+    /// place the window off-screen or at zero size.
+    pub fn normalized(self) -> Self {
+        if self.is_valid() { self } else { Self::default() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)] // missing fields take their default value
 pub struct Config {
@@ -234,6 +271,8 @@ pub struct Config {
     pub app_behavior: AppBehaviorSettings,
     /// Background image and transparency; stored outside the encrypted vault.
     pub appearance: AppearanceSettings,
+    /// Last GPUI main-window size and position; kept so a Tauri save does not drop it.
+    pub window: WindowGeometry,
     /// Scripts library file (absolute, or relative to config/). Empty = `scripts.vault`.
     pub scripts_vault: String,
 }
@@ -251,6 +290,7 @@ impl Default for Config {
             workspace_panels: WorkspacePanelSettings::default(),
             app_behavior: AppBehaviorSettings::default(),
             appearance: AppearanceSettings::default(),
+            window: WindowGeometry::default(),
             scripts_vault: String::new(),
         }
     }

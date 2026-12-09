@@ -18,7 +18,8 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   confirmation use a translator hook from `sshterm-terminal`; Import, Export and
   Tunnel Manager dialogs are localized too. Theme names intentionally stay in
   English, and the native tray menu picks up a language switch on the next
-  launch.
+  launch. Live-verified 2026-12: every screen checked in Spanish, the choice
+  survived a restart and the tray menu came up in Spanish.
 - [x] Render the configured background image in the GPUI shell and apply
   interface and terminal opacity over it.
 - [x] Apply the configured window backdrop (off, transparent, or Windows 11
@@ -34,13 +35,15 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   buffer, and redraw events. Session start/end, PTY resize request/result,
   terminal metrics and layout bounds are logged when enabled, and metric lines
   are deduplicated by size so refreshes do not rewrite `debug.log`. Terminal
-  text and IDs are excluded. Size/layout metric logging is manually verified;
-  buffer-change and redraw events remain.
+  text and IDs are excluded. Size/layout metric logging is manually verified
+  for connect and resize; buffer-change and redraw events remain.
 - [x] Lock the vault from the title bar, tray menu or `Ctrl+Alt+L`. On lock, stop
   independent tunnels unless the inverse "Keep independent tunnels running when
   locking the vault" option is set; drop the vault and scripts library; show the
   lock screen again without rebuilding kept tabs. GPUI also offers opt-ins to
   keep terminal and SFTP sessions open; the Tauri app still closes both.
+  Live-verified with a session, SFTP tab and tunnel: all off, all on, and each
+  option alone; kept tabs remain usable after unlock.
 - [x] Port the global highlight-rule tester. It lists available rule sets,
   tests sample text, and reports invalid rule sets; rule editing remains
   through the portable TOML files.
@@ -75,8 +78,12 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
   and OpenSSH config (without passwords or private-key contents), using native
   file choosers. Manually verified, including JSON round-trips; see the test plan
   and `gpui-port-gaps.md` §2.3.
-- [ ] Add WSL distribution discovery and selection; GPUI currently opens the
-  default WSL distribution.
+- [x] Add WSL distribution discovery and selection. Opening a WSL row asks
+  which distribution to use when more than one is installed and threads the
+  choice into `open_local`; a single distro or a discovery error opens the
+  default. Live-verified 2026-12 with three distros (picker, Ubuntu selection,
+  cancel) and the drag-to-pane default path; the single-distro and WSL-absent
+  paths need different hardware.
 
 ## Tunnels and application shell
 
@@ -88,29 +95,36 @@ incomplete in the GPUI rewrite. Items are based on the current Svelte UI under
 - [x] Show live tunnel status in the title bar and expose the tunnel manager
   from the shell.
 - [x] Verify local, reverse and SOCKS tunnel start/stop against live SSH servers.
-- [ ] Persist and restore native window size and position if this remains part
-  of the Tauri experience; confirm desired GPUI behavior before implementation.
+  Verified: `-L`/`-D` accepted TCP on the client, `-R` listened on the server,
+  and a stop closed all three ports and the process; restart after stop works.
+- [x] Persist and restore native window size and position. GPUI stores
+  `[window]` geometry in `config.toml`, restores it clamped to a connected
+  display, saves on move/resize/maximize (debounced) and on close, and keeps the
+  maximized state. Verified live: exact client-rect restore, off-screen clamping,
+  and maximize round-trip.
 
 ## Scripts and secondary workflows
 
 - [x] Unlock a scripts library protected by a different password: the GPUI
   dialog offers a masked password field and surfaces wrong-password errors.
-  Live verification with a separate-password vault is still pending.
+  Live-verified 2026-12 (wrong password, empty password, cancel, unlock,
+  favorites refresh, prompt after vault lock and after relaunch).
 
 ## Agreed implementation order
 
-1. **Finish settings gaps:** add English/Spanish localization and complete
-   terminal diagnostic coverage. Vault locking and stop-on-lock are implemented;
-   verify the keep-open combinations against live sessions.
+1. **Finish settings gaps:** English/Spanish localization is done and
+   live-verified; terminal diagnostic coverage is done except buffer-change and
+   redraw events. Vault locking and stop-on-lock are implemented and
+   live-verified.
 2. **Apply connection colors:** show identity colors beside tabs and in
    terminal backgrounds, with readable contrast and correct opacity behavior.
 3. **Workspace and connection management:** add the selected-connection
-   properties pane; import/export flows are implemented, with manual parity
-   verification remaining; add WSL distribution selection.
+   properties pane; import/export flows are implemented and manually verified;
+   WSL distribution selection is implemented and live-verified.
 
-Independent tunnel management and title-bar status are implemented; live SSH
-verification remains open. Confirm whether native window size/position
-persistence is required.
+Independent tunnel management and title-bar status are implemented and
+live-verified. Native window size/position persistence is implemented and
+live-verified.
 
 ## Settings already working in GPUI
 
