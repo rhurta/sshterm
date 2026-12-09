@@ -252,6 +252,33 @@ mod log_capture_tests {
     }
 
     #[test]
+    fn synchronized_updates_expose_a_deadline_and_can_be_flushed() {
+        let (tx, _rx) = mpsc::unbounded();
+        let proxy = TerminalEventProxy { tx };
+        let term = Arc::new(FairMutex::new(Term::new(
+            Config::default(),
+            &SimpleDimensions::new(8, 2),
+            proxy.clone(),
+        )));
+        let cache = Arc::new(AtomicU32::new(term.lock().mode().bits()));
+        let mut sink = OutputSink::new(
+            term,
+            proxy,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(PlainTextCapture::default())),
+            cache,
+        );
+
+        // DCS = 1 s ST starts a synchronized update. Subsequent output is
+        // buffered by Alacritty until DCS = 2 s ST or stop_sync is called.
+        sink.feed(b"\\x1bP=1s\\x1b\\\\buffered output");
+        assert!(sink.sync_timeout().is_some());
+
+        sink.stop_sync();
+        assert!(sink.sync_timeout().is_none());
+    }
+
+    #[test]
     fn preserves_final_unterminated_line() {
         let mut capture = PlainTextCapture::default();
         capture.feed(b"partial");
@@ -298,6 +325,28 @@ impl OutputSink {
             // cached snapshot cannot lag behind a completed parser update.
             self.mode_cache.store(term.mode().bits(), Ordering::Release);
         }
+        self.wake_view();
+    }
+
+    /// Deadline for an in-progress synchronized update, if one is pending.
+    ///
+    /// The session pump must service this deadline: unlike Alacritty's normal
+    /// event loop, our custom byte pump does not have a poll timeout.
+    pub fn sync_timeout(&self) -> Option<std::time::Instant> {
+        self.parser.sync_timeout().copied()
+    }
+
+    /// Release any buffered synchronized output after its deadline (or when
+    /// the session closes), then publish the resulting terminal state.
+    pub fn stop_sync(&mut self) {
+        let mut term = self.term.lock();
+        self.parser.stop_sync(&mut *term);
+        self.mode_cache.store(term.mode().bits(), Ordering::Release);
+        drop(term);
+        self.wake_view();
+    }
+
+    fn wake_view(&self) {
         if !self.wakeup_pending.swap(true, Ordering::AcqRel) {
             self.proxy.send_event(Event::Wakeup);
         }
