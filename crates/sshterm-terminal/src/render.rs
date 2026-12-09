@@ -65,6 +65,7 @@ impl TerminalView {
         let history_size = total_lines.saturating_sub(screen_lines);
         let cols = grid_ref.columns();
         let mut cursor_position = None;
+        let mut cursor_cells = 1;
 
         let mut segments = Vec::with_capacity(clamped_end - clamped_start);
         for line_idx in clamped_start..clamped_end {
@@ -129,6 +130,7 @@ impl TerminalView {
                     }
                 }
                 if is_cursor {
+                    cursor_cells = if wide { 2 } else { 1 };
                     cursor_position = Some(super::CellPosition {
                         line: line_idx,
                         column: col_idx,
@@ -178,6 +180,7 @@ impl TerminalView {
             start_line: clamped_start,
             cursor_shape: cursor.shape,
             cursor_position,
+            cursor_cells,
         }
     }
 }
@@ -296,11 +299,16 @@ impl Render for TerminalView {
         };
         self.hovered_link = hovered_link.clone();
         let palette = buffer.palette;
-        let cursor_shape = buffer.cursor_shape;
-        let block_cursor = matches!(
-            cursor_shape,
-            ansi::CursorShape::Block | ansi::CursorShape::HollowBlock
-        );
+        let terminal_focused = window
+            .focused(cx)
+            .is_some_and(|focused| focused.contains(&self.focus_handle, window));
+        let cursor_shape = if !terminal_focused && buffer.cursor_shape != ansi::CursorShape::Hidden {
+            ansi::CursorShape::HollowBlock
+        } else {
+            buffer.cursor_shape
+        };
+        let block_cursor = cursor_shape == ansi::CursorShape::Block;
+        let hollow_cursor = cursor_shape == ansi::CursorShape::HollowBlock;
         let cursor_position = buffer.cursor_position.filter(|_| self.cursor_visible);
         let cell_height = self.cell_height;
         let mut terminal_background = self
@@ -387,16 +395,33 @@ impl Render for TerminalView {
                     .child(seg.text)
             }));
 
+            // Hollow block cursors are outlined so the character remains legible.
+            if hollow_cursor && self.cursor_visible {
+                if let Some(pos) = cursor_position.filter(|pos| pos.line == line) {
+                    line_row = line_row.child(
+                        div()
+                            .absolute()
+                            .left(px(pos.column as f32 * self.cell_width))
+                            .top_0()
+                            .w(px(buffer.cursor_cells as f32 * self.cell_width))
+                            .h(px(cell_height))
+                            .border_1()
+                            .border_color(palette.cursor_bg()),
+                    );
+                }
+            }
+
             // Thin cursors are drawn on top of the glyphs.
             if let Some(pos) = cursor_position.filter(|pos| pos.line == line) {
                 let left = pos.column as f32 * self.cell_width;
+                let cursor_width = buffer.cursor_cells as f32 * self.cell_width;
                 let bar = match cursor_shape {
                     ansi::CursorShape::Beam => {
                         Some((left, 0.0, (self.cell_width * 0.15).max(2.0), cell_height))
                     }
                     ansi::CursorShape::Underline => {
                         let height = (cell_height * 0.15).clamp(1.0, 3.0);
-                        Some((left, cell_height - height, self.cell_width, height))
+                        Some((left, cell_height - height, cursor_width, height))
                     }
                     _ => None,
                 };
