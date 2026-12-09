@@ -25,6 +25,7 @@ use alacritty_terminal::{
     vte::ansi,
 };
 pub use backend::{OutputSink, TerminalIo};
+use backend::PlainTextCapture;
 pub use colors::{theme_background, theme_border, theme_foreground};
 pub use context::ProcessContext;
 use futures::{StreamExt, channel::mpsc};
@@ -148,7 +149,7 @@ pub struct TerminalView {
     context_link: Option<alacritty_terminal::term::cell::Hyperlink>,
     /// Host-supplied highlight decorations, keyed by alacritty grid line.
     highlight: HashMap<i32, Vec<HighlightSpan>>,
-    screen_log: ScreenLogCapture,
+    log_capture: Arc<std::sync::Mutex<PlainTextCapture>>,
     /// Remote OSC 52 clipboard writes are opt-in for each terminal session.
     allow_remote_clipboard: bool,
     wakeup_pending: Arc<std::sync::atomic::AtomicBool>,
@@ -216,72 +217,6 @@ pub(crate) struct BufferSnapshot {
 pub(crate) struct CellPosition {
     line: usize,
     column: usize,
-}
-
-#[derive(Default)]
-struct ScreenLogCapture {
-    next_line: usize,
-    has_output: bool,
-    last_was_blank: bool,
-}
-
-impl ScreenLogCapture {
-    fn capture<T>(&mut self, term: &Term<T>, final_chunk: bool) -> String {
-        if term.mode().contains(TermMode::ALT_SCREEN) && !final_chunk {
-            return String::new();
-        }
-
-        let grid = term.grid();
-        let total_lines = grid.total_lines();
-        let history = total_lines.saturating_sub(grid.screen_lines());
-        let cursor_line =
-            (history as i32 + grid.cursor.point.line.0).clamp(0, total_lines as i32) as usize;
-        let end = if final_chunk {
-            cursor_line.saturating_add(1).min(total_lines)
-        } else {
-            cursor_line.min(total_lines)
-        };
-        if self.next_line > end {
-            self.next_line = end;
-        }
-
-        let mut lines = Vec::new();
-        for line_index in self.next_line..end {
-            let grid_line = alacritty_terminal::index::Line(line_index as i32 - history as i32);
-            let mut line = String::with_capacity(grid.columns());
-            for column in 0..grid.columns() {
-                let cell = &grid[grid_line][alacritty_terminal::index::Column(column)];
-                if cell
-                    .flags
-                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
-                {
-                    continue;
-                }
-                line.push(if cell.c == '\t' { ' ' } else { cell.c });
-                if let Some(extra) = cell.zerowidth() {
-                    line.extend(extra.iter());
-                }
-            }
-            let line = line.trim_end().to_string();
-            if line.is_empty() {
-                if self.has_output && !self.last_was_blank {
-                    lines.push(String::new());
-                    self.last_was_blank = true;
-                }
-            } else {
-                lines.push(line);
-                self.has_output = true;
-                self.last_was_blank = false;
-            }
-        }
-        self.next_line = end;
-
-        if lines.is_empty() {
-            String::new()
-        } else {
-            lines.join("\n") + "\n"
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -369,11 +304,7 @@ impl TerminalView {
             hovered_link: None,
             context_link: None,
             highlight: HashMap::new(),
-            screen_log: ScreenLogCapture {
-                next_line: 0,
-                has_output: false,
-                last_was_blank: false,
-            },
+            log_capture: Arc::new(std::sync::Mutex::new(PlainTextCapture::default())),
             allow_remote_clipboard: false,
             wakeup_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
@@ -448,7 +379,8 @@ impl TerminalView {
             Event::Wakeup => {
                 self.wakeup_pending.store(false, std::sync::atomic::Ordering::Release);
                 self.cursor_visible = true;
-                let text = self.capture_screen_log(false);
+                let text = self.log_capture.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()).drain(false);
                 if !text.is_empty() {
                     if let Some(io) = &self.io {
                         io.log_text(&text);
@@ -457,7 +389,8 @@ impl TerminalView {
             }
             // The shell exited (the PTY thread has stopped).
             Event::Exit => {
-                let text = self.capture_screen_log(true);
+                let text = self.log_capture.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()).drain(true);
                 if let Some(io) = &self.io {
                     io.finish_log(&text);
                 }
@@ -502,10 +435,6 @@ impl TerminalView {
             _ => {}
         }
         cx.notify();
-    }
-
-    fn capture_screen_log(&mut self, final_chunk: bool) -> String {
-        self.screen_log.capture(&self.term.lock(), final_chunk)
     }
 
     fn ring_bell(&mut self, cx: &mut Context<Self>) {
@@ -615,7 +544,7 @@ impl TerminalView {
     /// The output side of the session: feed transport bytes into it from a
     /// background thread; call `exit` when the session ends.
     pub fn output_sink(&self) -> OutputSink {
-        OutputSink::new(self.term.clone(), self.event_proxy.clone(), self.wakeup_pending.clone())
+        OutputSink::new(self.term.clone(), self.event_proxy.clone(), self.wakeup_pending.clone(), self.log_capture.clone())
     }
 
     /// Attach session I/O after construction (the tab exists before the
@@ -1006,27 +935,6 @@ mod tests {
         assert_eq!(first_visible(&term), vec!["5", "6", "7", "8"]);
         term.scroll_display(Scroll::Bottom);
         assert_eq!(first_visible(&term), vec!["9", "10", "11", ""]);
-    }
-
-    #[test]
-    fn rendered_screen_log_captures_completed_lines() {
-        let (tx, _rx) = mpsc::unbounded();
-        let mut term = Term::new(
-            Config::default(),
-            &SimpleDimensions::new(20, 4),
-            TerminalEventProxy { tx },
-        );
-        ansi::Processor::<ansi::StdSyncHandler>::new().advance(&mut term, b"PS> echo ok\r\nok\r\n");
-
-        let mut capture = ScreenLogCapture::default();
-        let output = capture.capture(&term, false);
-
-        assert_eq!(output, "PS> echo ok\nok\n");
-        assert_eq!(capture.capture(&term, false), "");
-
-        ansi::Processor::<ansi::StdSyncHandler>::new().advance(&mut term, b"partial");
-        assert_eq!(capture.capture(&term, false), "");
-        assert_eq!(capture.capture(&term, true), "partial\n");
     }
 
     #[test]
