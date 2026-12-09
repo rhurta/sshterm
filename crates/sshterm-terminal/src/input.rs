@@ -6,6 +6,7 @@ use alacritty_terminal::{
     term::TermMode,
 };
 use gpui_kit::component::{ActiveTheme, WindowExt as _};
+use gpui_kit::Focusable;
 use std::time::Duration;
 use gpui_kit::{
     ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,

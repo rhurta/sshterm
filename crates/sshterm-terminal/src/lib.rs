@@ -317,15 +317,13 @@ impl TerminalView {
             |view, state, event, _window, cx| match event {
                 InputEvent::Change => {
                     let query = state.read(cx).value().to_string();
-                    view.update(cx, |view, cx| view.set_search_query(query, cx)).ok();
+                    view.set_search_query(query, cx);
                 }
-                InputEvent::PressEnter { secondary } => {
-                    view.update(cx, |view, cx| {
-                        view.find_search_match(
-                            if *secondary { Direction::Left } else { Direction::Right },
-                            cx,
-                        );
-                    }).ok();
+                InputEvent::PressEnter { shift, .. } => {
+                    view.find_search_match(
+                        if *shift { Direction::Left } else { Direction::Right },
+                        cx,
+                    );
                 }
                 InputEvent::Focus | InputEvent::Blur => {}
             },

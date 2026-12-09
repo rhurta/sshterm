@@ -13,7 +13,7 @@ use alacritty_terminal::{
     vte::ansi,
 };
 use gpui_kit::component::{
-    ActiveTheme, h_flex,
+    ActiveTheme, Sizable, h_flex,
     kbd::Kbd,
     menu::{ContextMenuExt, PopupMenuItem},
     v_flex,
