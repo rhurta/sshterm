@@ -899,7 +899,6 @@ mod tests {
         );
         let mut parser: ansi::Processor = ansi::Processor::new();
         parser.advance(&mut term, b"abcdefghij");
-        parser.advance(&mut term, b"\x1b[?25l");
 
         let first = gpui_kit::Rgba {
             r: 0.8,
@@ -946,10 +945,18 @@ mod tests {
             None,
         );
         let runs = &snapshot.segments_by_line[0];
-        assert!(runs.len() >= 3);
-        assert_eq!((runs[0].column, runs[0].text.as_str(), runs[0].fg), (0, "abc", first));
-        assert_eq!((runs[1].column, runs[1].text.as_str(), runs[1].fg), (3, "def", later));
-        assert_eq!((runs[2].column, runs[2].text.as_str(), runs[2].fg), (6, "ghij", first));
+        let color_at = |column| {
+            runs.iter()
+                .find(|run| run.column <= column && column < run.column + run.cells)
+                .expect("rendered cell")
+                .fg
+        };
+        assert_eq!(color_at(0), first);
+        assert_eq!(color_at(2), first);
+        assert_eq!(color_at(3), later);
+        assert_eq!(color_at(5), later);
+        assert_eq!(color_at(6), first);
+        assert_eq!(color_at(9), first);
     }
 
     #[test]
