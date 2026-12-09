@@ -381,9 +381,15 @@ impl Render for TerminalView {
                             });
                             let w = weak.clone();
                             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                                if phase.capture() && event.button == MouseButton::Left {
+                                if phase.capture() {
                                     let _ = w.update(cx, |view, cx| {
-                                        if view.is_selecting || view.scrollbar_drag_grab.is_some() {
+                                        // A reported terminal mouse button must be
+                                        // released even when mouse-up lands outside
+                                        // the terminal's element hitbox.
+                                        view.report_mouse_up(event, window, cx);
+                                        if event.button == MouseButton::Left
+                                            && (view.is_selecting || view.scrollbar_drag_grab.is_some())
+                                        {
                                             view.handle_mouse_up(event, window, cx);
                                         }
                                     });
