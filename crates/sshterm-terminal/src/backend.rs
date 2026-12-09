@@ -271,7 +271,7 @@ mod log_capture_tests {
 
         // DCS = 1 s ST starts a synchronized update. Subsequent output is
         // buffered by Alacritty until DCS = 2 s ST or stop_sync is called.
-        sink.feed(b"\\x1bP=1s\\x1b\\\\buffered output");
+        sink.feed(b"\x1bP=1s\x1b\\buffered output");
         assert!(sink.sync_timeout().is_some());
 
         sink.stop_sync();
