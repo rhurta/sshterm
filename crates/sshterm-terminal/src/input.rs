@@ -6,6 +6,7 @@ use alacritty_terminal::{
     term::TermMode,
 };
 use gpui_kit::component::{ActiveTheme, WindowExt as _};
+use std::time::Duration;
 use gpui_kit::{
     ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window,
@@ -171,9 +172,71 @@ impl TerminalView {
             }
             drop(term);
             self.is_selecting = true;
+            self.selection_drag_position = Some(event.position);
+            // Keep auto-scrolling while the pointer is held at an edge, even
+            // when the platform stops sending mouse-move events.
+            cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                    let active = view
+                        .update(cx, |view, cx| {
+                            if !view.is_selecting {
+                                return false;
+                            }
+                            if let Some(position) = view.selection_drag_position {
+                                view.update_selection_drag_at(position, cx);
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !active {
+                        break;
+                    }
+                }
+            })
+            .detach();
             cx.notify();
         }
         cx.stop_propagation();
+    }
+
+    /// Scroll and extend the active selection at the last pointer position.
+    /// Called by mouse-move events and by the drag auto-scroll timer.
+    fn update_selection_drag_at(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(bounds) = self.last_bounds {
+            let y: f32 = (position.y - bounds.origin.y).into();
+            let height: f32 = bounds.size.height.into();
+            const EDGE: f32 = 18.0;
+            let (direction, edge_distance) = if y < EDGE {
+                (Some(1), EDGE - y)
+            } else if y > height - EDGE {
+                (Some(-1), y - (height - EDGE))
+            } else {
+                (None, 0.0)
+            };
+            if let Some(direction) = direction {
+                // Accelerate as the pointer moves farther into or beyond the
+                // edge zone: 3 lines at the inner edge, about 8 at the view
+                // boundary, and up to 20 when dragging well outside it.
+                let lines = (3 + (edge_distance / 4.0).ceil() as i32).clamp(3, 20);
+                self.scroll(Scroll::Delta(direction * lines), cx);
+            }
+        }
+
+        // Resolve the grid point after scrolling so the endpoint follows the
+        // newly exposed rows rather than the previous viewport.
+        if let Some((point, side)) = self.grid_point(position) {
+            if let Some(selection) = self.term.lock().selection.as_mut() {
+                selection.update(point, side);
+                cx.notify();
+            }
+        }
     }
 
     pub(crate) fn handle_mouse_move(
@@ -201,40 +264,11 @@ impl TerminalView {
         // outside the window), where its mouse up never reached us.
         if event.pressed_button != Some(MouseButton::Left) {
             self.is_selecting = false;
+            self.selection_drag_position = None;
             return;
         }
-        // Dragging a selection to the top or bottom edge should scroll the
-        // scrollback, just like native terminal widgets. Use the edge zone
-        // rather than requiring the pointer to leave the view: GPUI continues
-        // delivering mouse-move events while the left button is held.
-        if let Some(bounds) = self.last_bounds {
-            let y: f32 = (event.position.y - bounds.origin.y).into();
-            let height: f32 = bounds.size.height.into();
-            const EDGE: f32 = 18.0;
-            let (direction, edge_distance) = if y < EDGE {
-                (Some(1), EDGE - y)
-            } else if y > height - EDGE {
-                (Some(-1), y - (height - EDGE))
-            } else {
-                (None, 0.0)
-            };
-            if let Some(direction) = direction {
-                // Accelerate as the pointer moves farther into or beyond the
-                // edge zone: 3 lines at the inner edge, about 8 at the view
-                // boundary, and up to 20 when dragging well outside it.
-                let lines = (3 + (edge_distance / 4.0).ceil() as i32).clamp(3, 20);
-                self.scroll(Scroll::Delta(direction * lines), cx);
-            }
-        }
-
-        // Resolve the grid point after scrolling so the selection endpoint
-        // tracks the newly exposed rows, not the previous viewport.
-        if let Some((point, side)) = self.grid_point(event.position) {
-            if let Some(selection) = self.term.lock().selection.as_mut() {
-                selection.update(point, side);
-                cx.notify();
-            }
-        }
+        self.selection_drag_position = Some(event.position);
+        self.update_selection_drag_at(event.position, cx);
         cx.stop_propagation();
     }
 
@@ -257,6 +291,7 @@ impl TerminalView {
             return;
         }
         self.is_selecting = false;
+        self.selection_drag_position = None;
         // A plain click (no drag) leaves an empty selection: drop it.
         let mut term = self.term.lock();
         if term.selection.as_ref().is_some_and(|s| s.is_empty()) {
