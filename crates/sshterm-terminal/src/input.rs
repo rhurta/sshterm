@@ -506,7 +506,11 @@ fn keystroke_to_bytes(
             _ => return None,
         }
     } else if mods.alt && keystroke.key.chars().count() == 1 {
-        keystroke.key.clone().into_bytes()
+        if mods.shift {
+            keystroke.key.to_uppercase().into_bytes()
+        } else {
+            keystroke.key.clone().into_bytes()
+        }
     } else {
         match keystroke.key.as_str() {
             "enter" => b"\r".to_vec(),
