@@ -495,7 +495,7 @@ impl TerminalView {
             }
         } else {
             // Keep the cursor steady and visible whenever blinking is paused.
-            self.cursor_blink_task.take();
+            drop(self.cursor_blink_task.take());
             if !self.cursor_visible {
                 self.cursor_visible = true;
                 cx.notify();
