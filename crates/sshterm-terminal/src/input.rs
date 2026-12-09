@@ -472,6 +472,10 @@ fn keystroke_to_bytes(
     prefer_character_input: bool,
 ) -> Option<Vec<u8>> {
     let mods = &keystroke.modifiers;
+    // Leave application-level tab-switch chords to the host window.
+    if keystroke.key == "tab" && (mods.control || mods.alt) {
+        return None;
+    }
     // Windows reports AltGr as Ctrl+Alt and flags the keystroke as character
     // input. The layout's character has to reach the PTY verbatim: on a Spanish
     // layout Ctrl+Alt+2 is '@', not the NUL that Ctrl+2 encodes.
@@ -699,6 +703,15 @@ mod tests {
 
     fn bytes(keys: &'static str, app_cursor: bool) -> Option<Vec<u8>> {
         keystroke_to_bytes(&Keystroke::parse(keys).unwrap(), app_cursor, false)
+    }
+
+    #[test]
+    fn modified_tab_chords_are_left_to_the_host() {
+        assert_eq!(bytes("ctrl-tab", false), None);
+        assert_eq!(bytes("ctrl-shift-tab", false), None);
+        assert_eq!(bytes("alt-tab", false), None);
+        assert_eq!(bytes("shift-tab", false), Some(b"\\x1b[Z".to_vec()));
+        assert_eq!(bytes("tab", false), Some(b"\\t".to_vec()));
     }
 
     #[test]
