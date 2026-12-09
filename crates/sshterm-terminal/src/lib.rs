@@ -677,7 +677,9 @@ impl TerminalView {
         let width: f32 = bounds.size.width.into();
         let height: f32 = bounds.size.height.into();
 
-        let cols = (width / self.cell_width).floor().max(1.0) as usize;
+        // Reserve the scrollbar strip so its overlay never hides the final text column.
+        let scrollbar_width = if self.settings.scrollbar == ScrollbarVisibility::Never { 0.0 } else { 10.0 };
+        let cols = ((width - scrollbar_width).max(0.0) / self.cell_width).floor().max(1.0) as usize;
         let rows = (height / self.cell_height).floor().max(1.0) as usize;
 
         // Log before the early return: an unchanged row count is still useful
