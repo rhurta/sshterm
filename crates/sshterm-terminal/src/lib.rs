@@ -95,6 +95,8 @@ pub struct TerminalView {
     /// Shared with the output pump, which parses session bytes into it (see
     /// `backend.rs`). Lock once per operation: `FairMutex` isn't reentrant.
     term: Arc<FairMutex<Term<TerminalEventProxy>>>,
+    /// Lock-free snapshot of terminal modes for latency-sensitive input handling.
+    mode_cache: Arc<std::sync::atomic::AtomicU32>,
     /// `None` while no session is attached (see `error`).
     io: Option<Arc<dyn TerminalIo>>,
     /// For building output sinks (see `output_sink`).
@@ -285,10 +287,14 @@ impl TerminalView {
             proxy.clone(),
         )));
         let font_size: f32 = settings.font_size;
+        let mode_cache = Arc::new(std::sync::atomic::AtomicU32::new(
+            term.lock().mode().bits(),
+        ));
 
         let mut view = Self {
             focus_handle,
             term,
+            mode_cache,
             io,
             event_proxy: proxy,
             rows: render::DEFAULT_ROWS,
@@ -585,7 +591,20 @@ impl TerminalView {
     /// The output side of the session: feed transport bytes into it from a
     /// background thread; call `exit` when the session ends.
     pub fn output_sink(&self) -> OutputSink {
-        OutputSink::new(self.term.clone(), self.event_proxy.clone(), self.wakeup_pending.clone(), self.log_capture.clone())
+        OutputSink::new(
+            self.term.clone(),
+            self.event_proxy.clone(),
+            self.wakeup_pending.clone(),
+            self.log_capture.clone(),
+            self.mode_cache.clone(),
+        )
+    }
+
+    /// Read the latest parser-published terminal modes without taking the Term lock.
+    pub(crate) fn cached_mode(&self) -> TermMode {
+        TermMode::from_bits_truncate(
+            self.mode_cache.load(std::sync::atomic::Ordering::Acquire),
+        )
     }
 
     /// Attach session I/O after construction (the tab exists before the
