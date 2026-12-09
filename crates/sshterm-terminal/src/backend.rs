@@ -14,7 +14,7 @@ use alacritty_terminal::{
     term::Term,
     vte::ansi,
 };
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 /// Input side of a session, implemented by the app over its transport.
 pub trait TerminalIo: Send + Sync {
@@ -36,23 +36,28 @@ pub struct OutputSink {
     term: Arc<FairMutex<Term<TerminalEventProxy>>>,
     proxy: TerminalEventProxy,
     parser: ansi::Processor,
+    wakeup_pending: Arc<AtomicBool>,
 }
 
 impl OutputSink {
     pub(crate) fn new(
         term: Arc<FairMutex<Term<TerminalEventProxy>>>,
         proxy: TerminalEventProxy,
+        wakeup_pending: Arc<AtomicBool>,
     ) -> Self {
         Self {
             term,
             proxy,
             parser: ansi::Processor::new(),
+            wakeup_pending,
         }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut *self.term.lock(), bytes);
-        self.proxy.send_event(Event::Wakeup);
+        if !self.wakeup_pending.swap(true, Ordering::AcqRel) {
+            self.proxy.send_event(Event::Wakeup);
+        }
     }
 
     /// The session ended; the view emits `TerminalExited`.
