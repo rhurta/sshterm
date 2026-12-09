@@ -890,6 +890,68 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_highlight_spans_keep_later_rule_precedence() {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(24, DEFAULT_ROWS),
+            TerminalEventProxy { tx },
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"abcdefghij");
+
+        let first = gpui_kit::Rgba {
+            r: 0.8,
+            g: 0.2,
+            b: 0.2,
+            a: 1.0,
+        };
+        let later = gpui_kit::Rgba {
+            r: 0.2,
+            g: 0.8,
+            b: 0.2,
+            a: 1.0,
+        };
+        let mut highlight = std::collections::HashMap::new();
+        highlight.insert(
+            0i32,
+            crate::HighlightLine::new(vec![
+                crate::HighlightSpan {
+                    start: 0,
+                    end: 10,
+                    fg: Some(first),
+                    bg: None,
+                    bold: false,
+                },
+                crate::HighlightSpan {
+                    start: 3,
+                    end: 6,
+                    fg: Some(later),
+                    bg: None,
+                    bold: false,
+                },
+            ]),
+        );
+
+        let snapshot = TerminalView::buffer_segments_for_term(
+            &term,
+            ThemeChoice::HamiMelonDark,
+            false,
+            0.0,
+            0,
+            1,
+            None,
+            &highlight,
+            None,
+        );
+        let runs = &snapshot.segments_by_line[0];
+        assert_eq!(runs.len(), 3);
+        assert_eq!((runs[0].column, runs[0].text.as_str(), runs[0].fg), (0, "abc", first));
+        assert_eq!((runs[1].column, runs[1].text.as_str(), runs[1].fg), (3, "def", later));
+        assert_eq!((runs[2].column, runs[2].text.as_str(), runs[2].fg), (6, "ghij", first));
+    }
+
+    #[test]
     #[ignore]
     fn profile_buffer_segments_large_history() {
         let lines = 10_000;
