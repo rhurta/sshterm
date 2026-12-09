@@ -51,6 +51,7 @@ pub fn log_terminal_metrics(
     font_size: f32,
     line_height: f32,
     cell_metrics_measured: bool,
+    cell_scale_factor: f32,
 ) {
     let width: f32 = bounds.size.width.into();
     let height: f32 = bounds.size.height.into();
@@ -353,6 +354,7 @@ impl TerminalView {
             _activation_sub: None,
             cursor_visible: true,
             cell_metrics_measured: false,
+            cell_scale_factor: window.scale_factor(),
             is_selecting: false,
             scrollbar_drag_grab: None,
             mouse_button_down: None,
@@ -484,7 +486,7 @@ impl TerminalView {
             Event::ClipboardLoad(..) => {}
             Event::Bell => self.ring_bell(cx),
             Event::Title(title) => {
-                self.title = Some(title);
+                self.title = Some(sanitize_program_title(&title));
             }
             Event::ResetTitle => {
                 self.title = None;
@@ -550,9 +552,12 @@ impl TerminalView {
     }
 
     fn update_cell_metrics(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        if self.cell_metrics_measured {
+        let scale_factor = window.scale_factor();
+        if self.cell_metrics_measured && (self.cell_scale_factor - scale_factor).abs() < f32::EPSILON {
             return;
         }
+        self.cell_scale_factor = scale_factor;
+        self.cell_metrics_measured = false;
 
         let text: SharedString = "W".into();
         let runs = vec![TextRun {
@@ -862,6 +867,11 @@ fn config_from_settings(settings: &AppSettings) -> Config {
     }
 }
 
+/// Strip terminal control characters and bound titles before they reach tabs.
+fn sanitize_program_title(title: &str) -> String {
+    title.chars().filter(|ch| !ch.is_control()).take(256).collect()
+}
+
 fn cursor_shape_from_settings(settings: &AppSettings) -> ansi::CursorShape {
     match settings.cursor_shape {
         CursorShapeSetting::Beam => ansi::CursorShape::Beam,
@@ -874,6 +884,14 @@ fn cursor_shape_from_settings(settings: &AppSettings) -> ansi::CursorShape {
 mod tests {
     use super::*;
     use crate::theme::ThemeChoice;
+
+    #[test]
+    fn program_titles_are_sanitized_and_bounded() {
+        let title = format!("safe\\x1b]0;evil\\x07{}", "x".repeat(300));
+        let clean = sanitize_program_title(&title);
+        assert!(!clean.chars().any(char::is_control));
+        assert!(clean.chars().count() <= 256);
+    }
 
     #[test]
     fn answers_background_color_query() {
