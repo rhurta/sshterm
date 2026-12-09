@@ -148,7 +148,7 @@ impl TerminalView {
             return;
         }
 
-        let mode = *self.term.lock().mode();
+        let mode = self.cached_mode();
         let report = self.reports_mouse(&event.modifiers);
         // In the alternate screen (less, man...) there is no scrollback; turn
         // the wheel into arrow keys like other terminals do.
