@@ -51,7 +51,6 @@ pub fn log_terminal_metrics(
     font_size: f32,
     line_height: f32,
     cell_metrics_measured: bool,
-    cell_scale_factor: f32,
 ) {
     let width: f32 = bounds.size.width.into();
     let height: f32 = bounds.size.height.into();
@@ -126,6 +125,7 @@ pub struct TerminalView {
     _activation_sub: Option<Subscription>,
     cursor_visible: bool,
     cell_metrics_measured: bool,
+    cell_scale_factor: f32,
     /// The left button is held after starting a selection (drag extends it).
     is_selecting: bool,
     /// Pointer offset within the scrollbar thumb while it is being dragged.
