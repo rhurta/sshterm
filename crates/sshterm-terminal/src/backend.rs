@@ -242,11 +242,11 @@ mod log_capture_tests {
             cache.clone(),
         );
 
-        sink.feed(b"\\x1b[?1h");
+        sink.feed(b"\x1b[?1h");
         assert!(TermMode::from_bits_truncate(cache.load(Ordering::Acquire))
             .contains(TermMode::APP_CURSOR));
 
-        sink.feed(b"\\x1b[?1l");
+        sink.feed(b"\x1b[?1l");
         assert!(!TermMode::from_bits_truncate(cache.load(Ordering::Acquire))
             .contains(TermMode::APP_CURSOR));
     }
