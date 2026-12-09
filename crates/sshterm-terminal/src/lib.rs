@@ -20,8 +20,9 @@ pub use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
+    index::{Column, Direction, Point as AlacPoint, Side},
     sync::FairMutex,
-    term::{ClipboardType, Config, Term, TermMode},
+    term::{ClipboardType, Config, Term, TermMode, search::RegexSearch},
     vte::ansi,
 };
 pub use backend::{OutputSink, TerminalIo};
@@ -30,9 +31,10 @@ pub use colors::{theme_background, theme_border, theme_foreground};
 pub use context::ProcessContext;
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
-    Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Hsla, Rgba, SharedString,
-    Subscription, Task, TextRun, Window, font, px,
+    AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, Rgba, SharedString, Subscription, Task, TextRun, Window, font, px,
 };
+use gpui_kit::component::input::{InputEvent, InputState};
 pub use render::DEFAULT_FONT_SIZE;
 pub use settings::{AppSettings, BoldText, ScrollbarVisibility};
 use sshterm_core::logger::{DebugEvent, append_debug_event};
@@ -92,6 +94,15 @@ pub use theme::ThemeChoice;
 
 pub struct TerminalView {
     focus_handle: FocusHandle,
+    /// Native single-line input used by the scrollback search overlay.
+    search_input: Entity<InputState>,
+    _search_subscription: Subscription,
+    search_open: bool,
+    search_query: String,
+    search_regex: Option<RegexSearch>,
+    search_match: Option<std::ops::RangeInclusive<AlacPoint>>,
+    search_origin: Option<AlacPoint>,
+    search_error: Option<String>,
     /// Shared with the output pump, which parses session bytes into it (see
     /// `backend.rs`). Lock once per operation: `FairMutex` isn't reentrant.
     term: Arc<FairMutex<Term<TerminalEventProxy>>>,
@@ -297,6 +308,28 @@ impl TerminalView {
         program_name: impl Into<String>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search scrollback…")
+        });
+        let search_subscription = cx.subscribe_in(
+            &search_input,
+            window,
+            |view, state, event, _window, cx| match event {
+                InputEvent::Change => {
+                    let query = state.read(cx).value().to_string();
+                    view.update(cx, |view, cx| view.set_search_query(query, cx)).ok();
+                }
+                InputEvent::PressEnter { secondary } => {
+                    view.update(cx, |view, cx| {
+                        view.find_search_match(
+                            if *secondary { Direction::Left } else { Direction::Right },
+                            cx,
+                        );
+                    }).ok();
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
         let (tx, rx) = mpsc::unbounded();
         let proxy = TerminalEventProxy { tx };
         let config = config_from_settings(settings);
@@ -312,6 +345,14 @@ impl TerminalView {
 
         let mut view = Self {
             focus_handle,
+            search_input,
+            _search_subscription: search_subscription,
+            search_open: false,
+            search_query: String::new(),
+            search_regex: None,
+            search_match: None,
+            search_origin: None,
+            search_error: None,
             term,
             mode_cache,
             io,
@@ -837,6 +878,108 @@ impl TerminalView {
             self.term.lock().set_options(config);
         }
 
+        cx.notify();
+    }
+
+    /// Replace the active scrollback query and immediately select its first match.
+    pub(crate) fn set_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_query = query;
+        self.search_origin = None;
+        self.search_match = None;
+        self.search_error = None;
+        if self.search_query.is_empty() {
+            self.search_regex = None;
+            cx.notify();
+            return;
+        }
+        match RegexSearch::new(&self.search_query) {
+            Ok(regex) => {
+                self.search_regex = Some(regex);
+                self.find_search_match(Direction::Right, cx);
+            }
+            Err(error) => {
+                self.search_regex = None;
+                self.search_error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Find the next or previous match, wrapping through the retained scrollback.
+    pub(crate) fn find_search_match(
+        &mut self,
+        direction: Direction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(regex) = self.search_regex.as_mut() else {
+            return;
+        };
+        let mut term = self.term.lock();
+        let (origin, columns, screen_lines, history, display_offset) = {
+            let grid = term.grid();
+            (
+                self.search_origin.unwrap_or_else(|| term.renderable_content().cursor.point),
+                grid.columns(),
+                grid.screen_lines(),
+                grid.total_lines().saturating_sub(grid.screen_lines()),
+                grid.display_offset(),
+            )
+        };
+        let side = if direction == Direction::Right { Side::Right } else { Side::Left };
+        let found = term.search_next(regex, origin, direction, side, None);
+        if let Some(found) = found {
+            let (start, end) = if (found.start().line.0, found.start().column.0)
+                <= (found.end().line.0, found.end().column.0)
+            {
+                (*found.start(), *found.end())
+            } else {
+                (*found.end(), *found.start())
+            };
+            let mut next_origin = if direction == Direction::Right { end } else { start };
+            if direction == Direction::Right {
+                if next_origin.column.0 + 1 < columns {
+                    next_origin.column = Column(next_origin.column.0 + 1);
+                } else {
+                    next_origin.line.0 += 1;
+                    next_origin.column = Column(0);
+                }
+            } else if next_origin.column.0 > 0 {
+                next_origin.column = Column(next_origin.column.0 - 1);
+            } else {
+                next_origin.line.0 -= 1;
+                next_origin.column = Column(columns.saturating_sub(1));
+            }
+            self.search_origin = Some(next_origin);
+
+            // Move only when the match lies outside the current viewport.
+            let screen_top = -(display_offset as i32);
+            let screen_bottom = screen_top + screen_lines as i32 - 1;
+            let match_line = start.line.0;
+            let desired_offset = if match_line < screen_top {
+                (-match_line).max(0) as usize
+            } else if match_line > screen_bottom {
+                (screen_lines as i32 - 1 - match_line).max(0) as usize
+            } else {
+                display_offset
+            }
+            .min(history);
+            let delta = desired_offset as i32 - display_offset as i32;
+            if delta != 0 {
+                term.scroll_display(Scroll::Delta(delta));
+            }
+            self.search_match = Some(start..=end);
+            self.search_error = None;
+        } else {
+            self.search_match = None;
+            self.search_error = Some("No matches".to_string());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.search_match = None;
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 

@@ -20,6 +20,25 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        let mods = &keystroke.modifiers;
+        if self.search_open && keystroke.key == "escape" {
+            self.close_search(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if mods.control
+            && !mods.shift
+            && !mods.alt
+            && keystroke.key.eq_ignore_ascii_case("f")
+        {
+            self.search_open = true;
+            let focus = self.search_input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
         // Zoom: Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0 (Ptyxis, GNOME Console, WT).
         if keystroke.modifiers.control && !keystroke.modifiers.alt {
             let steps = match keystroke.key.as_str() {

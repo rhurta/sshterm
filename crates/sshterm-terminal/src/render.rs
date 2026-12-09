@@ -20,10 +20,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba, Render,
+    Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba, Render,
     StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
+use gpui_kit::component::input::Input;
 
 pub const DEFAULT_COLS: usize = 80;
 pub const DEFAULT_ROWS: usize = 24;
@@ -191,7 +192,7 @@ impl Render for TerminalView {
 
         // One consistent snapshot under a single lock: the PTY thread may be
         // parsing more output concurrently.
-        let (buffer, selection, history, hovered_link) = {
+        let (buffer, selection, search_match, history, hovered_link) = {
             let mut term = self.term.lock();
             // The link under the pointer, as the grid holds it now: output,
             // scrolling or a resize may have changed it since the pointer moved.
@@ -293,6 +294,7 @@ impl Render for TerminalView {
             (
                 buffer,
                 selection,
+                self.search_match.clone(),
                 history,
                 hovered_link,
             )
@@ -362,6 +364,22 @@ impl Render for TerminalView {
                         .h(px(cell_height))
                         .w(px(width))
                         .bg(cx.theme().selection),
+                );
+            }
+
+            // Search matches are a separate overlay, so they never interfere
+            // with the user's terminal text selection or clipboard contents.
+            if let Some((start, end)) = search_match.as_ref().and_then(|range| {
+                search_match_columns(range, grid_line, buffer.columns)
+            }) {
+                line_row = line_row.child(
+                    div()
+                        .absolute()
+                        .left(px(start as f32 * self.cell_width))
+                        .top_0()
+                        .w(px((end - start + 1) as f32 * self.cell_width))
+                        .h(px(cell_height))
+                        .bg(Hsla::from(palette.cursor_bg()).opacity(0.32)),
                 );
             }
 
@@ -541,6 +559,32 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::handle_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_mouse_down))
             .child(content)
+            .when(self.search_open, |this| {
+                let status = self.search_error.clone();
+                this.child(
+                    v_flex()
+                        .absolute()
+                        .top_2()
+                        .right_3()
+                        .w(px(420.0))
+                        .gap_1()
+                        .p_2()
+                        .bg(cx.theme().popover)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded_md()
+                        .shadow_lg()
+                        .child(Input::new(&self.search_input).small().w_full())
+                        .when_some(status, |this, message| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(message),
+                            )
+                        }),
+                )
+            })
             .children(self.render_scrollbar(cx))
             .children(self.render_link_preview(hovered_link.as_ref(), cx))
             .when(self.bell_flash_visible(), |this| {
@@ -627,6 +671,34 @@ impl Render for TerminalView {
                 ))
             })
     }
+}
+
+/// Visible columns of a regex match on one grid line, inclusive.
+fn search_match_columns(
+    range: &std::ops::RangeInclusive<alacritty_terminal::index::Point>,
+    line: Line,
+    columns: usize,
+) -> Option<(usize, usize)> {
+    if columns == 0 {
+        return None;
+    }
+    let (start, end) = if (
+        range.start().line.0,
+        range.start().column.0,
+    ) <= (
+        range.end().line.0,
+        range.end().column.0,
+    ) {
+        (*range.start(), *range.end())
+    } else {
+        (*range.end(), *range.start())
+    };
+    if line < start.line || line > end.line {
+        return None;
+    }
+    let first = if line == start.line { start.column.0 } else { 0 };
+    let last = if line == end.line { end.column.0 } else { columns - 1 };
+    (first <= last).then_some((first.min(columns - 1), last.min(columns - 1)))
 }
 
 type MenuAction = Box<dyn Fn(&mut TerminalView, &mut Window, &mut Context<TerminalView>)>;
