@@ -148,6 +148,7 @@ pub struct TerminalView {
     /// Host-supplied highlight decorations, keyed by alacritty grid line.
     highlight: HashMap<i32, Vec<HighlightSpan>>,
     screen_log: ScreenLogCapture,
+    wakeup_pending: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A character-range color override on one grid line, produced by the host's
@@ -367,6 +368,7 @@ impl TerminalView {
                 has_output: false,
                 last_was_blank: false,
             },
+            wakeup_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
 
         view.install_tab_passthrough(cx);
@@ -437,6 +439,7 @@ impl TerminalView {
             }
             // New output was parsed into the `Term`.
             Event::Wakeup => {
+                self.wakeup_pending.store(false, std::sync::atomic::Ordering::Release);
                 self.cursor_visible = true;
                 let text = self.capture_screen_log(false);
                 if !text.is_empty() {
@@ -597,7 +600,7 @@ impl TerminalView {
     /// The output side of the session: feed transport bytes into it from a
     /// background thread; call `exit` when the session ends.
     pub fn output_sink(&self) -> OutputSink {
-        OutputSink::new(self.term.clone(), self.event_proxy.clone())
+        OutputSink::new(self.term.clone(), self.event_proxy.clone(), self.wakeup_pending.clone())
     }
 
     /// Attach session I/O after construction (the tab exists before the
