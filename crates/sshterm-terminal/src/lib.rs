@@ -433,6 +433,7 @@ impl TerminalView {
                         io.log_text(&text);
                     }
                 }
+                self.sync_cursor_blink_task(cx);
             }
             // The shell exited (the PTY thread has stopped).
             Event::Exit => {
@@ -516,7 +517,8 @@ impl TerminalView {
     /// Starts or cancels the cursor timer to match the terminal's lifecycle.
     /// Dropping the stored GPUI task cancels its timer immediately.
     fn sync_cursor_blink_task(&mut self, cx: &mut Context<Self>) {
-        let should_blink = self.settings.cursor_blink && self.window_active && self.is_visible;
+        let terminal_requests_blink = self.term.lock().cursor_style().blinking;
+        let should_blink = terminal_requests_blink && self.window_active && self.is_visible;
         if should_blink {
             if self.cursor_blink_task.is_none() {
                 self.cursor_blink_task = Some(cx.spawn(async move |view, cx| {
@@ -525,9 +527,8 @@ impl TerminalView {
                             .timer(Duration::from_millis(530))
                             .await;
                         let alive = view.update(cx, |view, cx| {
-                            if view.settings.cursor_blink
-                                && view.window_active
-                                && view.is_visible
+                            let terminal_requests_blink = view.term.lock().cursor_style().blinking;
+                            if terminal_requests_blink && view.window_active && view.is_visible
                             {
                                 view.cursor_visible = !view.cursor_visible;
                                 cx.notify();
