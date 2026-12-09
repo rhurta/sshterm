@@ -40,16 +40,35 @@ impl SessionIo {
         let writer_sessions = Arc::clone(&sessions);
         let writer_id = id.clone();
         rt.spawn(async move {
-            while let Some(message) = write_rx.recv().await {
+            let mut pending = None;
+            loop {
+                let message = match pending.take() {
+                    Some(message) => Some(message),
+                    None => write_rx.recv().await,
+                };
+                let Some(message) = message else { break };
                 match message {
                     SessionOutput::Write(bytes) => {
+                        // Preserve FIFO ordering and split large pastes without
+                        // allowing independent Tokio tasks to reorder chunks.
                         for chunk in bytes.chunks(8 * 1024) {
                             if writer_sessions.write(&writer_id, chunk).await.is_err() {
                                 break;
                             }
                         }
                     }
-                    SessionOutput::Resize(size) => {
+                    SessionOutput::Resize(mut size) => {
+                        // Collapse adjacent resize events from a drag, but never
+                        // move a resize across a write in the session's FIFO.
+                        while let Ok(message) = write_rx.try_recv() {
+                            match message {
+                                SessionOutput::Resize(next) => size = next,
+                                other => {
+                                    pending = Some(other);
+                                    break;
+                                }
+                            }
+                        }
                         let _ = writer_sessions.resize(&writer_id, size.num_cols, size.num_lines).await;
                     }
                 }
