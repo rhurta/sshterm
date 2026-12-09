@@ -710,8 +710,8 @@ mod tests {
         assert_eq!(bytes("ctrl-tab", false), None);
         assert_eq!(bytes("ctrl-shift-tab", false), None);
         assert_eq!(bytes("alt-tab", false), None);
-        assert_eq!(bytes("shift-tab", false), Some(b"\\x1b[Z".to_vec()));
-        assert_eq!(bytes("tab", false), Some(b"\\t".to_vec()));
+        assert_eq!(bytes("shift-tab", false), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(bytes("tab", false), Some(b"\t".to_vec()));
     }
 
     #[test]
