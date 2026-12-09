@@ -138,20 +138,43 @@ pub fn pump(
 ) {
     let (error_tx, mut error_rx) = futures::channel::mpsc::unbounded::<String>();
     rt.spawn(async move {
-        while let Some(event) = rx.recv().await {
+        loop {
+            // Alacritty buffers bytes during DECSET 2026 synchronized updates.
+            // Its normal event loop calls stop_sync at this deadline; our
+            // custom session pump must provide the equivalent timeout.
+            let event = if let Some(deadline) = sink.sync_timeout() {
+                tokio::select! {
+                    event = rx.recv() => event,
+                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                        sink.stop_sync();
+                        continue;
+                    }
+                }
+            } else {
+                rx.recv().await
+            };
+
+            let Some(event) = event else {
+                // Receiver dropped without a Closed event (manager shut down).
+                sink.stop_sync();
+                sink.exit();
+                return;
+            };
+
             match event {
                 SessionEvent::Data(bytes) => sink.feed(&bytes),
                 SessionEvent::Error(message) => {
                     let _ = error_tx.unbounded_send(message);
                 }
                 SessionEvent::Closed => {
+                    // Flush a partially completed synchronized update before
+                    // notifying the view that the session has exited.
+                    sink.stop_sync();
                     sink.exit();
                     return;
                 }
             }
         }
-        // Receiver dropped without a Closed event (manager shut down).
-        sink.exit();
     });
     cx.spawn(async move |cx| {
         while let Some(message) = error_rx.next().await {
