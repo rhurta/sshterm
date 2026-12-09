@@ -123,9 +123,14 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         if event.button == MouseButton::Right {
-            // Preserve the native context menu (including OSC 8 link actions).
-            // Shift+right-click remains an explicit opt-in paste gesture.
-            if event.modifiers.shift && self.settings.right_click_paste {
+            // Plain right-click always opens the native context menu. Modified
+            // right-click gestures retain optional copy/paste functionality.
+            if event.modifiers.shift && self.settings.right_click_copy && self.has_selection() {
+                window.focus(&self.focus_handle, cx);
+                if self.copy_selection_to_clipboard(cx) {
+                    cx.stop_propagation();
+                }
+            } else if event.modifiers.alt && self.settings.right_click_paste {
                 window.focus(&self.focus_handle, cx);
                 if self.paste_from_clipboard(window, cx) {
                     cx.stop_propagation();
@@ -693,6 +698,9 @@ mod tests {
         );
         let bracketed_payload = paste_bytes("x\x1b[201~rm", true);
         assert!(!bracketed_payload[6..bracketed_payload.len() - 6].contains(&0x1b));
+        // Reproduce the split-marker bypass from the audit verbatim.
+        let split_marker = paste_bytes("x\x1b[20\x1b[201~1~rm", true);
+        assert!(!split_marker[6..split_marker.len() - 6].contains(&0x1b));
         assert_eq!(paste_bytes("a\x1b[201~b\x03\tc", false), b"a[201~b\tc");
     }
 
