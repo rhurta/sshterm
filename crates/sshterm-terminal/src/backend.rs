@@ -181,7 +181,17 @@ impl PlainTextCapture {
 
 #[cfg(test)]
 mod log_capture_tests {
-    use super::PlainTextCapture;
+    use super::{OutputSink, PlainTextCapture};
+    use crate::{SimpleDimensions, TerminalEventProxy};
+    use alacritty_terminal::{
+        sync::FairMutex,
+        term::{Config, Term, TermMode},
+    };
+    use futures::channel::mpsc;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    };
 
     #[test]
     fn captures_lines_beyond_a_two_line_scrollback_limit() {
@@ -211,6 +221,34 @@ mod log_capture_tests {
         capture.feed(&[0xc3]);
         capture.feed(&[0xa9, b'\n']);
         assert_eq!(capture.drain(false), "é\n");
+    }
+
+
+    #[test]
+    fn publishes_terminal_mode_changes_to_atomic_cache() {
+        let (tx, _rx) = mpsc::unbounded();
+        let proxy = TerminalEventProxy { tx };
+        let term = Arc::new(FairMutex::new(Term::new(
+            Config::default(),
+            &SimpleDimensions::new(8, 2),
+            proxy.clone(),
+        )));
+        let cache = Arc::new(AtomicU32::new(term.lock().mode().bits()));
+        let mut sink = OutputSink::new(
+            term,
+            proxy,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(PlainTextCapture::default())),
+            cache.clone(),
+        );
+
+        sink.feed(b"\\x1b[?1h");
+        assert!(TermMode::from_bits_truncate(cache.load(Ordering::Acquire))
+            .contains(TermMode::APP_CURSOR));
+
+        sink.feed(b"\\x1b[?1l");
+        assert!(!TermMode::from_bits_truncate(cache.load(Ordering::Acquire))
+            .contains(TermMode::APP_CURSOR));
     }
 
     #[test]
