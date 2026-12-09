@@ -133,6 +133,8 @@ pub struct TerminalView {
     cell_scale_factor: f32,
     /// The left button is held after starting a selection (drag extends it).
     is_selecting: bool,
+    /// Last pointer position while extending a text selection.
+    selection_drag_position: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     /// Pointer offset within the scrollbar thumb while it is being dragged.
     scrollbar_drag_grab: Option<f32>,
     /// Button (xterm code) reported as pressed to the program, if any.
@@ -337,6 +339,7 @@ impl TerminalView {
             cell_metrics_measured: false,
             cell_scale_factor: window.scale_factor(),
             is_selecting: false,
+            selection_drag_position: None,
             scrollbar_drag_grab: None,
             mouse_button_down: None,
             last_mouse_cell: None,
