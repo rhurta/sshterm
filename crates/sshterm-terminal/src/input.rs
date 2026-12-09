@@ -741,6 +741,7 @@ mod tests {
     fn encodes_keys() {
         assert_eq!(bytes("ctrl-c", false), Some(vec![3]));
         assert_eq!(bytes("alt-b", false), Some(b"\x1bb".to_vec()));
+        assert_eq!(bytes("alt-shift-b", false), Some(b"\x1bB".to_vec()));
         assert_eq!(bytes("up", false), Some(b"\x1b[A".to_vec()));
         assert_eq!(bytes("up", true), Some(b"\x1bOA".to_vec()));
         assert_eq!(bytes("enter", false), Some(b"\r".to_vec()));
