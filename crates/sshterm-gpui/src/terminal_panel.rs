@@ -113,12 +113,6 @@ impl TerminalPanel {
         }
     }
 
-    /// Controls cursor animation independently from the active-pane focus cue.
-    pub fn set_is_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.view
-            .update(cx, |view, cx| view.set_visible(visible, cx));
-    }
-
     pub fn view(&self) -> &Entity<TerminalView> {
         &self.view
     }
@@ -246,6 +240,17 @@ impl Focusable for TerminalPanel {
 impl BasePanel for TerminalPanel {
     fn panel_name(&self) -> &'static str {
         "Terminal"
+    }
+
+    fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        self.view
+            .update(cx, |view, cx| view.set_visible(active, cx));
+    }
+
+    fn on_removed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // Dock removal does not deliver set_active(false).
+        self.view
+            .update(cx, |view, cx| view.set_visible(false, cx));
     }
 }
 
