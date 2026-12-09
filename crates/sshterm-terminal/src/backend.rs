@@ -158,9 +158,9 @@ mod log_capture_tests {
         let mut expected = String::new();
         for n in 1..=20 {
             let line = format!("line {n}");
-            capture.feed(format!("{line}\\r\\n").as_bytes());
+            capture.feed(format!("{line}\r\n").as_bytes());
             expected.push_str(&line);
-            expected.push('\\n');
+            expected.push('\n');
         }
         assert_eq!(capture.drain(false), expected);
     }
@@ -168,10 +168,10 @@ mod log_capture_tests {
     #[test]
     fn strips_control_sequences_and_handles_split_chunks() {
         let mut capture = PlainTextCapture::default();
-        capture.feed(b"hello \\x1b[31");
-        capture.feed(b"mred\\x1b[0m\\r\\nnext\\x1b]0;title");
-        capture.feed(b"\\x07\\r\\n");
-        assert_eq!(capture.drain(false), "hello red\\nnext\\n");
+        capture.feed(b"hello \x1b[31");
+        capture.feed(b"mred\x1b[0m\r\nnext\x1b]0;title");
+        capture.feed(b"\x07\r\n");
+        assert_eq!(capture.drain(false), "hello red\nnext\n");
     }
 
     #[test]
@@ -179,7 +179,7 @@ mod log_capture_tests {
         let mut capture = PlainTextCapture::default();
         capture.feed(b"partial");
         assert_eq!(capture.drain(false), "");
-        assert_eq!(capture.drain(true), "partial\\n");
+        assert_eq!(capture.drain(true), "partial\n");
     }
 }
 
