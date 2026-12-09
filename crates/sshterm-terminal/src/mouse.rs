@@ -5,7 +5,7 @@
 //! selection, the context menu and scrolling. Holding Shift bypasses reporting
 //! so text can still be selected, as in most terminals.
 
-use super::{CellPosition, TerminalView};
+use super::{CellPosition, TerminalView, WheelMode};
 use alacritty_terminal::{grid::Scroll, term::TermMode};
 use gpui_kit::{
     px, Context, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
@@ -20,6 +20,33 @@ const NO_BUTTON: u8 = 3;
 const MOTION: u8 = 32;
 const WHEEL_UP: u8 = 64;
 const WHEEL_DOWN: u8 = 65;
+
+
+/// Accumulate fractional wheel motion only while the gesture keeps the same
+/// semantic target and direction. A mode switch or reversal starts a new gesture.
+fn accumulate_wheel_steps(
+    remainder: &mut f32,
+    last_mode: &mut Option<WheelMode>,
+    last_direction: &mut i8,
+    delta_lines: f32,
+    mode: WheelMode,
+) -> i32 {
+    let direction = delta_lines.signum() as i8;
+    if direction != 0 {
+        if *last_mode != Some(mode)
+            || (*last_direction != 0 && *last_direction != direction)
+        {
+            *remainder = 0.0;
+        }
+        *last_mode = Some(mode);
+        *last_direction = direction;
+    }
+
+    let lines = *remainder + delta_lines;
+    let whole = lines.trunc();
+    *remainder = lines - whole;
+    whole as i32
+}
 
 impl TerminalView {
     /// Whether mouse events should go to the program rather than the UI.
@@ -141,7 +168,7 @@ impl TerminalView {
         // Ctrl+wheel zooms, even when a program captures the mouse.
         if event.modifiers.control {
             cx.stop_propagation();
-            let steps = self.wheel_steps(event);
+            let steps = self.wheel_steps(event, WheelMode::Zoom);
             if steps != 0 {
                 self.zoom(steps as f32, window, cx);
             }
@@ -156,7 +183,14 @@ impl TerminalView {
             && !event.modifiers.shift
             && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL);
         cx.stop_propagation();
-        let steps = self.wheel_steps(event);
+        let wheel_mode = if report {
+            WheelMode::MouseReport
+        } else if arrows {
+            WheelMode::AlternateScroll
+        } else {
+            WheelMode::Scrollback
+        };
+        let steps = self.wheel_steps(event, wheel_mode);
         let count = steps.unsigned_abs() as usize;
         if count == 0 {
             return;
@@ -191,12 +225,15 @@ impl TerminalView {
 
     /// Whole wheel notches (lines) in this event, positive = up. Fractional
     /// trackpad deltas are carried over to the next event.
-    fn wheel_steps(&mut self, event: &ScrollEvent) -> i32 {
+    fn wheel_steps(&mut self, event: &ScrollEvent, mode: WheelMode) -> i32 {
         let delta: f32 = event.delta.pixel_delta(px(self.cell_height)).y.into();
-        let lines = self.scroll_lines_remainder + delta / self.cell_height.max(1.0);
-        let whole = lines.trunc();
-        self.scroll_lines_remainder = lines - whole;
-        whole as i32
+        accumulate_wheel_steps(
+            &mut self.scroll_lines_remainder,
+            &mut self.scroll_remainder_mode,
+            &mut self.scroll_remainder_direction,
+            delta / self.cell_height.max(1.0),
+            mode,
+        )
     }
 
     /// The cell under `position`, relative to the visible screen (what the
@@ -326,3 +363,26 @@ mod tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::accumulate_wheel_steps;
+    use crate::WheelMode;
+
+    #[test]
+    fn fractional_wheel_remainder_does_not_cross_modes_or_directions() {
+        let mut remainder = 0.0;
+        let mut mode = None;
+        let mut direction = 0;
+
+        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, 0.4, WheelMode::Scrollback), 0);
+        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, 0.4, WheelMode::Scrollback), 0);
+        // Ctrl+wheel is zoom, not scrollback: discard the old partial notch.
+        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, 0.7, WheelMode::Zoom), 0);
+        // Reversing direction also starts a fresh gesture.
+        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, -0.7, WheelMode::Zoom), 0);
+        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, -0.4, WheelMode::Zoom), -1);
+    }
+}
+
