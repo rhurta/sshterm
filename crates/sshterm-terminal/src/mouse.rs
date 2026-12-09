@@ -24,7 +24,7 @@ const WHEEL_DOWN: u8 = 65;
 impl TerminalView {
     /// Whether mouse events should go to the program rather than the UI.
     fn reports_mouse(&self, modifiers: &Modifiers) -> bool {
-        !modifiers.shift && self.term.lock().mode().intersects(TermMode::MOUSE_MODE)
+        !modifiers.shift && self.cached_mode().intersects(TermMode::MOUSE_MODE)
     }
 
     pub(crate) fn report_mouse_down(
@@ -111,7 +111,7 @@ impl TerminalView {
         if !self.reports_mouse(&event.modifiers) {
             return;
         }
-        let mode = *self.term.lock().mode();
+        let mode = self.cached_mode();
         let code = match self.mouse_button_down {
             Some(button) if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => {
                 button + MOTION
@@ -213,7 +213,7 @@ impl TerminalView {
         modifiers: &Modifiers,
     ) {
         if let Some(bytes) =
-            encode_mouse_report(*self.term.lock().mode(), button, pressed, cell, modifiers)
+            encode_mouse_report(self.cached_mode(), button, pressed, cell, modifiers)
         {
             self.write_bytes(&bytes);
         }
