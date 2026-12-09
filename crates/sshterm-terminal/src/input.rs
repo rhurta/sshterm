@@ -99,7 +99,10 @@ impl TerminalView {
         }
 
         // Prevent focus traversal (Root binds Tab/Shift-Tab) so Tab can flow to the PTY.
-        if event.keystroke.key == "tab" {
+        if event.keystroke.key == "tab"
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+        {
             cx.stop_propagation();
         }
 
@@ -429,12 +432,25 @@ pub(crate) fn selection_columns(
 /// wrapped so a multi-line paste isn't executed line by line. An embedded end
 /// marker is stripped so the pasted text can't end the bracket early.
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    // Normalize newlines before filtering. Never allow pasted ESC bytes to
+    // synthesize terminal control sequences or terminate bracketed paste.
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    let safe: String = text
+        .chars()
+        .filter(|ch| {
+            if *ch == '\r' || *ch == '\t' {
+                return true;
+            }
+            if ch.is_control() {
+                return false;
+            }
+            !bracketed || *ch != '\u{1b}'
+        })
+        .collect();
     if bracketed {
-        let text = text.replace("\x1b[201~", "");
-        [b"\x1b[200~", text.as_bytes(), b"\x1b[201~"].concat()
+        [b"\x1b[200~", safe.as_bytes(), b"\x1b[201~"].concat()
     } else {
-        text.into_bytes()
+        safe.into_bytes()
     }
 }
 
