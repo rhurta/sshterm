@@ -349,9 +349,8 @@ impl Render for TerminalView {
                     {
                         let view = view.clone();
                         move |bounds, window, cx| {
-                            let dimensions_changed = view
-                                .update(cx, |view, cx| view.record_bounds(bounds, cx))
-                                .unwrap_or(false);
+                            let dimensions_changed =
+                                view.update(cx, |view, cx| view.record_bounds(bounds, cx));
                             // Only defer a redraw when prepaint changed the PTY
                             // grid dimensions. Unconditional notify here creates
                             // an idle render loop.
