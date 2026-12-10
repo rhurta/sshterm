@@ -139,6 +139,7 @@ impl TerminalView {
             keystroke,
             app_cursor,
             app_keypad,
+            mode,
             event.prefer_character_input,
         ) {
             self.cursor_visible = true;
@@ -542,12 +543,21 @@ fn keystroke_to_bytes(
     keystroke: &Keystroke,
     app_cursor: bool,
     app_keypad: bool,
+    mode: TermMode,
     prefer_character_input: bool,
 ) -> Option<Vec<u8>> {
     let mods = &keystroke.modifiers;
     // Leave application-level tab-switch chords to the host window.
     if keystroke.key == "tab" && (mods.control || mods.alt) {
         return None;
+    }
+
+    // Kitty's disambiguation and "report all keys" enhancements are negotiated
+    // by the remote application and reflected in Alacritty's cached TermMode.
+    // GPUI currently reports key-down only, so never advertise or synthesize
+    // repeat/release events or associated text.
+    if let Some(bytes) = kitty_key_bytes(keystroke, mode, prefer_character_input) {
+        return Some(bytes);
     }
     if keystroke.key == "tab" && mods.shift {
         return Some(b"\x1b[Z".to_vec());
@@ -611,6 +621,142 @@ fn keystroke_to_bytes(
         bytes.insert(0, 0x1b);
     }
     Some(bytes)
+}
+
+/// Encode the subset of Kitty keyboard protocol supported by GPUI key-down
+/// events. Event types, alternate layout keys, and associated text are not
+/// emitted because GPUI does not currently provide the required event data.
+fn kitty_key_bytes(
+    keystroke: &Keystroke,
+    mode: TermMode,
+    prefer_character_input: bool,
+) -> Option<Vec<u8>> {
+    let disambiguate = mode.contains(TermMode::DISAMBIGUATE_ESC_CODES);
+    let report_all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+    if !disambiguate && !report_all {
+        return None;
+    }
+
+    let mods = &keystroke.modifiers;
+    let altgr = prefer_character_input && mods.control && mods.alt && keystroke.key_char.is_some();
+    if altgr {
+        // AltGr produces layout text, not an Alt+Ctrl shortcut.
+        return None;
+    }
+
+    let modifier = 1
+        + mods.shift as u8
+        + 2 * mods.alt as u8
+        + 4 * mods.control as u8;
+
+    // Kitty reserves private-use codepoints for keypad keys so they remain
+    // distinguishable from the corresponding top-row characters.
+    let keypad_code = match keystroke.key.as_str() {
+        "numpad0" | "numpad-0" => Some(57399),
+        "numpad1" | "numpad-1" => Some(57400),
+        "numpad2" | "numpad-2" => Some(57401),
+        "numpad3" | "numpad-3" => Some(57402),
+        "numpad4" | "numpad-4" => Some(57403),
+        "numpad5" | "numpad-5" => Some(57404),
+        "numpad6" | "numpad-6" => Some(57405),
+        "numpad7" | "numpad-7" => Some(57406),
+        "numpad8" | "numpad-8" => Some(57407),
+        "numpad9" | "numpad-9" => Some(57408),
+        "numpaddecimal" | "numpad-period" => Some(57409),
+        "numpaddivide" | "numpad-slash" => Some(57410),
+        "numpadmultiply" | "numpad-asterisk" => Some(57411),
+        "numpadsubtract" | "numpad-minus" => Some(57412),
+        "numpadadd" | "numpad-plus" => Some(57413),
+        "numpadenter" => Some(57414),
+        "numpadequals" => Some(57415),
+        "numpadcomma" => Some(57416),
+        _ => None,
+    };
+    if let Some(code) = keypad_code {
+        return Some(format!("\x1b[{code};{modifier}u").into_bytes());
+    }
+
+    // Enter, Tab and Backspace deliberately retain their legacy bytes even
+    // with report-all enabled, for recovery when a program exits unexpectedly.
+    if matches!(keystroke.key.as_str(), "enter" | "tab" | "backspace") {
+        return None;
+    }
+
+    let functional_code = match keystroke.key.as_str() {
+        "escape" if disambiguate || report_all => Some(27),
+        "f13" => Some(57376),
+        "f14" => Some(57377),
+        "f15" => Some(57378),
+        "f16" => Some(57379),
+        "f17" => Some(57380),
+        "f18" => Some(57381),
+        "f19" => Some(57382),
+        "f20" => Some(57383),
+        _ => None,
+    };
+    if let Some(code) = functional_code {
+        return Some(format!("\x1b[{code};{modifier}u").into_bytes());
+    }
+
+    if report_all {
+        let code = match keystroke.key.as_str() {
+            "up" | "down" | "right" | "left" | "home" | "end" => 1,
+            "insert" => 2,
+            "delete" => 3,
+            "pageup" => 5,
+            "pagedown" => 6,
+            "f1" | "f2" | "f3" | "f4" => 1,
+            "f5" => 15,
+            "f6" => 17,
+            "f7" => 18,
+            "f8" => 19,
+            "f9" => 20,
+            "f10" => 21,
+            "f11" => 23,
+            "f12" => 24,
+            _ => 0,
+        };
+        if code != 0 {
+            let final_char = match keystroke.key.as_str() {
+                "up" => Some('A'),
+                "down" => Some('B'),
+                "right" => Some('C'),
+                "left" => Some('D'),
+                "home" => Some('H'),
+                "end" => Some('F'),
+                "f1" => Some('P'),
+                "f2" => Some('Q'),
+                "f3" => Some('R'),
+                "f4" => Some('S'),
+                _ => None,
+            };
+            let sequence = if let Some(final_char) = final_char {
+                format!("\x1b[1;{modifier}{final_char}")
+            } else {
+                format!("\x1b[{code};{modifier}~")
+            };
+            return Some(sequence.into_bytes());
+        }
+
+        // Printable keys use the unshifted key symbol; the text itself is
+        // still delivered by the normal text-input path when report-all is off.
+        if let Some(ch) = keystroke.key.chars().next().filter(|ch| ch.is_ascii_graphic() || *ch == ' ') {
+            let code = ch.to_ascii_lowercase() as u32;
+            return Some(format!("\x1b[{code};{modifier}u").into_bytes());
+        }
+    }
+
+    // Disambiguation only changes combinations that legacy encodings cannot
+    // represent uniquely. Plain text and Shift-only text remain UTF-8.
+    if disambiguate && (mods.control || mods.alt) {
+        let ch = keystroke.key.chars().next()?;
+        if ch.is_ascii_graphic() || ch == ' ' {
+            let code = ch.to_ascii_lowercase() as u32;
+            return Some(format!("\x1b[{code};{modifier}u").into_bytes());
+        }
+    }
+
+    None
 }
 
 /// xterm modifier parameter: 1 + Shift(1) + Alt(2) + Ctrl(4).
@@ -832,11 +978,11 @@ mod tests {
     }
 
     fn bytes(keys: &'static str, app_cursor: bool) -> Option<Vec<u8>> {
-        keystroke_to_bytes(&Keystroke::parse(keys).unwrap(), app_cursor, false, false)
+        keystroke_to_bytes(&Keystroke::parse(keys).unwrap(), app_cursor, false, TermMode::empty(), false)
     }
 
     fn keypad_bytes(keys: &'static str, app_keypad: bool) -> Option<Vec<u8>> {
-        keystroke_to_bytes(&Keystroke::parse(keys).unwrap(), false, app_keypad, false)
+        keystroke_to_bytes(&Keystroke::parse(keys).unwrap(), false, app_keypad, TermMode::empty(), false)
     }
 
     #[test]
@@ -855,15 +1001,15 @@ mod tests {
             let mut keystroke = Keystroke::parse(keys).unwrap();
             keystroke.key_char = Some(ch.to_string());
             assert_eq!(
-                keystroke_to_bytes(&keystroke, false, false, true),
+                keystroke_to_bytes(&keystroke, false, false, TermMode::empty(), true),
                 Some(ch.as_bytes().to_vec())
             );
         }
         // Without a layout character the flag changes nothing.
         let plain = Keystroke::parse("ctrl-alt-2").unwrap();
         assert_eq!(
-            keystroke_to_bytes(&plain, false, false, true),
-            keystroke_to_bytes(&plain, false, false, false)
+            keystroke_to_bytes(&plain, false, false, TermMode::empty(), true),
+            keystroke_to_bytes(&plain, false, false, TermMode::empty(), false)
         );
     }
 
@@ -928,6 +1074,53 @@ mod tests {
         ] {
             assert_eq!(keypad_bytes(key, true), Some(sequence.to_vec()), "{key}");
         }
+    }
+
+    #[test]
+    fn kitty_disambiguates_modified_text_and_escape() {
+        let mode = TermMode::DISAMBIGUATE_ESC_CODES;
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("ctrl-i").unwrap(), false, false, mode, false),
+            Some(b"\x1b[105;5u".to_vec())
+        );
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("alt-a").unwrap(), false, false, mode, false),
+            Some(b"\x1b[97;3u".to_vec())
+        );
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("escape").unwrap(), false, false, mode, false),
+            Some(b"\x1b[27;1u".to_vec())
+        );
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("a").unwrap(), false, false, mode, false),
+            Some(b"a".to_vec())
+        );
+    }
+
+    #[test]
+    fn kitty_report_all_encodes_printable_and_function_keys() {
+        let mode = TermMode::REPORT_ALL_KEYS_AS_ESC;
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("a").unwrap(), false, false, mode, false),
+            Some(b"\x1b[97;1u".to_vec())
+        );
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("ctrl-shift-a").unwrap(), false, false, mode, false),
+            Some(b"\x1b[97;6u".to_vec())
+        );
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("f13").unwrap(), false, false, mode, false),
+            Some(b"\x1b[57376;1u".to_vec())
+        );
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("numpad1").unwrap(), false, false, mode, false),
+            Some(b"\x1b[57400;1u".to_vec())
+        );
+        // These retain their legacy bytes even in report-all mode.
+        assert_eq!(
+            keystroke_to_bytes(&Keystroke::parse("enter").unwrap(), false, false, mode, false),
+            Some(b"\r".to_vec())
+        );
     }
 
     #[test]
