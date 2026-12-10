@@ -1072,6 +1072,10 @@ fn config_from_settings(settings: &AppSettings) -> Config {
             shape: cursor_shape_from_settings(settings),
             blinking: settings.cursor_blink,
         },
+        // Alacritty implements Kitty's progressive keyboard protocol, but
+        // deliberately leaves it opt-in. Enable it so modern TUIs can request
+        // disambiguated keys and event reporting from this terminal.
+        kitty_keyboard: true,
         ..Config::default()
     }
 }
@@ -1093,6 +1097,11 @@ fn cursor_shape_from_settings(settings: &AppSettings) -> ansi::CursorShape {
 mod tests {
     use super::*;
     use crate::theme::ThemeChoice;
+
+    #[test]
+    fn kitty_keyboard_protocol_is_enabled() {
+        assert!(config_from_settings(&AppSettings::default()).kitty_keyboard);
+    }
 
     #[test]
     fn program_titles_are_sanitized_and_bounded() {
