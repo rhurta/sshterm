@@ -313,7 +313,7 @@ mod log_capture_tests {
             Arc::new(Mutex::new(PlainTextCapture::default())),
             cache,
             Arc::new(AtomicU8::new(0)),
-            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(std::collections::VecDeque::new())),
         );
 
         // DECSET 2026 starts a synchronized update. Subsequent output is
