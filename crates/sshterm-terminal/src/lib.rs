@@ -26,7 +26,7 @@ use alacritty_terminal::{
     vte::ansi,
 };
 pub use backend::{OutputSink, TerminalIo};
-use backend::PlainTextCapture;
+use backend::{PlainTextCapture, ShellIntegrationUpdate};
 pub use colors::{theme_background, theme_border, theme_foreground};
 pub use context::ProcessContext;
 use futures::{StreamExt, channel::mpsc};
@@ -111,6 +111,7 @@ pub struct TerminalView {
     /// Lock-free snapshot of terminal modes for latency-sensitive input handling.
     mode_cache: Arc<std::sync::atomic::AtomicU32>,
     modify_other_keys_cache: Arc<std::sync::atomic::AtomicU8>,
+    shell_updates: Arc<std::sync::Mutex<std::collections::VecDeque<ShellIntegrationUpdate>>>,
     /// `None` while no session is attached (see `error`).
     io: Option<Arc<dyn TerminalIo>>,
     /// For building output sinks (see `output_sink`).
@@ -253,6 +254,31 @@ pub struct TerminalBell;
 
 impl EventEmitter<TerminalBell> for TerminalView {}
 
+
+/// Current working directory reported by shell integration (OSC 7).
+#[derive(Clone, Debug)]
+pub struct TerminalWorkingDirectoryChanged {
+    /// Validated file URI, retained as a URI so remote paths aren't treated as local.
+    pub uri: String,
+}
+impl EventEmitter<TerminalWorkingDirectoryChanged> for TerminalView {}
+
+/// OSC 133 shell prompt/command boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellPromptMark {
+    PromptStart,
+    CommandStart,
+    CommandExecuted,
+    CommandFinished { exit_status: Option<i32> },
+}
+
+/// Emitted for OSC 133 markers in the order received from the shell.
+#[derive(Clone, Debug)]
+pub struct TerminalPromptMark {
+    pub mark: ShellPromptMark,
+}
+impl EventEmitter<TerminalPromptMark> for TerminalView {}
+
 /// A likely remote filesystem path was Ctrl+clicked in terminal output.
 #[derive(Clone, Debug)]
 pub struct TerminalPathRequested {
@@ -362,6 +388,7 @@ impl TerminalView {
             term.lock().mode().bits(),
         ));
         let modify_other_keys_cache = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let shell_updates = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
 
         let mut view = Self {
             focus_handle,
@@ -378,6 +405,7 @@ impl TerminalView {
             term,
             mode_cache,
             modify_other_keys_cache,
+            shell_updates: shell_updates.clone(),
             io,
             event_proxy: proxy,
             rows: render::DEFAULT_ROWS,
@@ -504,6 +532,21 @@ impl TerminalView {
             // New output was parsed into the `Term`.
             Event::Wakeup => {
                 self.wakeup_pending.store(false, std::sync::atomic::Ordering::Release);
+                let updates = {
+                    let mut pending = self.shell_updates.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    std::mem::take(&mut *pending)
+                };
+                for update in updates {
+                    match update {
+                        ShellIntegrationUpdate::WorkingDirectory(uri) => {
+                            cx.emit(TerminalWorkingDirectoryChanged { uri });
+                        }
+                        ShellIntegrationUpdate::PromptMark(mark) => {
+                            cx.emit(TerminalPromptMark { mark });
+                        }
+                    }
+                }
                 self.cursor_visible = true;
                 let text = self.log_capture.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()).drain(false);
@@ -701,6 +744,7 @@ impl TerminalView {
             self.log_capture.clone(),
             self.mode_cache.clone(),
             self.modify_other_keys_cache.clone(),
+            self.shell_updates.clone(),
         )
     }
 

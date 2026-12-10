@@ -7,7 +7,7 @@
 //! receive input and resizes. Parsing stays off the UI thread, exactly as in
 //! upstream; the UI only locks the shared `Term` to render.
 
-use super::TerminalEventProxy;
+use super::{ShellPromptMark, TerminalEventProxy};
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     sync::FairMutex,
@@ -404,6 +404,126 @@ fn parse_modify_other_keys(params: &[u8]) -> Option<u8> {
     }
 }
 
+
+/// Parsed shell-integration metadata, delivered on the UI event loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShellIntegrationUpdate {
+    WorkingDirectory(String),
+    PromptMark(ShellPromptMark),
+}
+
+#[derive(Default)]
+struct ShellIntegrationParser {
+    state: ShellOscState,
+}
+
+#[derive(Default)]
+enum ShellOscState {
+    #[default]
+    Ground,
+    Escape,
+    Osc(Vec<u8>),
+    OscEscape(Vec<u8>),
+    IgnoreOsc,
+    IgnoreOscEscape,
+}
+
+impl ShellIntegrationParser {
+    const MAX_OSC_BYTES: usize = 8192;
+
+    fn feed(&mut self, bytes: &[u8]) -> Vec<ShellIntegrationUpdate> {
+        let mut updates = Vec::new();
+        for &byte in bytes {
+            let state = std::mem::take(&mut self.state);
+            self.state = match state {
+                ShellOscState::Ground => match byte {
+                    0x1b => ShellOscState::Escape,
+                    0x9d => ShellOscState::Osc(Vec::new()),
+                    _ => ShellOscState::Ground,
+                },
+                ShellOscState::Escape => match byte {
+                    b']' => ShellOscState::Osc(Vec::new()),
+                    0x1b => ShellOscState::Escape,
+                    _ => ShellOscState::Ground,
+                },
+                ShellOscState::Osc(mut payload) => match byte {
+                    0x07 | 0x9c => {
+                        if let Some(update) = parse_shell_osc(&payload) { updates.push(update); }
+                        ShellOscState::Ground
+                    }
+                    0x1b => ShellOscState::OscEscape(payload),
+                    _ if payload.len() < Self::MAX_OSC_BYTES => {
+                        payload.push(byte);
+                        ShellOscState::Osc(payload)
+                    }
+                    _ => ShellOscState::IgnoreOsc,
+                },
+                ShellOscState::OscEscape(mut payload) => match byte {
+                    b'\\' => {
+                        if let Some(update) = parse_shell_osc(&payload) { updates.push(update); }
+                        ShellOscState::Ground
+                    }
+                    0x1b => ShellOscState::OscEscape(payload),
+                    _ if payload.len() + 1 < Self::MAX_OSC_BYTES => {
+                        payload.push(0x1b);
+                        payload.push(byte);
+                        ShellOscState::Osc(payload)
+                    }
+                    _ => ShellOscState::IgnoreOsc,
+                },
+                ShellOscState::IgnoreOsc => match byte {
+                    0x07 | 0x9c => ShellOscState::Ground,
+                    0x1b => ShellOscState::IgnoreOscEscape,
+                    _ => ShellOscState::IgnoreOsc,
+                },
+                ShellOscState::IgnoreOscEscape => match byte {
+                    b'\\' => ShellOscState::Ground,
+                    0x1b => ShellOscState::IgnoreOscEscape,
+                    _ => ShellOscState::IgnoreOsc,
+                },
+            };
+        }
+        updates
+    }
+}
+
+fn parse_shell_osc(payload: &[u8]) -> Option<ShellIntegrationUpdate> {
+    let text = std::str::from_utf8(payload).ok()?;
+    let (command, value) = text.split_once(';').unwrap_or((text, ""));
+    match command {
+        "7" => {
+            let uri = url::Url::parse(value).ok()?;
+            if uri.scheme() != "file"
+                || uri.host_str().is_none()
+                || !uri.username().is_empty()
+                || uri.password().is_some()
+                || uri.query().is_some()
+                || uri.fragment().is_some()
+                || !uri.path().starts_with('/')
+                || value.len() > 4096
+            {
+                return None;
+            }
+            Some(ShellIntegrationUpdate::WorkingDirectory(uri.to_string()))
+        }
+        "133" => {
+            let (marker, metadata) = value.split_once(';').unwrap_or((value, ""));
+            let mark = match marker {
+                "A" => ShellPromptMark::PromptStart,
+                "B" => ShellPromptMark::CommandStart,
+                "C" => ShellPromptMark::CommandExecuted,
+                "D" => ShellPromptMark::CommandFinished {
+                    exit_status: metadata.split(';').next().filter(|s| !s.is_empty())
+                        .and_then(|s| s.parse::<i32>().ok()),
+                },
+                _ => return None,
+            };
+            Some(ShellIntegrationUpdate::PromptMark(mark))
+        }
+        _ => None,
+    }
+}
+
 /// Output side: parses session bytes into the shared `Term` and wakes the UI.
 /// Cheap to hold on a pump thread; `feed` may be called from any thread.
 pub struct OutputSink {
@@ -415,6 +535,8 @@ pub struct OutputSink {
     mode_cache: Arc<AtomicU32>,
     modify_other_keys: ModifyOtherKeysParser,
     modify_other_keys_cache: Arc<AtomicU8>,
+    shell_integration: ShellIntegrationParser,
+    shell_updates: Arc<Mutex<VecDeque<ShellIntegrationUpdate>>>,
 }
 
 impl OutputSink {
@@ -425,6 +547,7 @@ impl OutputSink {
         log_capture: Arc<Mutex<PlainTextCapture>>,
         mode_cache: Arc<AtomicU32>,
         modify_other_keys_cache: Arc<AtomicU8>,
+        shell_updates: Arc<Mutex<VecDeque<ShellIntegrationUpdate>>>,
     ) -> Self {
         Self {
             term,
@@ -435,11 +558,18 @@ impl OutputSink {
             mode_cache,
             modify_other_keys: ModifyOtherKeysParser::default(),
             modify_other_keys_cache,
+            shell_integration: ShellIntegrationParser::default(),
+            shell_updates,
         }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
         for chunk in bytes.chunks(64 * 1024) {
+            let updates = self.shell_integration.feed(chunk);
+            if !updates.is_empty() {
+                self.shell_updates.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .extend(updates);
+            }
             if let Some(level) = self.modify_other_keys.feed(chunk) {
                 self.modify_other_keys_cache.store(level, Ordering::Release);
             }
