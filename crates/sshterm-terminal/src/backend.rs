@@ -119,7 +119,7 @@ impl PlainTextCapture {
                     }
                 }
                 CaptureState::Osc => match byte {
-                    0x07 => self.state = CaptureState::Ground,
+                    0x07 | 0x9c => self.state = CaptureState::Ground,
                     0x1b => self.state = CaptureState::OscEscape,
                     _ => {}
                 },
