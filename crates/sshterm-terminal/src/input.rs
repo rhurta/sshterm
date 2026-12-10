@@ -815,7 +815,7 @@ fn modify_other_keys_bytes(
     if level == 1 {
         let is_ctrl_control_key = mods.control
             && ch.is_ascii()
-            && (ch.is_ascii_alphabetic() || ('@'..='_').contains(&ch) || ch == '?');
+            && (ch.is_ascii_alphabetic() || ('@'..='_').contains(&ch) || ('2'..='8').contains(&ch) || matches!(ch, ' ' | '/' | '?'));
         if !is_ctrl_control_key {
             return None;
         }
