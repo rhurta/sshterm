@@ -71,10 +71,15 @@ impl TerminalView {
                         }
                         return false;
                     }
-                    let context = io
-                        .foreground_process_group()
-                        .map(|pid| detect(&pid.to_string(), our_uid))
-                        .unwrap_or_default();
+                    let Some(pid) = io.foreground_process_group() else {
+                        // This backend does not expose a local foreground
+                        // process group, so polling cannot change the result.
+                        return false;
+                    };
+                    if !view.is_visible {
+                        return true;
+                    }
+                    let context = detect(&pid.to_string(), our_uid);
                     if context != view.process_context {
                         view.process_context = context;
                         cx.notify();

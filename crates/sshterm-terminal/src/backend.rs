@@ -81,6 +81,9 @@ impl PlainTextCapture {
         }
         match byte {
             0x1b => self.state = CaptureState::Escape,
+            0x9b => self.state = CaptureState::Csi,
+            0x9d => self.state = CaptureState::Osc,
+            0x90 | 0x98 | 0x9e | 0x9f => self.state = CaptureState::StringControl,
             b'\n' => self.commit_line(),
             b'\r' => self.cursor = 0,
             0x08 => self.cursor = self.cursor.saturating_sub(1),
@@ -88,7 +91,7 @@ impl PlainTextCapture {
                 let spaces = 8 - (self.cursor % 8);
                 for _ in 0..spaces { self.put_char(' '); }
             }
-            0x00..=0x1f | 0x7f => {}
+            0x00..=0x1f | 0x7f | 0x80..=0x9f => {}
             0x20..=0x7e => self.put_char(byte as char),
             0xc2..=0xdf => { self.utf8.push(byte); self.utf8_expected = 2; }
             0xe0..=0xef => { self.utf8.push(byte); self.utf8_expected = 3; }
@@ -121,17 +124,19 @@ impl PlainTextCapture {
                     _ => {}
                 },
                 CaptureState::OscEscape => {
-                    self.state = if byte == b'\\' { CaptureState::Ground } else if byte == 0x1b {
+                    self.state = if byte == b'\\' || byte == 0x9c { CaptureState::Ground } else if byte == 0x1b {
                         CaptureState::OscEscape
                     } else {
                         CaptureState::Osc
                     };
                 }
-                CaptureState::StringControl => {
-                    if byte == 0x1b { self.state = CaptureState::StringControlEscape; }
-                }
+                CaptureState::StringControl => match byte {
+                    0x9c => self.state = CaptureState::Ground,
+                    0x1b => self.state = CaptureState::StringControlEscape,
+                    _ => {}
+                },
                 CaptureState::StringControlEscape => {
-                    self.state = if byte == b'\\' { CaptureState::Ground } else {
+                    self.state = if byte == b'\\' || byte == 0x9c { CaptureState::Ground } else {
                         CaptureState::StringControl
                     };
                 }
@@ -252,6 +257,14 @@ mod log_capture_tests {
         capture.feed(b"mred\x1b[0m\r\nnext\x1b]0;title");
         capture.feed(b"\x07\r\n");
         assert_eq!(capture.drain(false), "hello red\nnext\n");
+    }
+
+    #[test]
+    fn strips_eight_bit_c1_control_sequences_from_session_logs() {
+        let mut capture = PlainTextCapture::default();
+        capture.feed(b"before\x9b31mred\x9b0m\x9d0;title\x9c");
+        capture.feed(b"\x90ignored dcs\x9cafter\n");
+        assert_eq!(capture.drain(false), "beforeredafter\n");
     }
 
     #[test]
