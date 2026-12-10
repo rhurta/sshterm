@@ -277,7 +277,7 @@ mod log_capture_tests {
             Arc::new(Mutex::new(PlainTextCapture::default())),
             cache.clone(),
             modify_other_keys.clone(),
-            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(Mutex::new(std::collections::VecDeque::new())),
         );
 
         sink.feed(b"\x1b[>4;");
