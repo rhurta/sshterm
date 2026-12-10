@@ -46,12 +46,15 @@ impl TerminalView {
         cx.spawn(async move |view, cx| loop {
             cx.background_executor().timer(POLL_INTERVAL).await;
             let alive = view.update(cx, |view, cx| {
-                let context = view
-                    .io
-                    .as_ref()
-                    .and_then(|io| io.foreground_process_group())
-                    .map(|pid| detect(&pid.to_string(), our_uid))
-                    .unwrap_or_default();
+                let context = view.io.as_ref().map(|io| {
+                    if io.is_remote_session() {
+                        ProcessContext::Remote
+                    } else {
+                        io.foreground_process_group()
+                            .map(|pid| detect(&pid.to_string(), our_uid))
+                            .unwrap_or_default()
+                    }
+                }).unwrap_or_default();
                 if context != view.process_context {
                     view.process_context = context;
                     cx.notify();

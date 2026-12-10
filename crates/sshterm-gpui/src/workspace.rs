@@ -1431,6 +1431,7 @@ impl Workspace {
         request: OpenRequest,
         cx: &mut Context<Self>,
     ) {
+        let remote_session = matches!(&request, OpenRequest::Connection(_));
         let sessions = Arc::clone(&self.sessions);
         let rt = self.rt.clone();
         let (tx, rx) = oneshot::channel();
@@ -1502,6 +1503,7 @@ impl Workspace {
                             Arc::clone(&sessions),
                             id.clone(),
                             rt.clone(),
+                            remote_session,
                         ));
                         panel.update(cx, |panel, cx| {
                             panel.set_session(id, io, cx);

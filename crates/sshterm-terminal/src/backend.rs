@@ -28,6 +28,10 @@ pub trait TerminalIo: Send + Sync {
     fn foreground_process_group(&self) -> Option<i32> {
         None
     }
+    /// Whether this terminal is connected to a remote host through a built-in session.
+    fn is_remote_session(&self) -> bool {
+        false
+    }
 }
 
 /// A byte-stream text extractor for session logs. Unlike the terminal grid, this

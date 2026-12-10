@@ -19,6 +19,7 @@ pub struct SessionIo {
     log_tx: tokio_mpsc::UnboundedSender<ScreenLogMessage>,
     write_tx: tokio_mpsc::UnboundedSender<SessionOutput>,
     log_finished: AtomicBool,
+    remote_session: bool,
 }
 
 enum SessionOutput {
@@ -32,7 +33,7 @@ enum ScreenLogMessage {
 }
 
 impl SessionIo {
-    pub fn new(sessions: Arc<SessionManager>, id: String, rt: Handle) -> Self {
+    pub fn new(sessions: Arc<SessionManager>, id: String, rt: Handle, remote_session: bool) -> Self {
         let (log_tx, mut log_rx) = tokio_mpsc::unbounded_channel();
         let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel();
         let writer_sessions = Arc::clone(&sessions);
@@ -91,6 +92,7 @@ impl SessionIo {
             log_tx,
             write_tx,
             log_finished: AtomicBool::new(false),
+            remote_session,
         }
     }
 
@@ -114,6 +116,10 @@ impl TerminalIo for SessionIo {
 
     fn resize(&self, size: WindowSize) {
         let _ = self.write_tx.send(SessionOutput::Resize(size));
+    }
+
+    fn is_remote_session(&self) -> bool {
+        self.remote_session
     }
 
     fn log_text(&self, text: &str) {
