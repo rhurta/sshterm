@@ -14,7 +14,7 @@ use alacritty_terminal::{
     term::Term,
     vte::ansi,
 };
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering}};
+use std::{collections::VecDeque, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering}}};
 
 /// Input side of a session, implemented by the app over its transport.
 pub trait TerminalIo: Send + Sync {
@@ -181,7 +181,7 @@ impl PlainTextCapture {
 
 #[cfg(test)]
 mod log_capture_tests {
-    use super::{ModifyOtherKeysParser, OutputSink, PlainTextCapture};
+    use super::{ModifyOtherKeysParser, OutputSink, PlainTextCapture, ShellIntegrationParser, ShellIntegrationUpdate};
     use crate::{SimpleDimensions, TerminalEventProxy};
     use alacritty_terminal::{
         sync::FairMutex,
@@ -192,6 +192,41 @@ mod log_capture_tests {
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
     };
+
+
+    #[test]
+    fn parses_osc7_working_directory_across_chunks_and_st_terminator() {
+        let mut parser = ShellIntegrationParser::default();
+        assert!(parser.feed(b"prompt\\x1b]7;file://remote.example/home/rod").is_empty());
+        assert_eq!(
+            parser.feed(b"olfo\\x1b\\\\"),
+            vec![ShellIntegrationUpdate::WorkingDirectory(
+                "file://remote.example/home/rodolfo".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn parses_osc133_prompt_marks_and_exit_status_in_order() {
+        let mut parser = ShellIntegrationParser::default();
+        assert_eq!(
+            parser.feed(b"\\x1b]133;A\\x07\\x1b]133;B\\x07\\x1b]133;C\\x07\\x1b]133;D;127\\x07"),
+            vec![
+                ShellIntegrationUpdate::PromptMark(ShellPromptMark::PromptStart),
+                ShellIntegrationUpdate::PromptMark(ShellPromptMark::CommandStart),
+                ShellIntegrationUpdate::PromptMark(ShellPromptMark::CommandExecuted),
+                ShellIntegrationUpdate::PromptMark(ShellPromptMark::CommandFinished { exit_status: Some(127) }),
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_invalid_or_untrusted_osc7_values() {
+        let mut parser = ShellIntegrationParser::default();
+        assert!(parser.feed(b"\\x1b]7;https://example.com/home\\x07").is_empty());
+        assert!(parser.feed(b"\\x1b]7;file:///home/rodolfo\\x07").is_empty());
+        assert!(parser.feed(b"\\x1b]7;file://host/home?token=secret\\x07").is_empty());
+    }
 
     #[test]
     fn captures_lines_beyond_a_two_line_scrollback_limit() {
@@ -242,6 +277,7 @@ mod log_capture_tests {
             Arc::new(Mutex::new(PlainTextCapture::default())),
             cache.clone(),
             modify_other_keys.clone(),
+            Arc::new(Mutex::new(VecDeque::new())),
         );
 
         sink.feed(b"\x1b[>4;");
@@ -277,6 +313,7 @@ mod log_capture_tests {
             Arc::new(Mutex::new(PlainTextCapture::default())),
             cache,
             Arc::new(AtomicU8::new(0)),
+            Arc::new(Mutex::new(VecDeque::new())),
         );
 
         // DECSET 2026 starts a synchronized update. Subsequent output is
