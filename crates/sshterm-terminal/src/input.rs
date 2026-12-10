@@ -854,7 +854,7 @@ mod tests {
     use alacritty_terminal::{
         index::{Column, Line, Point, Side},
         selection::{Selection, SelectionRange, SelectionType},
-        term::{Config, Term},
+        term::{Config, Term, TermMode},
         vte::ansi,
     };
     use futures::channel::mpsc;
