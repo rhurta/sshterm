@@ -470,7 +470,7 @@ impl TerminalView {
     /// leaving the terminal.
     fn report_focus_change(&self, focused: bool, cx: &mut Context<Self>) {
         if self.cached_mode().contains(TermMode::FOCUS_IN_OUT) {
-            self.write_bytes(if focused { b"\\x1b[I" } else { b"\\x1b[O" });
+            self.write_bytes(if focused { b"\x1b[I" } else { b"\x1b[O" });
         }
         cx.notify();
     }

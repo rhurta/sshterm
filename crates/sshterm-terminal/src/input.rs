@@ -1196,7 +1196,7 @@ mod tests {
     #[test]
     fn encodes_xterm_modify_other_keys_levels() {
         let mode = TermMode::empty();
-        let encode = |key: &str, level| {
+        let encode = |key: &'static str, level| {
             keystroke_to_bytes_with_modify_other_keys(
                 &Keystroke::parse(key).unwrap(), false, false, mode, false, level,
             )

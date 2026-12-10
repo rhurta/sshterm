@@ -181,7 +181,7 @@ impl PlainTextCapture {
 
 #[cfg(test)]
 mod log_capture_tests {
-    use super::{OutputSink, PlainTextCapture};
+    use super::{ModifyOtherKeysParser, OutputSink, PlainTextCapture};
     use crate::{SimpleDimensions, TerminalEventProxy};
     use alacritty_terminal::{
         sync::FairMutex,
