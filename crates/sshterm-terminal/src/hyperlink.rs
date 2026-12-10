@@ -87,7 +87,7 @@ pub(crate) fn remote_path_at<T>(term: &Term<T>, point: AlacPoint) -> Option<Stri
     while start > 0 && !is_boundary(chars[start - 1]) { start -= 1; }
     while end + 1 < chars.len() && !is_boundary(chars[end + 1]) { end += 1; }
     let token: String = chars[start..=end].iter().collect();
-    let token = token.trim_matches(|ch: char| matches!(ch, '.' | ':' | '!' | '?'));
+    let token = token.trim_end_matches(|ch: char| matches!(ch, '.' | ':' | '!' | '?'));
     let looks_like_path = token.starts_with('/')
         || token.starts_with("~/")
         || token.starts_with("./")
