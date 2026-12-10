@@ -794,7 +794,10 @@ fn modify_other_keys_bytes(
         return None;
     }
     let modifier = modifier_param(mods);
-    if modifier == 1 || matches!(keystroke.key.as_str(), "enter" | "tab" | "backspace" | "escape") {
+    if modifier == 1
+        || !(keystroke.key == "space" || keystroke.key.chars().count() == 1)
+        || matches!(keystroke.key.as_str(), "enter" | "tab" | "backspace" | "escape")
+    {
         return None;
     }
 
@@ -1205,6 +1208,8 @@ mod tests {
         assert_eq!(encode("alt-a", 1), Some(b"\x1ba".to_vec()));
         assert_eq!(encode("alt-a", 2), Some(b"\x1b[27;3;97~".to_vec()));
         assert_eq!(encode("shift-a", 2), Some(b"\x1b[27;2;65~".to_vec()));
+        assert_eq!(encode("ctrl-left", 2), Some(b"\x1b[1;5D".to_vec()));
+        assert_eq!(encode("ctrl-f1", 2), Some(b"\x1b[1;5P".to_vec()));
         assert_eq!(encode("ctrl-a", 0), Some(vec![1]));
     }
 
