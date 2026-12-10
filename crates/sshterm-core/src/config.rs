@@ -110,7 +110,6 @@ fn normalize_zoom_shortcut(value: &str, default: &str) -> String {
         && parts.iter().all(|part| matches!(part.to_ascii_lowercase().as_str(), "ctrl" | "control" | "shift" | "alt"));
     if valid_key && valid_modifiers { value.to_string() } else { default.to_string() }
 }
-}
 
 /// Largest scrollback the terminal widgets accept (xterm.js and alacritty).
 pub const MAX_SCROLLBACK_LINES: usize = 50_000;
