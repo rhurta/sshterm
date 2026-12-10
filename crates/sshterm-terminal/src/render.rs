@@ -39,7 +39,7 @@ const TEXT_STYLE: Flags = Flags::BOLD
     .union(Flags::ALL_UNDERLINES)
     .union(Flags::STRIKEOUT);
 
-fn cursor_cell_width<T>(term: &Term<T>) -> usize {
+fn cursor_cell_width(term: &Term<TerminalEventProxy>) -> usize {
     let point = term.renderable_content().cursor.point;
     let cell = &term.grid()[point.line][point.column];
     if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 }
