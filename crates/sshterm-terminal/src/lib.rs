@@ -375,6 +375,11 @@ impl TerminalView {
             view.report_focus_change(false, cx);
         });
 
+        let initial_process_context = if io.as_ref().is_some_and(|io| io.is_remote_session()) {
+            ProcessContext::Remote
+        } else {
+            ProcessContext::Normal
+        };
         let (tx, rx) = mpsc::unbounded();
         let proxy = TerminalEventProxy { tx };
         let config = config_from_settings(settings);
@@ -438,7 +443,7 @@ impl TerminalView {
             scroll_lines_remainder: 0.0,
             scroll_remainder_mode: None,
             scroll_remainder_direction: 0,
-            process_context: ProcessContext::Normal,
+            process_context: initial_process_context,
             last_bell: None,
             flash_until: None,
             hover_position: None,
@@ -761,6 +766,11 @@ impl TerminalView {
         if let Some(size) = self.current_window_size() {
             io.resize(size);
         }
+        self.process_context = if io.is_remote_session() {
+            ProcessContext::Remote
+        } else {
+            ProcessContext::Normal
+        };
         self.io = Some(io);
     }
 

@@ -50,10 +50,17 @@ impl SessionIo {
                     SessionOutput::Write(bytes) => {
                         // Preserve FIFO ordering and split large pastes without
                         // allowing independent Tokio tasks to reorder chunks.
+                        let mut failed = false;
                         for chunk in bytes.chunks(8 * 1024) {
                             if writer_sessions.write(&writer_id, chunk).await.is_err() {
+                                failed = true;
                                 break;
                             }
+                        }
+                        if failed {
+                            // The session is gone; stop draining queued input
+                            // rather than repeatedly issuing doomed writes.
+                            break;
                         }
                     }
                     SessionOutput::Resize(mut size) => {
@@ -68,7 +75,9 @@ impl SessionIo {
                                 }
                             }
                         }
-                        let _ = writer_sessions.resize(&writer_id, size.num_cols, size.num_lines).await;
+                        if writer_sessions.resize(&writer_id, size.num_cols, size.num_lines).await.is_err() {
+                            break;
+                        }
                     }
                 }
             }

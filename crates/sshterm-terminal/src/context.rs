@@ -2,7 +2,7 @@
 //! like Ptyxis and Black Box: red while running as root, green during SSH.
 //!
 //! Linux only: the PTY's foreground process group is inspected via `/proc`.
-//! Elsewhere every tab is reported as `Normal`.
+//! Built-in SSH sessions are reported as `Remote` on every platform.
 
 use super::TerminalView;
 use crate::colors::rgba_hex;
@@ -42,29 +42,51 @@ impl TerminalView {
     }
 
     pub(crate) fn start_context_polling(&mut self, cx: &mut Context<Self>) {
-        let our_uid = effective_uid("self");
-        cx.spawn(async move |view, cx| loop {
-            cx.background_executor().timer(POLL_INTERVAL).await;
-            let alive = view.update(cx, |view, cx| {
-                let context = view.io.as_ref().map(|io| {
-                    if io.is_remote_session() {
-                        ProcessContext::Remote
-                    } else {
-                        io.foreground_process_group()
-                            .map(|pid| detect(&pid.to_string(), our_uid))
-                            .unwrap_or_default()
+        // Process inspection is based on Linux /proc. On other platforms it
+        // can never produce a useful local process context; built-in SSH
+        // sessions are classified directly when their I/O is attached.
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = cx;
+            return;
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let our_uid = effective_uid("self");
+            cx.spawn(async move |view, cx| loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                let keep_polling = view.update(cx, |view, cx| {
+                    // Hidden tabs do not need live process-context updates.
+                    if !view.is_visible {
+                        return true;
                     }
-                }).unwrap_or_default();
-                if context != view.process_context {
-                    view.process_context = context;
-                    cx.notify();
+                    let Some(io) = view.io.as_ref() else {
+                        return true;
+                    };
+                    if io.is_remote_session() {
+                        if view.process_context != ProcessContext::Remote {
+                            view.process_context = ProcessContext::Remote;
+                            cx.notify();
+                        }
+                        return false;
+                    }
+                    let context = io
+                        .foreground_process_group()
+                        .map(|pid| detect(&pid.to_string(), our_uid))
+                        .unwrap_or_default();
+                    if context != view.process_context {
+                        view.process_context = context;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(keep_polling, Ok(true)) {
+                    break;
                 }
-            });
-            if alive.is_err() {
-                break;
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
     }
 }
 
