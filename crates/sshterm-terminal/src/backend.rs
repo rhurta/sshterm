@@ -303,6 +303,7 @@ mod log_capture_tests {
     fn ignores_unrelated_or_invalid_private_modes() {
         let mut parser = ModifyOtherKeysParser::default();
         assert_eq!(parser.feed(b"\x1b[?1;2h\x1b[>5;2m\x1b[>4;3m"), None);
+        assert_eq!(parser.feed(b"\x1b]title contains \x1b[>4;2m but is only text\x07"), None);
         assert_eq!(parser.level, 0);
     }
 
