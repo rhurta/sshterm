@@ -19,6 +19,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::Focusable;
 use gpui_kit::{
     Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba, Render,
