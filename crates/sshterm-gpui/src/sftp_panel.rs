@@ -225,6 +225,7 @@ pub struct SftpPanel {
     notice: Option<String>,
     pending_conflicts: Option<ConflictPrompt>,
     path_sync: Vec<(Which, String)>,
+    pending_remote_path: Option<String>,
     emitter_tx: futures::channel::mpsc::UnboundedSender<SftpTransferProgress>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -303,6 +304,7 @@ impl SftpPanel {
             notice: None,
             pending_conflicts: None,
             path_sync: Vec::new(),
+            pending_remote_path: None,
             emitter_tx,
             focus_handle,
             _subscriptions: subscriptions,
@@ -315,6 +317,16 @@ impl SftpPanel {
 
     pub fn is_connected(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// Navigate the remote browser to a path requested from terminal output.
+    /// If the SFTP connection is still starting, defer navigation until ready.
+    pub fn open_remote_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            self.navigate(Which::Remote, path, cx);
+        } else {
+            self.pending_remote_path = Some(path);
+        }
     }
 
     pub fn set_background_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
@@ -337,7 +349,8 @@ impl SftpPanel {
             .push((Which::Remote, info.current_path.clone()));
         self.session = Some(info);
         self.connecting = false;
-        self.load_remote(None, cx);
+        let requested_path = self.pending_remote_path.take();
+        self.load_remote(requested_path, cx);
         self.load_local(None, cx);
     }
 

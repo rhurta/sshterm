@@ -77,6 +77,14 @@ impl TerminalView {
                 cx.stop_propagation();
                 return;
             }
+            if event.click_count <= 1 {
+                if let Some(path) = self.remote_path_at(event.position) {
+                    cx.emit(crate::TerminalPathRequested { path });
+                    window.focus(&self.focus_handle, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
         }
 
         let Some(code) = button_code(event.button) else {

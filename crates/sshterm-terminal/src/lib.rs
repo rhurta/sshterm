@@ -250,6 +250,14 @@ pub struct TerminalBell;
 
 impl EventEmitter<TerminalBell> for TerminalView {}
 
+/// A likely remote filesystem path was Ctrl+clicked in terminal output.
+#[derive(Clone, Debug)]
+pub struct TerminalPathRequested {
+    pub path: String,
+}
+
+impl EventEmitter<TerminalPathRequested> for TerminalView {}
+
 /// Bells closer together than this are dropped (e.g. `cat` on a binary file).
 const BELL_MIN_INTERVAL: Duration = Duration::from_millis(100);
 const BELL_FLASH_DURATION: Duration = Duration::from_millis(150);

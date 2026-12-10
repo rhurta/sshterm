@@ -30,7 +30,7 @@ use sshterm_core::sftp::{self, SftpManager};
 use sshterm_core::tunnel::TunnelManager;
 use sshterm_core::vault_service::{self, VaultState};
 use sshterm_core::{paths, store};
-use sshterm_terminal::{AppSettings, TerminalExited, log_layout_bounds};
+use sshterm_terminal::{AppSettings, TerminalExited, TerminalPathRequested, log_layout_bounds};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
@@ -1236,6 +1236,19 @@ impl Workspace {
                     }
                 }
             }));
+        let path_panel = panel.downgrade();
+        self._subscriptions.push(cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &TerminalPathRequested, window, cx| {
+                let connection_id = path_panel
+                    .upgrade()
+                    .and_then(|panel| panel.read(cx).connection_id().map(str::to_owned));
+                if let Some(connection_id) = connection_id {
+                    this.open_sftp_path(connection_id, event.path.clone(), window, cx);
+                }
+            },
+        ));
 
         dock.update(cx, |dock, cx| {
             dock.add_panel_view(
@@ -1271,6 +1284,23 @@ impl Workspace {
 
         self.apply_active(Some(panel.downgrade()), cx);
         self.start_open(panel, request, cx);
+    }
+
+    /// Open a remote path in a new SFTP tab for the originating connection.
+    pub fn open_sftp_path(
+        &mut self,
+        connection_id: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_sftp(connection_id.clone(), window, cx);
+        if let Some(panel) = self.sftp_panels.iter().rev()
+            .filter_map(WeakEntity::upgrade)
+            .find(|panel| panel.read(cx).connection_id() == connection_id)
+        {
+            panel.update(cx, |panel, cx| panel.open_remote_path(path, cx));
+        }
     }
 
     /// Opens an SFTP browser tab for a vault connection and connects it on the

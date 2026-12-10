@@ -60,6 +60,44 @@ pub(crate) fn openable_url(uri: &str) -> Option<String> {
     (OPENABLE_SCHEMES.contains(&url.scheme()) && url.host().is_some()).then(|| url.into())
 }
 
+/// Extract a path-like token from the grid cell under the pointer. Only
+/// explicit Unix path prefixes are accepted; ordinary words and URLs are not.
+pub(crate) fn remote_path_at<T>(term: &Term<T>, point: AlacPoint) -> Option<String> {
+    let grid = term.grid();
+    if point.line < grid.topmost_line()
+        || point.line > grid.bottommost_line()
+        || point.column.0 >= grid.columns()
+    {
+        return None;
+    }
+    let mut chars = Vec::with_capacity(grid.columns());
+    for column in 0..grid.columns() {
+        let cell = &grid[point.line][Column(column)];
+        if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            chars.push(' ');
+        } else {
+            chars.push(cell.c);
+        }
+    }
+    let is_boundary = |ch: char| {
+        ch.is_whitespace() || matches!(ch, '\'' | '"' | '<' | '>' | '[' | ']' | '{' | '}' | '(' | ')' | ',' | ';' | '|')
+    };
+    let mut start = point.column.0;
+    let mut end = point.column.0;
+    while start > 0 && !is_boundary(chars[start - 1]) { start -= 1; }
+    while end + 1 < chars.len() && !is_boundary(chars[end + 1]) { end += 1; }
+    let token: String = chars[start..=end].iter().collect();
+    let token = token.trim_matches(|ch: char| matches!(ch, '.' | ':' | '!' | '?'));
+    let looks_like_path = token.starts_with('/')
+        || token.starts_with("~/")
+        || token.starts_with("./")
+        || token.starts_with("../");
+    if !looks_like_path || token.len() < 2 || token.chars().any(char::is_control) {
+        return None;
+    }
+    Some(token.to_string())
+}
+
 impl TerminalView {
     /// The link under the pointer at `position`, read from `term` (which the
     /// caller has locked).
@@ -71,6 +109,13 @@ impl TerminalView {
 
     pub(crate) fn link_at(&self, position: Point<Pixels>) -> Option<Hyperlink> {
         self.link_in(&self.term.lock(), position)
+    }
+
+    pub(crate) fn remote_path_at(&self, position: Point<Pixels>) -> Option<String> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let (cell, _) = self.cell_in(position, grid.columns(), grid.screen_lines())?;
+        remote_path_at(&term, viewport_to_grid(cell, grid.display_offset()))
     }
 
     /// Track the pointer for the link preview; redraws when the link under
