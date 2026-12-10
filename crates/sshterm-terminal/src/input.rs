@@ -132,8 +132,15 @@ impl TerminalView {
             cx.stop_propagation();
         }
 
-        let app_cursor = self.cached_mode().contains(TermMode::APP_CURSOR);
-        if let Some(bytes) = keystroke_to_bytes(keystroke, app_cursor, event.prefer_character_input) {
+        let mode = self.cached_mode();
+        let app_cursor = mode.contains(TermMode::APP_CURSOR);
+        let app_keypad = mode.contains(TermMode::APP_KEYPAD);
+        if let Some(bytes) = keystroke_to_bytes(
+            keystroke,
+            app_cursor,
+            app_keypad,
+            event.prefer_character_input,
+        ) {
             self.cursor_visible = true;
             self.scroll_to_bottom_for_input(cx);
             self.write_bytes(&bytes);
@@ -534,6 +541,7 @@ fn pasted_line_count(text: &str) -> usize {
 fn keystroke_to_bytes(
     keystroke: &Keystroke,
     app_cursor: bool,
+    app_keypad: bool,
     prefer_character_input: bool,
 ) -> Option<Vec<u8>> {
     let mods = &keystroke.modifiers;
@@ -552,7 +560,12 @@ fn keystroke_to_bytes(
         && mods.alt
         && keystroke.key_char.is_some();
 
-    if let Some(bytes) = special_key_bytes(&keystroke.key, modifier_param(mods), app_cursor) {
+    if let Some(bytes) = special_key_bytes(
+        &keystroke.key,
+        modifier_param(mods),
+        app_cursor,
+        app_keypad,
+    ) {
         return Some(bytes);
     }
 
@@ -608,11 +621,29 @@ fn modifier_param(mods: &Modifiers) -> u8 {
 /// Cursor, editing and function keys, in xterm's encoding. Unmodified cursor
 /// keys honor application cursor mode (SS3); modified keys carry the modifier
 /// parameter (`CSI 1;<mod>A`, `CSI 15;<mod>~`).
-fn special_key_bytes(key: &str, modifier: u8, app_cursor: bool) -> Option<Vec<u8>> {
+fn special_key_bytes(
+    key: &str,
+    modifier: u8,
+    app_cursor: bool,
+    app_keypad: bool,
+) -> Option<Vec<u8>> {
     let letter = |c: char, ss3: bool| match modifier {
         1 if ss3 => format!("\x1bO{c}"),
         1 => format!("\x1b[{c}"),
         _ => format!("\x1b[1;{modifier}{c}"),
+    };
+    let keypad = |normal: &str, application: char| {
+        if app_keypad {
+            if modifier == 1 {
+                format!("\x1bO{application}")
+            } else {
+                format!("\x1b[1;{modifier}{application}")
+            }
+        } else if modifier == 1 {
+            normal.to_string()
+        } else {
+            String::new()
+        }
     };
     let tilde = |code: u8| match modifier {
         1 => format!("\x1b[{code}~"),
@@ -645,6 +676,24 @@ fn special_key_bytes(key: &str, modifier: u8, app_cursor: bool) -> Option<Vec<u8
         "f18" => tilde(32),
         "f19" => tilde(33),
         "f20" => tilde(34),
+        "numpad0" | "numpad-0" => keypad("0", 'p'),
+        "numpad1" | "numpad-1" => keypad("1", 'q'),
+        "numpad2" | "numpad-2" => keypad("2", 'r'),
+        "numpad3" | "numpad-3" => keypad("3", 's'),
+        "numpad4" | "numpad-4" => keypad("4", 't'),
+        "numpad5" | "numpad-5" => keypad("5", 'u'),
+        "numpad6" | "numpad-6" => keypad("6", 'v'),
+        "numpad7" | "numpad-7" => keypad("7", 'w'),
+        "numpad8" | "numpad-8" => keypad("8", 'x'),
+        "numpad9" | "numpad-9" => keypad("9", 'y'),
+        "numpaddecimal" | "numpad-period" => keypad(".", 'n'),
+        "numpaddivide" | "numpad-slash" => keypad("/", 'o'),
+        "numpadmultiply" | "numpad-asterisk" => keypad("*", 'j'),
+        "numpadsubtract" | "numpad-minus" => keypad("-", 'm'),
+        "numpadadd" | "numpad-plus" => keypad("+", 'k'),
+        "numpadenter" => keypad("\r", 'M'),
+        "numpadequals" => keypad("=", 'X'),
+        "numpadcomma" => keypad(",", 'l'),
         "insert" => tilde(2),
         "delete" => tilde(3),
         "pageup" => tilde(5),
@@ -785,7 +834,11 @@ mod tests {
     }
 
     fn bytes(keys: &'static str, app_cursor: bool) -> Option<Vec<u8>> {
-        keystroke_to_bytes(&Keystroke::parse(keys).unwrap(), app_cursor, false)
+        keystroke_to_bytes(&Keystroke::parse(keys).unwrap(), app_cursor, false, false)
+    }
+
+    fn keypad_bytes(keys: &'static str, app_keypad: bool) -> Option<Vec<u8>> {
+        keystroke_to_bytes(&Keystroke::parse(keys).unwrap(), false, app_keypad, false)
     }
 
     #[test]
@@ -804,15 +857,15 @@ mod tests {
             let mut keystroke = Keystroke::parse(keys).unwrap();
             keystroke.key_char = Some(ch.to_string());
             assert_eq!(
-                keystroke_to_bytes(&keystroke, false, true),
+                keystroke_to_bytes(&keystroke, false, false, true),
                 Some(ch.as_bytes().to_vec())
             );
         }
         // Without a layout character the flag changes nothing.
         let plain = Keystroke::parse("ctrl-alt-2").unwrap();
         assert_eq!(
-            keystroke_to_bytes(&plain, false, true),
-            keystroke_to_bytes(&plain, false, false)
+            keystroke_to_bytes(&plain, false, false, true),
+            keystroke_to_bytes(&plain, false, false, false)
         );
     }
 
@@ -828,6 +881,55 @@ mod tests {
         // Ctrl+/ is undo in readline and Emacs.
         assert_eq!(bytes("ctrl-/", false), Some(vec![0x1f]));
         assert_eq!(bytes("ctrl-2", false), Some(vec![0]));
+    }
+
+    #[test]
+    fn encodes_numeric_and_application_keypad_keys() {
+        for (key, character) in [
+            ("numpad0", b"0".as_slice()),
+            ("numpad1", b"1".as_slice()),
+            ("numpad2", b"2".as_slice()),
+            ("numpad3", b"3".as_slice()),
+            ("numpad4", b"4".as_slice()),
+            ("numpad5", b"5".as_slice()),
+            ("numpad6", b"6".as_slice()),
+            ("numpad7", b"7".as_slice()),
+            ("numpad8", b"8".as_slice()),
+            ("numpad9", b"9".as_slice()),
+            ("numpaddecimal", b".".as_slice()),
+            ("numpaddivide", b"/".as_slice()),
+            ("numpadmultiply", b"*".as_slice()),
+            ("numpadsubtract", b"-".as_slice()),
+            ("numpadadd", b"+".as_slice()),
+            ("numpadenter", b"\r".as_slice()),
+            ("numpadequals", b"=".as_slice()),
+            ("numpadcomma", b",".as_slice()),
+        ] {
+            assert_eq!(keypad_bytes(key, false), Some(character.to_vec()), "{key}");
+        }
+
+        for (key, sequence) in [
+            ("numpad0", b"\x1bOp".as_slice()),
+            ("numpad1", b"\x1bOq".as_slice()),
+            ("numpad2", b"\x1bOr".as_slice()),
+            ("numpad3", b"\x1bOs".as_slice()),
+            ("numpad4", b"\x1bOt".as_slice()),
+            ("numpad5", b"\x1bOu".as_slice()),
+            ("numpad6", b"\x1bOv".as_slice()),
+            ("numpad7", b"\x1bOw".as_slice()),
+            ("numpad8", b"\x1bOx".as_slice()),
+            ("numpad9", b"\x1bOy".as_slice()),
+            ("numpaddecimal", b"\x1bOn".as_slice()),
+            ("numpaddivide", b"\x1bOo".as_slice()),
+            ("numpadmultiply", b"\x1bOj".as_slice()),
+            ("numpadsubtract", b"\x1bOm".as_slice()),
+            ("numpadadd", b"\x1bOk".as_slice()),
+            ("numpadenter", b"\x1bOM".as_slice()),
+            ("numpadequals", b"\x1bOX".as_slice()),
+            ("numpadcomma", b"\x1bOl".as_slice()),
+        ] {
+            assert_eq!(keypad_bytes(key, true), Some(sequence.to_vec()), "{key}");
+        }
     }
 
     #[test]
