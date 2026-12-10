@@ -1200,6 +1200,8 @@ mod tests {
         };
         assert_eq!(encode("ctrl-i", 1), Some(b"\x1b[27;5;105~".to_vec()));
         assert_eq!(encode("ctrl-shift-a", 1), Some(b"\x1b[27;6;65~".to_vec()));
+        assert_eq!(encode("ctrl-2", 1), Some(b"\x1b[27;5;50~".to_vec()));
+        assert_eq!(encode("ctrl-space", 1), Some(b"\x1b[27;5;32~".to_vec()));
         assert_eq!(encode("alt-a", 1), Some(b"\x1ba".to_vec()));
         assert_eq!(encode("alt-a", 2), Some(b"\x1b[27;3;97~".to_vec()));
         assert_eq!(encode("shift-a", 2), Some(b"\x1b[27;2;65~".to_vec()));
