@@ -639,10 +639,8 @@ fn special_key_bytes(
             } else {
                 format!("\x1b[1;{modifier}{application}")
             }
-        } else if modifier == 1 {
-            normal.to_string()
         } else {
-            String::new()
+            normal.to_string()
         }
     };
     let tilde = |code: u8| match modifier {
