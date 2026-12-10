@@ -582,7 +582,30 @@ impl Render for TerminalView {
                             window.focus(&search_focus, cx);
                             cx.stop_propagation();
                         })
-                        .child(Input::new(&self.search_input).small().w_full())
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(Input::new(&self.search_input).small().flex_1())
+                                .child({
+                                    let view = view.clone();
+                                    div()
+                                        .id("close-scrollback-search")
+                                        .flex_none()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .hover(|style| style.bg(cx.theme().muted))
+                                        .child("×")
+                                        .on_click(move |_, window, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.close_search(window, cx);
+                                            });
+                                        })
+                                })
+                        )
                         .when_some(status, |this, message| {
                             this.child(
                                 div()
