@@ -28,8 +28,9 @@ const MAX_DEBUG_LOG_BYTES: u64 = 2 * 1024 * 1024;
 static DEBUG_LOG_LOCK: Mutex<()> = Mutex::new(());
 /// Last logged size signature per source. Keyed by source because the terminal
 /// view, dock panel and workspace row are sampled in the same paint pass.
-static LOGGED_METRICS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
-    std::sync::OnceLock::new();
+static LOGGED_METRICS: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<(&'static str, u8), String>>,
+> = std::sync::OnceLock::new();
 
 #[derive(Clone, Copy)]
 pub enum DebugEvent {
@@ -123,7 +124,7 @@ impl DebugEvent {
 /// Signature of the values that mean "the size changed". Volatile fields such
 /// as display offset and total line count are recorded in the line but must not
 /// trigger a write on every refresh.
-fn metrics_key(event: DebugEvent) -> Option<String> {
+fn metrics_key(event: DebugEvent) -> Option<((&'static str, u8), String)> {
     match event {
         DebugEvent::TerminalMetrics {
             source,
@@ -138,14 +139,17 @@ fn metrics_key(event: DebugEvent) -> Option<String> {
             line_height,
             cell_metrics_measured,
             ..
-        } => Some(format!(
-            "{source}:{bounds_width:.1}x{bounds_height:.1}:{cell_width:.2}x{cell_height:.2}:{cols}x{rows}:{screen_lines}:{font_size:.1}:{line_height:.2}:{cell_metrics_measured}"
+        } => Some((
+            (source, 0),
+            format!(
+                "{bounds_width:.1}x{bounds_height:.1}:{cell_width:.2}x{cell_height:.2}:{cols}x{rows}:{screen_lines}:{font_size:.1}:{line_height:.2}:{cell_metrics_measured}"
+            ),
         )),
         DebugEvent::LayoutBounds {
             source,
             width,
             height,
-        } => Some(format!("{source}:{width:.1}x{height:.1}")),
+        } => Some(((source, 1), format!("{width:.1}x{height:.1}"))),
         _ => None,
     }
 }
@@ -156,14 +160,17 @@ fn metrics_key(event: DebugEvent) -> Option<String> {
 pub fn append_debug_event(event: DebugEvent) -> Result<(), String> {
     // Metrics are sampled from paint callbacks. Deduplicate before touching the
     // config file so unchanged sizes cost nothing per frame.
-    if let Some(key) = metrics_key(event) {
+    if let Some((key, signature)) = metrics_key(event) {
         let mut last = LOGGED_METRICS
-            .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if !last.insert(key) {
+        if last.get(&key) == Some(&signature) {
             return Ok(());
         }
+        // Keep only the latest signature for each fixed diagnostic source and
+        // event type; a user resizing a window must not grow this cache forever.
+        last.insert(key, signature);
     }
     if !Config::load(&paths::config_path()).debug_logging {
         return Ok(());

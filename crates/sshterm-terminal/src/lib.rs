@@ -135,6 +135,8 @@ pub struct TerminalView {
     cell_height: f32,
     program_name: String,
     last_bounds: Option<Bounds<gpui_kit::Pixels>>,
+    /// Last dimensions recorded in diagnostics; avoids taking the Term lock on every frame.
+    last_logged_metrics: Option<(u32, u32, u32, u32, usize, usize, u32, u32, bool)>,
     title: Option<String>,
     error: Option<String>,
     keystroke_sub: Option<Subscription>,
@@ -425,6 +427,7 @@ impl TerminalView {
             cell_height: render::DEFAULT_CELL_HEIGHT,
             program_name: program_name.into(),
             last_bounds: None,
+            last_logged_metrics: None,
             title: None,
             error: None,
             keystroke_sub: None,
@@ -846,9 +849,21 @@ impl TerminalView {
         let cols = ((width - scrollbar_width).max(0.0) / self.cell_width).floor().max(1.0) as usize;
         let rows = (height / self.cell_height).floor().max(1.0) as usize;
 
-        // Log before the early return: an unchanged row count is still useful
-        // when the bounds or font metrics are wrong.
-        {
+        // Diagnostics only need a fresh terminal snapshot when layout or
+        // font metrics change. Avoid locking the terminal on every paint pass.
+        let metrics_signature = (
+            width.to_bits(),
+            height.to_bits(),
+            self.cell_width.to_bits(),
+            self.cell_height.to_bits(),
+            cols,
+            rows,
+            self.font_size.to_bits(),
+            self.settings.line_height.to_bits(),
+            self.cell_metrics_measured,
+        );
+        if self.last_logged_metrics != Some(metrics_signature) {
+            self.last_logged_metrics = Some(metrics_signature);
             let term = self.term.lock();
             let grid = term.grid();
             log_terminal_metrics(
