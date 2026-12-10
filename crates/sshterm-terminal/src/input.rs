@@ -178,7 +178,14 @@ impl TerminalView {
             let handled = if self.settings.middle_click_copy && self.has_selection() {
                 self.copy_selection_to_clipboard(cx)
             } else if self.settings.middle_click_paste {
-                self.paste_from_clipboard(window, cx)
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                {
+                    self.paste_from_primary(window, cx)
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                {
+                    self.paste_from_clipboard(window, cx)
+                }
             } else {
                 false
             };
@@ -333,8 +340,12 @@ impl TerminalView {
             cx.notify();
         }
         drop(term);
-        if self.settings.copy_on_selection && self.has_selection() {
-            self.copy_selection_to_clipboard(cx);
+        if self.settings.copy_on_selection {
+            if let Some(text) = self.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                cx.write_to_primary(ClipboardItem::new_string(text));
+            }
         }
         cx.stop_propagation();
     }
@@ -356,6 +367,29 @@ impl TerminalView {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return false;
         };
+        self.paste_text_with_confirmation(text, window, cx)
+    }
+
+    /// Paste from the X11/Wayland primary selection on Linux, matching the
+    /// conventional middle-click terminal behavior.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(crate) fn paste_from_primary(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(text) = cx.read_from_primary().and_then(|item| item.text()) else {
+            return false;
+        };
+        self.paste_text_with_confirmation(text, window, cx)
+    }
+
+    fn paste_text_with_confirmation(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.settings.confirm_multiline_paste && text.contains(['\r', '\n']) {
             let lines = pasted_line_count(&text);
             let description = crate::i18n::tr("paste.description")
