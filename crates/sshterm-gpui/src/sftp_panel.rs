@@ -117,6 +117,24 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+/// Split a remote file path into the directory to browse and the file name to select.
+/// A trailing slash denotes a directory and must not trigger file fallback.
+fn remote_file_parent(path: &str) -> Option<(String, String)> {
+    if path.ends_with('/') {
+        return None;
+    }
+    let trimmed = path.trim_end_matches('/');
+    let (parent, name) = match trimmed.rsplit_once('/') {
+        Some(("", name)) => ("/", name),
+        Some((parent, name)) => (parent, name),
+        None => (".", trimmed),
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some((parent.to_string(), name.to_string()))
+}
+
 fn format_time(secs: u64) -> String {
     chrono::DateTime::from_timestamp(secs as i64, 0)
         .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
@@ -473,7 +491,25 @@ impl SftpPanel {
         let manager = Arc::clone(&self.manager);
         let (tx, rx) = oneshot::channel();
         self.rt.spawn(async move {
-            let _ = tx.send(manager.list(&session_id, path).await);
+            let result = manager.list(&session_id, path.clone()).await;
+            let result = match result {
+                Ok(directory) => Ok((directory, None)),
+                Err(original_error) => {
+                    // Ctrl+click can target either a directory or a file. SFTP
+                    // LIST on a file fails, so list its parent and select it.
+                    if let Some((parent, name)) = path.as_deref().and_then(remote_file_parent) {
+                        match manager.list(&session_id, Some(parent)).await {
+                            Ok(directory) if directory.entries.iter().any(|entry| entry.name == name) => {
+                                Ok((directory, Some(name)))
+                            }
+                            _ => Err(original_error),
+                        }
+                    } else {
+                        Err(original_error)
+                    }
+                }
+            };
+            let _ = tx.send(result);
         });
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
@@ -483,13 +519,21 @@ impl SftpPanel {
                 panel.update(cx, |panel, cx| {
                     panel.remote.loading = false;
                     match result {
-                        Ok(directory) => {
+                        Ok((directory, selected_name)) => {
                             panel.remote.path = directory.current_path.clone();
                             panel.remote.parent = directory.parent_path;
                             panel.remote.rows =
                                 directory.entries.iter().map(Row::from_remote).collect();
                             panel.remote.selected.clear();
                             panel.remote.anchor = None;
+                            panel.remote.cursor = None;
+                            if let Some(name) = selected_name {
+                                if let Some(row) = panel.remote.rows.iter().find(|row| row.name == name) {
+                                    panel.remote.selected.insert(row.path.clone());
+                                    panel.remote.anchor = Some(row.path.clone());
+                                    panel.remote.cursor = Some(row.path.clone());
+                                }
+                            }
                             panel
                                 .path_sync
                                 .push((Which::Remote, directory.current_path));
@@ -1974,5 +2018,19 @@ impl Render for SftpPanel {
                             .child(self.transfers_view(cx)),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod remote_path_tests {
+    use super::remote_file_parent;
+
+    #[test]
+    fn remote_file_parent_splits_posix_paths() {
+        assert_eq!(remote_file_parent("/var/log/app.log"), Some(("/var/log".into(), "app.log".into())));
+        assert_eq!(remote_file_parent("/README.md"), Some(("/".into(), "README.md".into())));
+        assert_eq!(remote_file_parent("relative.txt"), Some((".".into(), "relative.txt".into())));
+        assert_eq!(remote_file_parent("/var/log/"), None);
+        assert_eq!(remote_file_parent("/var/log/.."), None);
     }
 }
