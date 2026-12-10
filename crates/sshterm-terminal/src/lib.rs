@@ -110,6 +110,7 @@ pub struct TerminalView {
     term: Arc<FairMutex<Term<TerminalEventProxy>>>,
     /// Lock-free snapshot of terminal modes for latency-sensitive input handling.
     mode_cache: Arc<std::sync::atomic::AtomicU32>,
+    modify_other_keys_cache: Arc<std::sync::atomic::AtomicU8>,
     /// `None` while no session is attached (see `error`).
     io: Option<Arc<dyn TerminalIo>>,
     /// For building output sinks (see `output_sink`).
@@ -360,6 +361,7 @@ impl TerminalView {
         let mode_cache = Arc::new(std::sync::atomic::AtomicU32::new(
             term.lock().mode().bits(),
         ));
+        let modify_other_keys_cache = Arc::new(std::sync::atomic::AtomicU8::new(0));
 
         let mut view = Self {
             focus_handle,
@@ -375,6 +377,7 @@ impl TerminalView {
             search_error: None,
             term,
             mode_cache,
+            modify_other_keys_cache,
             io,
             event_proxy: proxy,
             rows: render::DEFAULT_ROWS,
@@ -697,6 +700,7 @@ impl TerminalView {
             self.wakeup_pending.clone(),
             self.log_capture.clone(),
             self.mode_cache.clone(),
+            self.modify_other_keys_cache.clone(),
         )
     }
 
