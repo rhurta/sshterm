@@ -1297,7 +1297,7 @@ impl Workspace {
         self.open_sftp(connection_id.clone(), window, cx);
         if let Some(panel) = self.sftp_panels.iter().rev()
             .filter_map(WeakEntity::upgrade)
-            .find(|panel| panel.read(cx).connection_id() == Some(connection_id.as_str()))
+            .find(|panel| panel.read(cx).connection_id() == connection_id.as_str())
         {
             panel.update(cx, |panel, cx| panel.open_remote_path(path, cx));
         }
