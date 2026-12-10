@@ -273,15 +273,19 @@ fn terminal_app_settings(config: &Config, active_backdrop: WindowBackdrop) -> Ap
     } else {
         1.
     };
+    let terminal = config.terminal.clone().normalized();
     AppSettings {
-        copy_on_selection: config.terminal.copy_on_selection,
-        right_click_copy: config.terminal.right_click_copy,
-        middle_click_copy: config.terminal.middle_click_copy,
-        right_click_paste: config.terminal.right_click_paste,
-        middle_click_paste: config.terminal.middle_click_paste,
-        ctrl_c_copy: config.terminal.ctrl_c_copy,
-        confirm_multiline_paste: config.terminal.confirm_multiline_paste,
-        scrollback: config.terminal.scrollback_lines,
+        copy_on_selection: terminal.copy_on_selection,
+        right_click_copy: terminal.right_click_copy,
+        middle_click_copy: terminal.middle_click_copy,
+        right_click_paste: terminal.right_click_paste,
+        middle_click_paste: terminal.middle_click_paste,
+        ctrl_c_copy: terminal.ctrl_c_copy,
+        confirm_multiline_paste: terminal.confirm_multiline_paste,
+        scrollback: terminal.scrollback_lines,
+        zoom_in_shortcut: terminal.zoom_in_shortcut.clone(),
+        zoom_out_shortcut: terminal.zoom_out_shortcut.clone(),
+        zoom_reset_shortcut: terminal.zoom_reset_shortcut.clone(),
         background_opacity,
         ..AppSettings::default()
     }

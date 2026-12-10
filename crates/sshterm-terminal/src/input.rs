@@ -13,6 +13,42 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window,
 };
 
+fn zoom_shortcut_matches(keystroke: &Keystroke, shortcut: &str) -> bool {
+    let mut parts: Vec<&str> = shortcut.split('+').collect();
+    let Some(key) = parts.pop() else { return false };
+    let mut control = false;
+    let mut shift = false;
+    let mut alt = false;
+    for modifier in parts {
+        match modifier.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => control = true,
+            "shift" => shift = true,
+            "alt" => alt = true,
+            _ => return false,
+        }
+    }
+    let actual = keystroke.key.as_str();
+    let key_matches = match key.to_ascii_lowercase().as_str() {
+        "equal" => actual == "=" || actual == "+",
+        "minus" => actual == "-",
+        "plus" => actual == "+",
+        "comma" => actual == ",",
+        "period" => actual == ".",
+        "slash" => actual == "/",
+        "semicolon" => actual == ";",
+        "quote" => actual == "'",
+        "backtick" => actual == "`",
+        "bracketleft" => actual == "[",
+        "bracketright" => actual == "]",
+        _ => actual.eq_ignore_ascii_case(key),
+    };
+    let shifted_equal = key == "=" && actual == "+" && keystroke.modifiers.shift && !shift;
+    key_matches
+        && keystroke.modifiers.control == control
+        && (keystroke.modifiers.shift == shift || shifted_equal)
+        && keystroke.modifiers.alt == alt
+}
+
 impl TerminalView {
     pub(crate) fn handle_key_down(
         &mut self,
@@ -45,16 +81,18 @@ impl TerminalView {
             return;
         }
 
-        // Zoom: Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0 (Ptyxis, GNOME Console, WT).
-        if keystroke.modifiers.control && !keystroke.modifiers.alt {
-            let steps = match keystroke.key.as_str() {
-                "=" | "+" => Some(1.0),
-                "-" => Some(-1.0),
-                "0" => Some(0.0),
-                _ => None,
-            };
-            if let Some(steps) = steps {
-                self.zoom(steps, window, cx);
+        // Zoom shortcuts are configurable. Leave them to full-screen programs
+        // while the alternate screen is active.
+        if !self.cached_mode().contains(TermMode::ALT_SCREEN) {
+            let shortcuts = [
+                (&self.settings.zoom_in_shortcut, 1.0),
+                (&self.settings.zoom_out_shortcut, -1.0),
+                (&self.settings.zoom_reset_shortcut, 0.0),
+            ];
+            if let Some((_, steps)) = shortcuts.iter()
+                .find(|(shortcut, _)| zoom_shortcut_matches(keystroke, shortcut))
+            {
+                self.zoom(*steps, window, cx);
                 cx.stop_propagation();
                 return;
             }

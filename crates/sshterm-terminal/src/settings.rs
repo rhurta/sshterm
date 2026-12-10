@@ -39,6 +39,9 @@ pub struct AppSettings {
     /// Opacity of the terminal's default background over a configured image
     /// or transparent window.
     pub background_opacity: f32,
+    pub zoom_in_shortcut: String,
+    pub zoom_out_shortcut: String,
+    pub zoom_reset_shortcut: String,
 }
 
 impl Default for AppSettings {
@@ -64,6 +67,9 @@ impl Default for AppSettings {
             ctrl_c_copy: true,
             confirm_multiline_paste: true,
             background_opacity: 1.0,
+            zoom_in_shortcut: "Ctrl+=".to_string(),
+            zoom_out_shortcut: "Ctrl+-".to_string(),
+            zoom_reset_shortcut: "Ctrl+0".to_string(),
         }
     }
 }
@@ -79,6 +85,18 @@ impl AppSettings {
         self.line_height = clamp(self.line_height as f64, LINE_HEIGHT_RANGE) as f32;
         self.scrollback = clamp(self.scrollback as f64, SCROLLBACK_RANGE) as usize;
         self.background_opacity = clamp(self.background_opacity as f64, (0.2, 1.0)) as f32;
+        for (shortcut, default) in [
+            (&mut self.zoom_in_shortcut, "Ctrl+="),
+            (&mut self.zoom_out_shortcut, "Ctrl+-"),
+            (&mut self.zoom_reset_shortcut, "Ctrl+0"),
+        ] {
+            let value = shortcut.trim();
+            if value.is_empty() || value.len() > 32 || value.chars().any(char::is_control) {
+                *shortcut = default.to_string();
+            } else if value != shortcut.as_str() {
+                *shortcut = value.to_string();
+            }
+        }
         self
     }
 }

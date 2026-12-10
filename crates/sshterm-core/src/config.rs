@@ -43,7 +43,7 @@ pub enum LogMode {
     Raw,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
     pub copy_on_selection: bool,
@@ -58,6 +58,10 @@ pub struct TerminalSettings {
     pub confirm_multi_terminal_send: bool,
     /// Keep a terminal tab visible after its SSH process exits, so final output can be inspected.
     pub keep_disconnected_sessions: bool,
+    /// Terminal zoom shortcuts, configurable in config.toml (e.g. "Ctrl+=", "Ctrl+-", "Ctrl+0").
+    pub zoom_in_shortcut: String,
+    pub zoom_out_shortcut: String,
+    pub zoom_reset_shortcut: String,
     /// Lines of output kept above the visible screen (0 disables scrollback).
     pub scrollback_lines: usize,
 }
@@ -74,6 +78,9 @@ impl Default for TerminalSettings {
             confirm_multiline_paste: true,
             confirm_multi_terminal_send: true,
             keep_disconnected_sessions: false,
+            zoom_in_shortcut: "Ctrl+=".to_string(),
+            zoom_out_shortcut: "Ctrl+-".to_string(),
+            zoom_reset_shortcut: "Ctrl+0".to_string(),
             scrollback_lines: 5000,
         }
     }
@@ -83,8 +90,26 @@ impl TerminalSettings {
     /// Keep hand-edited scrollback values within the supported range.
     pub fn normalized(mut self) -> Self {
         self.scrollback_lines = self.scrollback_lines.clamp(0, MAX_SCROLLBACK_LINES);
+        self.zoom_in_shortcut = normalize_zoom_shortcut(&self.zoom_in_shortcut, "Ctrl+=");
+        self.zoom_out_shortcut = normalize_zoom_shortcut(&self.zoom_out_shortcut, "Ctrl+-");
+        self.zoom_reset_shortcut = normalize_zoom_shortcut(&self.zoom_reset_shortcut, "Ctrl+0");
         self
     }
+}
+
+fn normalize_zoom_shortcut(value: &str, default: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 32 || value.chars().any(char::is_control) {
+        return default.to_string();
+    }
+    let mut parts: Vec<&str> = value.split('+').collect();
+    let Some(key) = parts.pop() else { return default.to_string() };
+    let valid_key = (key.len() == 1 && key.is_ascii())
+        || matches!(key.to_ascii_lowercase().as_str(), "plus" | "equal" | "minus" | "comma" | "period" | "slash" | "semicolon" | "quote" | "backtick" | "bracketleft" | "bracketright");
+    let valid_modifiers = !parts.is_empty()
+        && parts.iter().all(|part| matches!(part.to_ascii_lowercase().as_str(), "ctrl" | "control" | "shift" | "alt"));
+    if valid_key && valid_modifiers { value.to_string() } else { default.to_string() }
+}
 }
 
 /// Largest scrollback the terminal widgets accept (xterm.js and alacritty).
