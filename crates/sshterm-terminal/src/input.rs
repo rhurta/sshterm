@@ -22,8 +22,13 @@ impl TerminalView {
     ) {
         let keystroke = &event.keystroke;
         let mods = &keystroke.modifiers;
-        if self.search_open && keystroke.key == "escape" {
-            self.close_search(window, cx);
+        if self.search_open {
+            if keystroke.key == "escape" {
+                self.close_search(window, cx);
+            }
+            // The search Input handles text editing and Enter navigation itself.
+            // Never let bubbled key events reach the terminal encoder while the
+            // search overlay is open (otherwise the query is also sent remotely).
             cx.stop_propagation();
             return;
         }
