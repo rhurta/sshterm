@@ -1091,8 +1091,10 @@ mod tests {
             keystroke_to_bytes(&Keystroke::parse("escape").unwrap(), false, false, mode, false),
             Some(b"\x1b[27;1u".to_vec())
         );
+        let mut plain = Keystroke::parse("a").unwrap();
+        plain.key_char = Some("a".to_string());
         assert_eq!(
-            keystroke_to_bytes(&Keystroke::parse("a").unwrap(), false, false, mode, false),
+            keystroke_to_bytes(&plain, false, false, mode, false),
             Some(b"a".to_vec())
         );
     }
