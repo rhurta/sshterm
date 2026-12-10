@@ -14,7 +14,7 @@ use alacritty_terminal::{
     term::Term,
     vte::ansi,
 };
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering}};
 
 /// Input side of a session, implemented by the app over its transport.
 pub trait TerminalIo: Send + Sync {
@@ -190,7 +190,7 @@ mod log_capture_tests {
     use futures::channel::mpsc;
     use std::sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
     };
 
     #[test]
@@ -240,6 +240,7 @@ mod log_capture_tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(Mutex::new(PlainTextCapture::default())),
             cache.clone(),
+            Arc::new(AtomicU8::new(0)),
         );
 
         sink.feed(b"\x1b[?1h");
@@ -267,6 +268,7 @@ mod log_capture_tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(Mutex::new(PlainTextCapture::default())),
             cache,
+            Arc::new(AtomicU8::new(0)),
         );
 
         // DECSET 2026 starts a synchronized update. Subsequent output is
@@ -278,12 +280,102 @@ mod log_capture_tests {
         assert!(sink.sync_timeout().is_none());
     }
 
+
+    #[test]
+    fn observes_modify_other_keys_modes_across_chunks_and_reset() {
+        let mut parser = ModifyOtherKeysParser::default();
+        assert_eq!(parser.feed(b"prefix\x1b[>4;"), None);
+        assert_eq!(parser.feed(b"2mtext"), Some(2));
+        assert_eq!(parser.feed(b"\x1b[>4m"), Some(0));
+        assert_eq!(parser.feed(b"\x1b[>4;1m"), Some(1));
+        assert_eq!(parser.feed(b"\x1bc"), Some(0));
+    }
+
+    #[test]
+    fn ignores_unrelated_or_invalid_private_modes() {
+        let mut parser = ModifyOtherKeysParser::default();
+        assert_eq!(parser.feed(b"\x1b[?1;2h\x1b[>5;2m\x1b[>4;3m"), None);
+        assert_eq!(parser.level, 0);
+    }
+
     #[test]
     fn preserves_final_unterminated_line() {
         let mut capture = PlainTextCapture::default();
         capture.feed(b"partial");
         assert_eq!(capture.drain(false), "");
         assert_eq!(capture.drain(true), "partial\n");
+    }
+}
+
+
+/// Incremental observer for xterm's modifyOtherKeys private mode.
+/// It watches the raw stream independently of Alacritty so sequences split
+/// across transport chunks are still recognized.
+#[derive(Default)]
+struct ModifyOtherKeysParser {
+    state: ModifyOtherKeysState,
+    level: u8,
+}
+
+#[derive(Default)]
+enum ModifyOtherKeysState {
+    #[default]
+    Ground,
+    Escape,
+    Csi(Vec<u8>),
+}
+
+impl ModifyOtherKeysParser {
+    fn feed(&mut self, bytes: &[u8]) -> Option<u8> {
+        let mut changed = None;
+        for &byte in bytes {
+            let state = std::mem::take(&mut self.state);
+            self.state = match state {
+                ModifyOtherKeysState::Ground => {
+                    if byte == 0x1b { ModifyOtherKeysState::Escape } else { ModifyOtherKeysState::Ground }
+                }
+                ModifyOtherKeysState::Escape => match byte {
+                    b'[' => ModifyOtherKeysState::Csi(Vec::new()),
+                    b'c' => {
+                        if self.level != 0 { self.level = 0; changed = Some(0); }
+                        ModifyOtherKeysState::Ground
+                    }
+                    0x1b => ModifyOtherKeysState::Escape,
+                    _ => ModifyOtherKeysState::Ground,
+                },
+                ModifyOtherKeysState::Csi(mut params) => {
+                    if byte == 0x1b {
+                        ModifyOtherKeysState::Escape
+                    } else if (0x40..=0x7e).contains(&byte) {
+                        if byte == b'm' {
+                            if let Some(level) = parse_modify_other_keys(&params) {
+                                if level != self.level {
+                                    self.level = level;
+                                    changed = Some(level);
+                                }
+                            }
+                        }
+                        ModifyOtherKeysState::Ground
+                    } else if (0x20..=0x3f).contains(&byte) && params.len() < 32 {
+                        params.push(byte);
+                        ModifyOtherKeysState::Csi(params)
+                    } else {
+                        ModifyOtherKeysState::Ground
+                    }
+                }
+            };
+        }
+        changed
+    }
+}
+
+fn parse_modify_other_keys(params: &[u8]) -> Option<u8> {
+    let level = params.strip_prefix(b">4")?;
+    match level {
+        b"" | b";0" => Some(0),
+        b";1" => Some(1),
+        b";2" => Some(2),
+        _ => None,
     }
 }
 
@@ -296,6 +388,8 @@ pub struct OutputSink {
     wakeup_pending: Arc<AtomicBool>,
     log_capture: Arc<Mutex<PlainTextCapture>>,
     mode_cache: Arc<AtomicU32>,
+    modify_other_keys: ModifyOtherKeysParser,
+    modify_other_keys_cache: Arc<AtomicU8>,
 }
 
 impl OutputSink {
@@ -305,6 +399,7 @@ impl OutputSink {
         wakeup_pending: Arc<AtomicBool>,
         log_capture: Arc<Mutex<PlainTextCapture>>,
         mode_cache: Arc<AtomicU32>,
+        modify_other_keys_cache: Arc<AtomicU8>,
     ) -> Self {
         Self {
             term,
@@ -313,11 +408,16 @@ impl OutputSink {
             wakeup_pending,
             log_capture,
             mode_cache,
+            modify_other_keys: ModifyOtherKeysParser::default(),
+            modify_other_keys_cache,
         }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
         for chunk in bytes.chunks(64 * 1024) {
+            if let Some(level) = self.modify_other_keys.feed(chunk) {
+                self.modify_other_keys_cache.store(level, Ordering::Release);
+            }
             self.log_capture.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).feed(chunk);
             let mut term = self.term.lock();
             self.parser.advance(&mut *term, chunk);
