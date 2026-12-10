@@ -234,14 +234,22 @@ mod log_capture_tests {
             proxy.clone(),
         )));
         let cache = Arc::new(AtomicU32::new(term.lock().mode().bits()));
+        let modify_other_keys = Arc::new(AtomicU8::new(0));
         let mut sink = OutputSink::new(
             term,
             proxy,
             Arc::new(AtomicBool::new(false)),
             Arc::new(Mutex::new(PlainTextCapture::default())),
             cache.clone(),
-            Arc::new(AtomicU8::new(0)),
+            modify_other_keys.clone(),
         );
+
+        sink.feed(b"\x1b[>4;");
+        assert_eq!(modify_other_keys.load(Ordering::Acquire), 0);
+        sink.feed(b"2m");
+        assert_eq!(modify_other_keys.load(Ordering::Acquire), 2);
+        sink.feed(b"\x1b[>4m");
+        assert_eq!(modify_other_keys.load(Ordering::Acquire), 0);
 
         sink.feed(b"\x1b[?1h");
         assert!(TermMode::from_bits_truncate(cache.load(Ordering::Acquire))
