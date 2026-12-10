@@ -510,7 +510,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
         &query,
     ) {
         any = true;
-        let terminal = state.borrow().config.terminal;
+        let terminal = state.borrow().config.terminal.clone();
         fn s(key: &str) -> String {
             i18n::tr(key)
         }
