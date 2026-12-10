@@ -57,10 +57,6 @@ impl TerminalView {
             cx.spawn(async move |view, cx| loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
                 let keep_polling = view.update(cx, |view, cx| {
-                    // Hidden tabs do not need live process-context updates.
-                    if !view.is_visible {
-                        return true;
-                    }
                     let Some(io) = view.io.as_ref() else {
                         return true;
                     };
@@ -76,6 +72,7 @@ impl TerminalView {
                         // process group, so polling cannot change the result.
                         return false;
                     };
+                    // Hidden tabs do not need live process-context updates.
                     if !view.is_visible {
                         return true;
                     }
