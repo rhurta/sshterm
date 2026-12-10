@@ -331,6 +331,8 @@ enum ModifyOtherKeysState {
     Ground,
     Escape,
     Csi(Vec<u8>),
+    String,
+    StringEscape,
 }
 
 impl ModifyOtherKeysParser {
@@ -339,17 +341,31 @@ impl ModifyOtherKeysParser {
         for &byte in bytes {
             let state = std::mem::take(&mut self.state);
             self.state = match state {
-                ModifyOtherKeysState::Ground => {
-                    if byte == 0x1b { ModifyOtherKeysState::Escape } else { ModifyOtherKeysState::Ground }
-                }
+                ModifyOtherKeysState::Ground => match byte {
+                    0x1b => ModifyOtherKeysState::Escape,
+                    0x9b => ModifyOtherKeysState::Csi(Vec::new()),
+                    0x90 | 0x98 | 0x9d | 0x9e | 0x9f => ModifyOtherKeysState::String,
+                    _ => ModifyOtherKeysState::Ground,
+                },
                 ModifyOtherKeysState::Escape => match byte {
                     b'[' => ModifyOtherKeysState::Csi(Vec::new()),
+                    b']' | b'P' | b'X' | b'^' | b'_' => ModifyOtherKeysState::String,
                     b'c' => {
                         if self.level != 0 { self.level = 0; changed = Some(0); }
                         ModifyOtherKeysState::Ground
                     }
                     0x1b => ModifyOtherKeysState::Escape,
                     _ => ModifyOtherKeysState::Ground,
+                },
+                ModifyOtherKeysState::String => match byte {
+                    0x07 | 0x9c => ModifyOtherKeysState::Ground,
+                    0x1b => ModifyOtherKeysState::StringEscape,
+                    _ => ModifyOtherKeysState::String,
+                },
+                ModifyOtherKeysState::StringEscape => match byte {
+                    b'\\' => ModifyOtherKeysState::Ground,
+                    0x1b => ModifyOtherKeysState::StringEscape,
+                    _ => ModifyOtherKeysState::String,
                 },
                 ModifyOtherKeysState::Csi(mut params) => {
                     if byte == 0x1b {
