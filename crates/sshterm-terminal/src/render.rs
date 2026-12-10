@@ -39,6 +39,12 @@ const TEXT_STYLE: Flags = Flags::BOLD
     .union(Flags::ALL_UNDERLINES)
     .union(Flags::STRIKEOUT);
 
+fn cursor_cell_width<T>(term: &Term<T>) -> usize {
+    let point = term.renderable_content().cursor.point;
+    let cell = &term.grid()[point.line][point.column];
+    if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 }
+}
+
 impl TerminalView {
     pub(super) fn buffer_segments_for_term(
         term: &Term<TerminalEventProxy>,
@@ -290,6 +296,9 @@ impl Render for TerminalView {
                     line: cursor_line as usize,
                     column: cursor.point.column.0,
                 });
+            // The metadata snapshot above intentionally covers no rows, so it
+            // cannot infer cursor width from the row renderer.
+            buffer.cursor_cells = cursor_cell_width(&term);
 
             let selection = term.selection.as_ref().and_then(|s| s.to_range(&term));
             (
@@ -970,6 +979,20 @@ mod tests {
     use alacritty_terminal::{term::Config, vte::ansi};
     use futures::channel::mpsc;
     use std::time::Instant;
+
+    #[test]
+    fn cached_cursor_metadata_preserves_wide_character_width() {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(16, DEFAULT_ROWS),
+            TerminalEventProxy { tx },
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, "月\x1b[1;1H".as_bytes());
+
+        assert_eq!(cursor_cell_width(&term), 2);
+    }
 
     #[test]
     fn renders_tabs_as_spaces() {
