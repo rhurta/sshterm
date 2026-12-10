@@ -141,6 +141,7 @@ impl TerminalView {
             app_keypad,
             mode,
             event.prefer_character_input,
+            self.modify_other_keys_cache.load(std::sync::atomic::Ordering::Acquire),
         ) {
             self.cursor_visible = true;
             self.scroll_to_bottom_for_input(cx);
@@ -546,6 +547,19 @@ fn keystroke_to_bytes(
     mode: TermMode,
     prefer_character_input: bool,
 ) -> Option<Vec<u8>> {
+    keystroke_to_bytes_with_modify_other_keys(
+        keystroke, app_cursor, app_keypad, mode, prefer_character_input, 0,
+    )
+}
+
+fn keystroke_to_bytes_with_modify_other_keys(
+    keystroke: &Keystroke,
+    app_cursor: bool,
+    app_keypad: bool,
+    mode: TermMode,
+    prefer_character_input: bool,
+    modify_other_keys: u8,
+) -> Option<Vec<u8>> {
     let mods = &keystroke.modifiers;
     // Leave application-level tab-switch chords to the host window.
     if keystroke.key == "tab" && (mods.control || mods.alt) {
@@ -557,6 +571,9 @@ fn keystroke_to_bytes(
     // GPUI currently reports key-down only, so never advertise or synthesize
     // repeat/release events or associated text.
     if let Some(bytes) = kitty_key_bytes(keystroke, mode, prefer_character_input) {
+        return Some(bytes);
+    }
+    if let Some(bytes) = modify_other_keys_bytes(keystroke, modify_other_keys, prefer_character_input) {
         return Some(bytes);
     }
     if keystroke.key == "tab" && mods.shift {
@@ -759,6 +776,53 @@ fn kitty_key_bytes(
     None
 }
 
+
+/// xterm modifyOtherKeys uses CSI 27;modifier;code~ for modified text keys.
+/// Level 1 is limited to keys whose Ctrl form would otherwise be a C0/DEL
+/// control byte; level 2 reports every modified printable key.
+fn modify_other_keys_bytes(
+    keystroke: &Keystroke,
+    level: u8,
+    prefer_character_input: bool,
+) -> Option<Vec<u8>> {
+    if level == 0 || level > 2 {
+        return None;
+    }
+    let mods = &keystroke.modifiers;
+    let altgr = prefer_character_input && mods.control && mods.alt && keystroke.key_char.is_some();
+    if altgr {
+        return None;
+    }
+    let modifier = modifier_param(mods);
+    if modifier == 1 || matches!(keystroke.key.as_str(), "enter" | "tab" | "backspace" | "escape") {
+        return None;
+    }
+
+    let mut chars = if let Some(text) = keystroke.key_char.as_deref() {
+        text.chars()
+    } else if keystroke.key == "space" {
+        " ".chars()
+    } else {
+        keystroke.key.chars()
+    };
+    let mut ch = chars.next()?;
+    if chars.next().is_some() || ch.is_control() {
+        return None;
+    }
+    if mods.shift && ch.is_ascii_lowercase() {
+        ch = ch.to_ascii_uppercase();
+    }
+    if level == 1 {
+        let is_ctrl_control_key = mods.control
+            && ch.is_ascii()
+            && (ch.is_ascii_alphabetic() || ('@'..='_').contains(&ch) || ch == '?');
+        if !is_ctrl_control_key {
+            return None;
+        }
+    }
+    Some(format!("\x1b[27;{modifier};{}~", ch as u32).into_bytes())
+}
+
 /// xterm modifier parameter: 1 + Shift(1) + Alt(2) + Ctrl(4).
 fn modifier_param(mods: &Modifiers) -> u8 {
     1 + mods.shift as u8 + 2 * mods.alt as u8 + 4 * mods.control as u8
@@ -850,7 +914,7 @@ fn special_key_bytes(
 #[cfg(test)]
 mod tests {
     use super::super::{SimpleDimensions, TerminalEventProxy};
-    use super::{keystroke_to_bytes, pasted_line_count, paste_bytes, selection_columns};
+    use super::{keystroke_to_bytes, keystroke_to_bytes_with_modify_other_keys, pasted_line_count, paste_bytes, selection_columns};
     use alacritty_terminal::{
         index::{Column, Line, Point, Side},
         selection::{Selection, SelectionRange, SelectionType},
@@ -1122,6 +1186,37 @@ mod tests {
         assert_eq!(
             keystroke_to_bytes(&Keystroke::parse("enter").unwrap(), false, false, mode, false),
             Some(b"\r".to_vec())
+        );
+    }
+
+
+    #[test]
+    fn encodes_xterm_modify_other_keys_levels() {
+        let mode = TermMode::empty();
+        let encode = |key: &str, level| {
+            keystroke_to_bytes_with_modify_other_keys(
+                &Keystroke::parse(key).unwrap(), false, false, mode, false, level,
+            )
+        };
+        assert_eq!(encode("ctrl-i", 1), Some(b"\x1b[27;5;105~".to_vec()));
+        assert_eq!(encode("ctrl-shift-a", 1), Some(b"\x1b[27;6;65~".to_vec()));
+        assert_eq!(encode("alt-a", 1), Some(b"\x1ba".to_vec()));
+        assert_eq!(encode("alt-a", 2), Some(b"\x1b[27;3;97~".to_vec()));
+        assert_eq!(encode("shift-a", 2), Some(b"\x1b[27;2;65~".to_vec()));
+        assert_eq!(encode("ctrl-a", 0), Some(vec![1]));
+    }
+
+    #[test]
+    fn modify_other_keys_does_not_consume_altgr_or_application_tab() {
+        let mut altgr = Keystroke::parse("ctrl-alt-2").unwrap();
+        altgr.key_char = Some("@".to_string());
+        assert_eq!(
+            keystroke_to_bytes_with_modify_other_keys(&altgr, false, false, TermMode::empty(), true, 2),
+            Some(b"@".to_vec())
+        );
+        assert_eq!(
+            keystroke_to_bytes_with_modify_other_keys(&Keystroke::parse("ctrl-tab").unwrap(), false, false, TermMode::empty(), false, 2),
+            None
         );
     }
 
