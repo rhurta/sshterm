@@ -637,6 +637,14 @@ fn special_key_bytes(key: &str, modifier: u8, app_cursor: bool) -> Option<Vec<u8
         "f10" => tilde(21),
         "f11" => tilde(23),
         "f12" => tilde(24),
+        "f13" => tilde(25),
+        "f14" => tilde(26),
+        "f15" => tilde(28),
+        "f16" => tilde(29),
+        "f17" => tilde(31),
+        "f18" => tilde(32),
+        "f19" => tilde(33),
+        "f20" => tilde(34),
         "insert" => tilde(2),
         "delete" => tilde(3),
         "pageup" => tilde(5),
@@ -827,6 +835,16 @@ mod tests {
         assert_eq!(bytes("f1", false), Some(b"\x1bOP".to_vec()));
         assert_eq!(bytes("f5", false), Some(b"\x1b[15~".to_vec()));
         assert_eq!(bytes("f12", false), Some(b"\x1b[24~".to_vec()));
+        assert_eq!(bytes("f13", false), Some(b"\x1b[25~".to_vec()));
+        assert_eq!(bytes("f14", false), Some(b"\x1b[26~".to_vec()));
+        assert_eq!(bytes("f15", false), Some(b"\x1b[28~".to_vec()));
+        assert_eq!(bytes("f16", false), Some(b"\x1b[29~".to_vec()));
+        assert_eq!(bytes("f17", false), Some(b"\x1b[31~".to_vec()));
+        assert_eq!(bytes("f18", false), Some(b"\x1b[32~".to_vec()));
+        assert_eq!(bytes("f19", false), Some(b"\x1b[33~".to_vec()));
+        assert_eq!(bytes("f20", false), Some(b"\x1b[34~".to_vec()));
+        assert_eq!(bytes("shift-f13", false), Some(b"\x1b[25;2~".to_vec()));
+        assert_eq!(bytes("ctrl-f20", false), Some(b"\x1b[34;5~".to_vec()));
         assert_eq!(bytes("shift-f5", false), Some(b"\x1b[15;2~".to_vec()));
         assert_eq!(bytes("ctrl-f1", false), Some(b"\x1b[1;5P".to_vec()));
         assert_eq!(bytes("insert", false), Some(b"\x1b[2~".to_vec()));
