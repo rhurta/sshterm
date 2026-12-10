@@ -97,6 +97,8 @@ pub struct TerminalView {
     /// Native single-line input used by the scrollback search overlay.
     search_input: Entity<InputState>,
     _search_subscription: Subscription,
+    _focus_in_subscription: Subscription,
+    _focus_out_subscription: Subscription,
     search_open: bool,
     search_query: String,
     search_regex: Option<RegexSearch>,
@@ -336,6 +338,16 @@ impl TerminalView {
                 InputEvent::Focus | InputEvent::Blur => {}
             },
         );
+        // Track focus across the terminal and its descendants (including the
+        // scrollback search field) so applications using DECSET 1004 receive
+        // accurate focus-in / focus-out notifications.
+        let focus_in_subscription = cx.on_focus_in(&focus_handle, window, |view, _, cx| {
+            view.report_focus_change(true, cx);
+        });
+        let focus_out_subscription = cx.on_focus_out(&focus_handle, window, |view, _, _, cx| {
+            view.report_focus_change(false, cx);
+        });
+
         let (tx, rx) = mpsc::unbounded();
         let proxy = TerminalEventProxy { tx };
         let config = config_from_settings(settings);
@@ -353,6 +365,8 @@ impl TerminalView {
             focus_handle,
             search_input,
             _search_subscription: search_subscription,
+            _focus_in_subscription: focus_in_subscription,
+            _focus_out_subscription: focus_out_subscription,
             search_open: false,
             search_query: String::new(),
             search_regex: None,
@@ -445,6 +459,17 @@ impl TerminalView {
                 cx.stop_propagation();
             }
         }));
+    }
+
+    /// Forward focus transitions only when the application enabled xterm's
+    /// focus-reporting mode (DECSET 1004). The focus subscriptions cover the
+    /// terminal subtree, so moving into its search overlay is not reported as
+    /// leaving the terminal.
+    fn report_focus_change(&self, focused: bool, cx: &mut Context<Self>) {
+        if self.cached_mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.write_bytes(if focused { b"\\x1b[I" } else { b"\\x1b[O" });
+        }
+        cx.notify();
     }
 
     /// Events from the `Term` and the PTY thread, handled on the UI thread.
