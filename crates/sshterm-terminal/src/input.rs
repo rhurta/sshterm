@@ -135,7 +135,7 @@ impl TerminalView {
         let mode = self.cached_mode();
         let app_cursor = mode.contains(TermMode::APP_CURSOR);
         let app_keypad = mode.contains(TermMode::APP_KEYPAD);
-        if let Some(bytes) = keystroke_to_bytes(
+        if let Some(bytes) = keystroke_to_bytes_with_modify_other_keys(
             keystroke,
             app_cursor,
             app_keypad,
