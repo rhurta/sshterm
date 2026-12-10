@@ -197,9 +197,9 @@ mod log_capture_tests {
     #[test]
     fn parses_osc7_working_directory_across_chunks_and_st_terminator() {
         let mut parser = ShellIntegrationParser::default();
-        assert!(parser.feed(b"prompt\\x1b]7;file://remote.example/home/rod").is_empty());
+        assert!(parser.feed(b"prompt\x1b]7;file://remote.example/home/rod").is_empty());
         assert_eq!(
-            parser.feed(b"olfo\\x1b\\\\"),
+            parser.feed(b"olfo\x1b\\"),
             vec![ShellIntegrationUpdate::WorkingDirectory(
                 "file://remote.example/home/rodolfo".to_string()
             )]
@@ -210,7 +210,7 @@ mod log_capture_tests {
     fn parses_osc133_prompt_marks_and_exit_status_in_order() {
         let mut parser = ShellIntegrationParser::default();
         assert_eq!(
-            parser.feed(b"\\x1b]133;A\\x07\\x1b]133;B\\x07\\x1b]133;C\\x07\\x1b]133;D;127\\x07"),
+            parser.feed(b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;127\x07"),
             vec![
                 ShellIntegrationUpdate::PromptMark(ShellPromptMark::PromptStart),
                 ShellIntegrationUpdate::PromptMark(ShellPromptMark::CommandStart),
@@ -223,9 +223,9 @@ mod log_capture_tests {
     #[test]
     fn ignores_invalid_or_untrusted_osc7_values() {
         let mut parser = ShellIntegrationParser::default();
-        assert!(parser.feed(b"\\x1b]7;https://example.com/home\\x07").is_empty());
-        assert!(parser.feed(b"\\x1b]7;file:///home/rodolfo\\x07").is_empty());
-        assert!(parser.feed(b"\\x1b]7;file://host/home?token=secret\\x07").is_empty());
+        assert!(parser.feed(b"\x1b]7;https://example.com/home\x07").is_empty());
+        assert!(parser.feed(b"\x1b]7;file:///home/rodolfo\x07").is_empty());
+        assert!(parser.feed(b"\x1b]7;file://host/home?token=secret\x07").is_empty());
     }
 
     #[test]
