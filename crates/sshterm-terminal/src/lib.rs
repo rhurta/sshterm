@@ -769,11 +769,16 @@ impl TerminalView {
         if let Some(size) = self.current_window_size() {
             io.resize(size);
         }
-        self.process_context = if io.is_remote_session() {
+        let is_remote = io.is_remote_session();
+        self.process_context = if is_remote {
             ProcessContext::Remote
         } else {
             ProcessContext::Normal
         };
+        // Local shells may use OSC 52 to copy text (e.g. tmux or terminal
+        // editors). Remote sessions remain opt-in so a host cannot silently
+        // write to the user's local clipboard.
+        self.allow_remote_clipboard = !is_remote;
         self.io = Some(io);
     }
 
