@@ -365,6 +365,7 @@ impl Transport for OpenSshTransport {
         // portable-pty is blocking: a dedicated thread avoids occupying the
         // Tauri runtime. Bounded output applies backpressure without unbounded growth.
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_CHANNEL_CAPACITY);
+        let watch_tx = tx.clone();
         let reader_thread = std::thread::Builder::new()
             .name(format!("sshterm-pty-{}", cfg.host))
             .spawn(move || {
@@ -433,12 +434,19 @@ impl Transport for OpenSshTransport {
                 // Give the reader up to 2 seconds to finish. EOF is sent by the
                 // reader itself, never by this second sender, so it cannot overtake
                 // output that is waiting for space in the bounded channel.
+                let mut reader_finished = false;
                 for _ in 0..40 {
                     if reader_thread.is_finished() {
                         let _ = reader_thread.join();
+                        reader_finished = true;
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(50));
+                }
+                if !reader_finished {
+                    // Fallback for ConPTY readers that remain blocked after the
+                    // master is dropped. The normal EOF is sent by the reader.
+                    let _ = watch_tx.blocking_send(Vec::new());
                 }
             })
             .map_err(|e| TransportError::new("pty_watch", e.to_string()))?;
@@ -466,6 +474,7 @@ impl Transport for OpenSshTransport {
         let writer = pair.master.take_writer()
             .map_err(|e| TransportError::new("pty_writer", e.to_string()))?;
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_CHANNEL_CAPACITY);
+        let watch_tx = tx.clone();
         let reader_thread = std::thread::Builder::new()
             .name("sshterm-local-pty-reader".into())
             .spawn(move || {
@@ -506,12 +515,17 @@ impl Transport for OpenSshTransport {
                     std::thread::sleep(Duration::from_millis(150));
                 }
                 if let Ok(mut guard) = watch_master.lock() { let _ = guard.take(); }
+                let mut reader_finished = false;
                 for _ in 0..40 {
                     if reader_thread.is_finished() {
                         let _ = reader_thread.join();
+                        reader_finished = true;
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(50));
+                }
+                if !reader_finished {
+                    let _ = watch_tx.blocking_send(Vec::new());
                 }
             })
             .map_err(|e| TransportError::new("pty_watch", e.to_string()))?;
