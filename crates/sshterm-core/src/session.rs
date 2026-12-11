@@ -611,7 +611,9 @@ pub fn wsl_distros() -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ssh_failure_message;
+    use super::{
+        MAX_SSH_DIAGNOSTICS_PER_SESSION, should_emit_ssh_diagnostic, ssh_failure_message,
+    };
 
     #[test]
     fn recognizes_jump_host_connection_failures() {
@@ -632,6 +634,23 @@ mod tests {
         );
         assert!(ssh_failure_message("Could not request local forwarding.").is_some());
         assert!(ssh_failure_message("Failed to add the host to the list of known hosts").is_some());
+    }
+
+    #[test]
+    fn bounds_unique_ssh_diagnostics_per_session() {
+        let mut seen = std::collections::HashSet::new();
+        assert!(should_emit_ssh_diagnostic(&mut seen, "Connection refused"));
+        assert!(!should_emit_ssh_diagnostic(&mut seen, "connection refused"));
+
+        for index in 1..MAX_SSH_DIAGNOSTICS_PER_SESSION {
+            assert!(should_emit_ssh_diagnostic(
+                &mut seen,
+                &format!("Connection refused {index}"),
+            ));
+        }
+        assert_eq!(seen.len(), MAX_SSH_DIAGNOSTICS_PER_SESSION);
+        assert!(!should_emit_ssh_diagnostic(&mut seen, "A new diagnostic"));
+        assert_eq!(seen.len(), MAX_SSH_DIAGNOSTICS_PER_SESSION);
     }
 
     #[test]
