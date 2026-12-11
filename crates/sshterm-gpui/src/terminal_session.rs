@@ -16,9 +16,11 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc as tokio_mpsc;
 
 pub struct SessionIo {
-    log_tx: tokio_mpsc::UnboundedSender<ScreenLogMessage>,
+    log_tx: tokio_mpsc::Sender<ScreenLogMessage>,
     write_tx: tokio_mpsc::UnboundedSender<SessionOutput>,
     log_finished: AtomicBool,
+    log_dropped: AtomicBool,
+    rt: Handle,
     remote_session: bool,
 }
 
@@ -34,7 +36,7 @@ enum ScreenLogMessage {
 
 impl SessionIo {
     pub fn new(sessions: Arc<SessionManager>, id: String, rt: Handle, remote_session: bool) -> Self {
-        let (log_tx, mut log_rx) = tokio_mpsc::unbounded_channel();
+        // Keep screen-log backlog bounded. Each capture chunk is itself capped.\n        let (log_tx, mut log_rx) = tokio_mpsc::channel(8);
         let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel();
         let writer_sessions = Arc::clone(&sessions);
         let writer_id = id.clone();
@@ -101,6 +103,8 @@ impl SessionIo {
             log_tx,
             write_tx,
             log_finished: AtomicBool::new(false),
+            log_dropped: AtomicBool::new(false),
+            rt: rt.clone(),
             remote_session,
         }
     }
@@ -109,10 +113,22 @@ impl SessionIo {
         if self.log_finished.swap(true, Ordering::AcqRel) {
             return;
         }
-        if !text.is_empty() {
-            let _ = self.log_tx.send(ScreenLogMessage::Text(text.to_string()));
-        }
-        let _ = self.log_tx.send(ScreenLogMessage::Finish);
+        let tx = self.log_tx.clone();
+        let text = text.to_string();
+        let dropped = self.log_dropped.swap(false, Ordering::AcqRel);
+        self.rt.spawn(async move {
+            // Preserve a visible indication that intermediate screen-log chunks
+            // were discarded when the bounded queue was full.
+            if dropped {
+                let _ = tx.send(ScreenLogMessage::Text(
+                    "[... screen log messages dropped due to backpressure ...]\\n".into(),
+                )).await;
+            }
+            if !text.is_empty() {
+                let _ = tx.send(ScreenLogMessage::Text(text)).await;
+            }
+            let _ = tx.send(ScreenLogMessage::Finish).await;
+        });
     }
 }
 
@@ -133,7 +149,12 @@ impl TerminalIo for SessionIo {
 
     fn log_text(&self, text: &str) {
         if !text.is_empty() && !self.log_finished.load(Ordering::Acquire) {
-            let _ = self.log_tx.send(ScreenLogMessage::Text(text.to_string()));
+            if let Err(tokio_mpsc::error::TrySendError::Full(_)) = self
+                .log_tx
+                .try_send(ScreenLogMessage::Text(text.to_string()))
+            {
+                self.log_dropped.store(true, Ordering::Release);
+            }
         }
     }
 
