@@ -15,7 +15,7 @@
 //! the prompt, and a password typed at a prompt is not echoed, so it never shows.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -237,7 +237,7 @@ fn stamp(now: DateTime<Local>) -> String {
 }
 
 pub struct SessionLogger {
-    file: Option<File>,
+    file: Option<BufWriter<File>>,
     mode: LogMode,
 }
 
@@ -283,20 +283,22 @@ impl SessionLogger {
 
     /// Writes the closing line and releases the file.
     pub fn finish(&mut self) {
-        if self.file.is_some() {
+        if let Some(file) = self.file.as_mut() {
             let line = format!(
-                "---- ended: {}\n",
+                "---- ended: {}\\n",
                 Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
             );
-            self.write(line.as_bytes());
+            let _ = file.write_all(line.as_bytes());
+            let _ = file.flush();
         }
         self.file = None;
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        if let Some(f) = self.file.as_mut() {
-            let _ = f.write_all(bytes);
-            let _ = f.flush();
+        if let Some(file) = self.file.as_mut() {
+            // Buffer small PTY/screen chunks instead of issuing a filesystem
+            // write for every terminal update. finish() flushes the complete log.
+            let _ = file.write_all(bytes);
         }
     }
 }
@@ -310,13 +312,14 @@ fn create_file(dir: &Path, connection_name: &str, host: &str, user: &str) -> Opt
     let mut path: PathBuf = dir.join(format!("{base}.log"));
     for n in 2..100 {
         match OpenOptions::new().create_new(true).append(true).open(&path) {
-            Ok(mut f) => {
+            Ok(file) => {
+                let mut file = BufWriter::new(file);
                 let _ = write!(
-                    f,
+                    file,
                     "sshterm session log\nconnection: {connection_name}\nuser: {user}\nhost: {host}\nstarted: {}\n----\n",
                     now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
                 );
-                return Some(f);
+                return Some(file);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 path = dir.join(format!("{base}_{n}.log"));
@@ -405,6 +408,7 @@ mod tests {
         let mut l = SessionLogger::open_in(dir.path(), "srv", "u", "h", &cfg(LogMode::Raw));
         l.write_text("screen text must not appear");
         l.write_raw(b"raw bytes");
+        l.finish();
         let log = only_log(dir.path());
         assert!(log.contains("raw bytes"));
         assert!(!log.contains("screen text"));
