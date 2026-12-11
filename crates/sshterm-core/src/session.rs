@@ -45,11 +45,21 @@ pub enum SessionEvent {
 
 /// Bound queued terminal output to 64 PTY chunks per session.
 pub const SESSION_CHANNEL_CAPACITY: usize = 64;
+/// Keep repeated or adversarial SSH diagnostic output from growing per-session state forever.
+const MAX_SSH_DIAGNOSTICS_PER_SESSION: usize = 32;
 pub type SessionReceiver = mpsc::Receiver<SessionEvent>;
 
 /// Returns a useful SSH diagnostic line for connection, jump-host, or
 /// forwarding setup failures. PTY output is still sent unchanged to the
 /// terminal; this second channel makes early failures visible in the pane.
+fn should_emit_ssh_diagnostic(seen: &mut std::collections::HashSet<String>, message: &str) -> bool {
+    let key = message.to_ascii_lowercase();
+    if seen.contains(&key) || seen.len() >= MAX_SSH_DIAGNOSTICS_PER_SESSION {
+        return false;
+    }
+    seen.insert(key)
+}
+
 pub fn ssh_failure_message(line: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
     let patterns = [
@@ -320,7 +330,7 @@ impl SessionManager {
                 // ConPTY does not always close the output pipe when ssh.exe exits.
                 if bytes.is_empty() {
                     if let Some(message) = ssh_failure_message(&diagnostic_buffer) {
-                        if emitted_errors.insert(message.to_ascii_lowercase()) {
+                        if should_emit_ssh_diagnostic(&mut emitted_errors, &message) {
                             let _ = tx.send(SessionEvent::Error(message)).await;
                         }
                     }
