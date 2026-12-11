@@ -508,8 +508,10 @@ impl SessionManager {
     }
 
     pub async fn close(&self, id: &str) -> Result<(), String> {
-        let mut sessions = self.transports.lock().await;
-        if let Some(mut transport) = sessions.remove(id) {
+        // Remove under the map lock, but perform transport shutdown after
+        // releasing it. A slow close must not stall writes/resizes for other tabs.
+        let transport = self.transports.lock().await.remove(id);
+        if let Some(mut transport) = transport {
             transport.close().await.map_err(|e| e.code.to_string())?;
         }
         // The logger stays registered: the terminal sends the last lines of the
@@ -520,8 +522,16 @@ impl SessionManager {
     /// When the vault is locked the UI goes away: sessions must be closed so no
     /// ssh.exe processes are left running without a window to control them.
     pub async fn close_all(&self) -> Result<(), String> {
-        let mut sessions = self.transports.lock().await;
-        for (_, mut transport) in sessions.drain() {
+        // Drain all transports atomically, then shut them down without holding
+        // the shared map lock across awaits.
+        let transports = self
+            .transports
+            .lock()
+            .await
+            .drain()
+            .map(|(_, transport)| transport)
+            .collect::<Vec<_>>();
+        for mut transport in transports {
             let _ = transport.close().await;
         }
         Ok(())
