@@ -235,7 +235,7 @@ impl Render for TerminalView {
                 || self.render_cache_start != Some(start)
                 || self.render_cache_cols != columns
                 || self.render_cache.len() != screen_lines
-                || self.render_cache_cursor_shape != Some(cursor.shape)
+                || self.render_cache_cursor_visible != (cursor.shape != ansi::CursorShape::Hidden)
                 || hovered_link != self.hovered_link;
             if cache_invalid {
                 self.render_cache = vec![Vec::new(); screen_lines];
@@ -271,7 +271,7 @@ impl Render for TerminalView {
 
             self.render_cache_start = Some(start);
             self.render_cache_cols = columns;
-            self.render_cache_cursor_shape = Some(cursor.shape);
+            self.render_cache_cursor_visible = cursor.shape != ansi::CursorShape::Hidden;
             self.render_cache_invalidated = false;
 
             // Build frame metadata without walking terminal cells. Cached row
