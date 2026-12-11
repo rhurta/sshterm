@@ -15,7 +15,7 @@ use portable_pty::{
     native_pty_system, Child, CommandBuilder, MasterPty, PtySize as RawPtySize,
 };
 
-use super::{OutputReceiver, PtySize, SshConfig, Transport, TransportError};
+use super::{OUTPUT_CHANNEL_CAPACITY, OutputReceiver, PtySize, SshConfig, Transport, TransportError};
 use crate::askpass::{AskpassServer, PIPE_ENV, TOKEN_ENV};
 
 type SharedMaster = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
@@ -364,7 +364,7 @@ impl Transport for OpenSshTransport {
 
         // portable-pty is blocking: a dedicated thread avoids occupying the
         // Tauri runtime. The UnboundedSender drops when the PTY reaches EOF.
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_CHANNEL_CAPACITY);
         // Clone before the reader thread takes ownership of `tx`.
         let watch_tx = tx.clone();
         let reader_thread = std::thread::Builder::new()
@@ -376,7 +376,7 @@ impl Transport for OpenSshTransport {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            if tx.send(buf[..n].to_vec()).is_err() {
+                            if tx.blocking_send(buf[..n].to_vec()).is_err() {
                                 break;
                             }
                         }
@@ -440,7 +440,7 @@ impl Transport for OpenSshTransport {
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                let _ = watch_tx.send(Vec::new());
+                let _ = watch_tx.blocking_send(Vec::new());
             })
             .map_err(|e| TransportError::new("pty_watch", e.to_string()))?;
 
@@ -466,7 +466,7 @@ impl Transport for OpenSshTransport {
             .map_err(|e| TransportError::new("pty_reader", e.to_string()))?;
         let writer = pair.master.take_writer()
             .map_err(|e| TransportError::new("pty_writer", e.to_string()))?;
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_CHANNEL_CAPACITY);
         let watch_tx = tx.clone();
         let reader_thread = std::thread::Builder::new()
             .name("sshterm-local-pty-reader".into())
@@ -476,7 +476,7 @@ impl Transport for OpenSshTransport {
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
-                        Ok(n) if tx.send(buf[..n].to_vec()).is_err() => break,
+                        Ok(n) if tx.blocking_send(buf[..n].to_vec()).is_err() => break,
                         Ok(_) => {}
                     }
                 }
@@ -514,7 +514,7 @@ impl Transport for OpenSshTransport {
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                let _ = watch_tx.send(Vec::new());
+                let _ = watch_tx.blocking_send(Vec::new());
             })
             .map_err(|e| TransportError::new("pty_watch", e.to_string()))?;
         self.output = Some(rx);
