@@ -43,7 +43,9 @@ pub enum SessionEvent {
     Closed,
 }
 
-pub type SessionReceiver = mpsc::UnboundedReceiver<SessionEvent>;
+/// Bound queued terminal output to 64 PTY chunks per session.
+pub const SESSION_CHANNEL_CAPACITY: usize = 64;
+pub type SessionReceiver = mpsc::Receiver<SessionEvent>;
 
 /// Returns a useful SSH diagnostic line for connection, jump-host, or
 /// forwarding setup failures. PTY output is still sent unchanged to the
@@ -293,7 +295,7 @@ impl SessionManager {
             cfg.program.display()
         ));
 
-        let (tx, session_rx) = mpsc::unbounded_channel();
+        let (tx, session_rx) = mpsc::channel(SESSION_CHANNEL_CAPACITY);
 
         // Immediate feedback in the terminal, even before ssh.exe emits anything.
         let route = if jump_names.is_empty() {
@@ -305,7 +307,7 @@ impl SessionManager {
             "sshterm: connecting{} to {}@{}:{} ...\r\n",
             route, cfg.user, cfg.host, cfg.port
         );
-        let _ = tx.send(SessionEvent::Data(banner.into_bytes()));
+        let _ = tx.send(SessionEvent::Data(banner.into_bytes())).await;
 
         let event_id = id.clone();
         tokio::spawn(async move {
@@ -319,7 +321,7 @@ impl SessionManager {
                 if bytes.is_empty() {
                     if let Some(message) = ssh_failure_message(&diagnostic_buffer) {
                         if emitted_errors.insert(message.to_ascii_lowercase()) {
-                            let _ = tx.send(SessionEvent::Error(message));
+                            let _ = tx.send(SessionEvent::Error(message)).await;
                         }
                     }
                     log_line(&format!(
@@ -332,7 +334,7 @@ impl SessionManager {
                     let line = diagnostic_buffer.drain(..=newline).collect::<String>();
                     if let Some(message) = ssh_failure_message(line.trim()) {
                         if emitted_errors.insert(message.to_ascii_lowercase()) {
-                            let _ = tx.send(SessionEvent::Error(message));
+                            let _ = tx.send(SessionEvent::Error(message)).await;
                         }
                     }
                 }
@@ -355,7 +357,7 @@ impl SessionManager {
                     ));
                 }
                 logger.lock().await.write_raw(&bytes);
-                if tx.send(SessionEvent::Data(bytes)).is_err() {
+                if tx.send(SessionEvent::Data(bytes)).await.is_err() {
                     log_line(&format!("receiver dropped id={event_id}"));
                     break;
                 }
@@ -364,7 +366,7 @@ impl SessionManager {
                 "reader ended id={event_id} chunks={chunks} bytes={total}"
             ));
             log_debug_event(DebugEvent::SessionEnded { local: false });
-            let _ = tx.send(SessionEvent::Closed);
+            let _ = tx.send(SessionEvent::Closed).await;
         });
 
         Ok((id, session_rx))
@@ -457,9 +459,9 @@ impl SessionManager {
             .insert(id.clone(), Box::new(transport));
         log_debug_event(DebugEvent::SessionStarted { local: true });
 
-        let (tx, session_rx) = mpsc::unbounded_channel();
+        let (tx, session_rx) = mpsc::channel(SESSION_CHANNEL_CAPACITY);
         let banner = format!("sshterm: starting {name} ...\r\n");
-        let _ = tx.send(SessionEvent::Data(banner.into_bytes()));
+        let _ = tx.send(SessionEvent::Data(banner.into_bytes())).await;
         let event_id = id.clone();
         tokio::spawn(async move {
             while let Some(bytes) = rx.recv().await {
@@ -467,12 +469,12 @@ impl SessionManager {
                     break;
                 }
                 logger.lock().await.write_raw(&bytes);
-                if tx.send(SessionEvent::Data(bytes)).is_err() {
+                if tx.send(SessionEvent::Data(bytes)).await.is_err() {
                     break;
                 }
             }
             log_debug_event(DebugEvent::SessionEnded { local: true });
-            let _ = tx.send(SessionEvent::Closed);
+            let _ = tx.send(SessionEvent::Closed).await;
             log_line(&format!("local reader ended id={event_id}"));
         });
         Ok((id, session_rx))
