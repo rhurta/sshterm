@@ -36,7 +36,8 @@ enum ScreenLogMessage {
 
 impl SessionIo {
     pub fn new(sessions: Arc<SessionManager>, id: String, rt: Handle, remote_session: bool) -> Self {
-        // Keep screen-log backlog bounded. Each capture chunk is itself capped.\n        let (log_tx, mut log_rx) = tokio_mpsc::channel(8);
+        // Keep screen-log backlog bounded. Each capture chunk is itself capped.
+        let (log_tx, mut log_rx) = tokio_mpsc::channel(8);
         let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel();
         let writer_sessions = Arc::clone(&sessions);
         let writer_id = id.clone();
@@ -121,7 +122,7 @@ impl SessionIo {
             // were discarded when the bounded queue was full.
             if dropped {
                 let _ = tx.send(ScreenLogMessage::Text(
-                    "[... screen log messages dropped due to backpressure ...]\\n".into(),
+                    "[... screen log messages dropped due to backpressure ...]\n".into(),
                 )).await;
             }
             if !text.is_empty() {
