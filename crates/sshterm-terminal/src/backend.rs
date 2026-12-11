@@ -36,14 +36,20 @@ pub trait TerminalIo: Send + Sync {
 
 /// A byte-stream text extractor for session logs. Unlike the terminal grid, this
 /// keeps advancing after alacritty's bounded scrollback has filled.
+const MAX_CAPTURE_LINE_CHARS: usize = 64 * 1024;
+const MAX_CAPTURE_READY_BYTES: usize = 256 * 1024;
+const CAPTURE_TRUNCATION_MARKER: &str = "[... screen log truncated ...]\\n";
+
 #[derive(Default)]
 pub(crate) struct PlainTextCapture {
     state: CaptureState,
     line: Vec<char>,
     cursor: usize,
+    line_truncated: bool,
     utf8: Vec<u8>,
     utf8_expected: usize,
     ready: String,
+    ready_truncated: bool,
     has_output: bool,
     last_was_blank: bool,
 }
@@ -145,6 +151,10 @@ impl PlainTextCapture {
     }
 
     fn put_char(&mut self, ch: char) {
+        if self.cursor >= MAX_CAPTURE_LINE_CHARS {
+            self.line_truncated = true;
+            return;
+        }
         if self.cursor > self.line.len() {
             self.line.resize(self.cursor, ' ');
         }
@@ -156,22 +166,45 @@ impl PlainTextCapture {
         self.cursor += 1;
     }
 
+    fn append_ready(&mut self, text: &str) {
+        if self.ready_truncated {
+            return;
+        }
+        if self.ready.len().saturating_add(text.len()) <= MAX_CAPTURE_READY_BYTES {
+            self.ready.push_str(text);
+            return;
+        }
+
+        // Keep the buffer bounded and make loss visible in the saved log.
+        let remaining = MAX_CAPTURE_READY_BYTES.saturating_sub(self.ready.len());
+        if remaining >= CAPTURE_TRUNCATION_MARKER.len() {
+            self.ready.push_str(CAPTURE_TRUNCATION_MARKER);
+        }
+        self.ready_truncated = true;
+    }
+
     fn commit_line(&mut self) {
-        let line = self.line.iter().collect::<String>();
+        let mut line = self.line.iter().collect::<String>();
+        if self.line_truncated {
+            line.push_str(" [...]");
+        }
         let line = line.trim_end();
         if line.is_empty() {
             if self.has_output && !self.last_was_blank {
-                self.ready.push('\n');
+                self.append_ready("\\n");
                 self.last_was_blank = true;
             }
         } else {
-            self.ready.push_str(line);
-            self.ready.push('\n');
+            let mut completed = String::with_capacity(line.len() + 1);
+            completed.push_str(line);
+            completed.push('\\n');
+            self.append_ready(&completed);
             self.has_output = true;
             self.last_was_blank = false;
         }
         self.line.clear();
         self.cursor = 0;
+        self.line_truncated = false;
     }
 
     /// Drain completed lines; on exit, include the final unterminated line.
@@ -184,6 +217,7 @@ impl PlainTextCapture {
         if final_chunk && (!self.line.is_empty() || self.cursor > 0) {
             self.commit_line();
         }
+        self.ready_truncated = false;
         std::mem::take(&mut self.ready)
     }
 }
