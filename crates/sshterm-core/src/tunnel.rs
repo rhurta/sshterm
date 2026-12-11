@@ -75,6 +75,9 @@ struct TunnelRuntime {
 
 #[derive(Default)]
 pub struct TunnelManager {
+    // Prevent concurrent start requests from both passing the existing-entry
+    // check and spawning duplicate SSH processes for the same connection.
+    start_lock: Mutex<()>,
     entries: Mutex<HashMap<String, Arc<TunnelRuntime>>>,
 }
 
@@ -407,6 +410,9 @@ impl TunnelManager {
     }
 
     pub fn start(&self, vault: &Vault, connection_id: &str) -> Result<TunnelInfo, String> {
+        // Serialize starts so two callers cannot both observe an absent entry
+        // and launch duplicate processes for the same connection.
+        let _start_guard = lock(&self.start_lock);
         if let Some(runtime) = lock(&self.entries).get(connection_id) {
             if matches!(
                 lock(&runtime.info).status,
