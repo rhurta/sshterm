@@ -493,6 +493,9 @@ impl TunnelManager {
     }
 
     pub fn stop_all(&self) -> Result<(), String> {
+        // Wait for any in-flight start to publish its runtime, then prevent new
+        // starts until every currently tracked tunnel has been stopped.
+        let _start_guard = lock(&self.start_lock);
         let ids = lock(&self.entries).keys().cloned().collect::<Vec<_>>();
         let mut first_error = None;
         for id in ids {
