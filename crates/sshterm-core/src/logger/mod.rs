@@ -305,7 +305,7 @@ impl SessionLogger {
 
 /// Creates a new file. Two sessions of the same connection that start within the
 /// same second get `_2`, `_3`... instead of sharing (and mixing) one file.
-fn create_file(dir: &Path, connection_name: &str, host: &str, user: &str) -> Option<File> {
+fn create_file(dir: &Path, connection_name: &str, host: &str, user: &str) -> Option<BufWriter<File>> {
     std::fs::create_dir_all(dir).ok()?;
     let now = Local::now();
     let base = format!("{}_{}", sanitize(connection_name), stamp(now));
