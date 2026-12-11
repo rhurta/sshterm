@@ -38,7 +38,7 @@ pub trait TerminalIo: Send + Sync {
 /// keeps advancing after alacritty's bounded scrollback has filled.
 const MAX_CAPTURE_LINE_CHARS: usize = 64 * 1024;
 const MAX_CAPTURE_READY_BYTES: usize = 256 * 1024;
-const CAPTURE_TRUNCATION_MARKER: &str = "[... screen log truncated ...]\\n";
+const CAPTURE_TRUNCATION_MARKER: &str = "[... screen log truncated ...]\n";
 
 #[derive(Default)]
 pub(crate) struct PlainTextCapture {
@@ -402,6 +402,31 @@ mod log_capture_tests {
         assert_eq!(capture.drain(false), "");
         assert_eq!(capture.drain(true), "partial\n");
     }
+    #[test]
+    fn caps_unterminated_lines_and_marks_the_truncation() {
+        let mut capture = PlainTextCapture::default();
+        capture.feed(vec![b'x'; MAX_CAPTURE_LINE_CHARS + 1024].as_slice());
+        let output = capture.drain(true);
+        assert!(output.len() <= MAX_CAPTURE_LINE_CHARS + 16);
+        assert!(output.ends_with(" [...]\\n"));
+    }
+
+    #[test]
+    fn caps_completed_log_buffer_and_resumes_after_drain() {
+        let mut capture = PlainTextCapture::default();
+        let line = vec![b'x'; MAX_CAPTURE_LINE_CHARS];
+        for _ in 0..8 {
+            capture.feed(&line);
+            capture.feed(b"\\n");
+        }
+        let output = capture.drain(false);
+        assert!(output.len() <= MAX_CAPTURE_READY_BYTES);
+        assert!(output.contains("[... screen log truncated ...]\\n"));
+
+        capture.feed(b"after drain\\n");
+        assert_eq!(capture.drain(false), "after drain\\n");
+    }
+
 }
 
 
