@@ -18,7 +18,9 @@ pub struct PtySize {
     pub rows: u16,
 }
 
-/// Maximum queued PTY output: 64 chunks × 8 KiB = 512 KiB per transport.\npub const OUTPUT_CHANNEL_CAPACITY: usize = 64;\npub type OutputReceiver = Receiver<Vec<u8>>;
+/// Maximum queued PTY output: 64 chunks × 8 KiB = 512 KiB per transport.
+pub const OUTPUT_CHANNEL_CAPACITY: usize = 64;
+pub type OutputReceiver = Receiver<Vec<u8>>;
 
 /// A local interactive shell launched inside the same ConPTY used by SSH.
 #[derive(Debug, Clone)]
