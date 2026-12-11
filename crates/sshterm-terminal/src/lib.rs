@@ -182,7 +182,7 @@ pub struct TerminalView {
     render_cache: Vec<Vec<CellRender>>,
     render_cache_start: Option<usize>,
     render_cache_cols: usize,
-    render_cache_cursor_shape: Option<ansi::CursorShape>,
+    render_cache_cursor_visible: bool,
     render_cache_invalidated: bool,
 }
 
@@ -459,7 +459,7 @@ impl TerminalView {
             render_cache: Vec::new(),
             render_cache_start: None,
             render_cache_cols: 0,
-            render_cache_cursor_shape: None,
+            render_cache_cursor_visible: false,
             render_cache_invalidated: true,
         };
 
