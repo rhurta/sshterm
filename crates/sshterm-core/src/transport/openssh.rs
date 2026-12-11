@@ -353,6 +353,11 @@ impl Transport for OpenSshTransport {
             .slave
             .spawn_command(cmd)
             .map_err(|e| TransportError::new("ssh_spawn", e.to_string()))?;
+        // Take ownership immediately: any later PTY setup or thread-spawn
+        // failure returns through transport Drop, which kills the child process.
+        if let Ok(mut guard) = self.child.lock() {
+            *guard = Some(child);
+        }
         let reader = pair
             .master
             .try_clone_reader()
@@ -389,9 +394,6 @@ impl Transport for OpenSshTransport {
 
         if let Ok(mut guard) = self.master.lock() {
             *guard = Some(pair.master);
-        }
-        if let Ok(mut guard) = self.child.lock() {
-            *guard = Some(child);
         }
         self.writer = Some(writer);
 
@@ -469,6 +471,9 @@ impl Transport for OpenSshTransport {
         cmd.env("TERM", "xterm-256color");
         let child = pair.slave.spawn_command(cmd)
             .map_err(|e| TransportError::new("local_shell_spawn", format!("{}: {e}", cfg.program.display())))?;
+        // Store the child before any fallible PTY setup so transport Drop
+        // reaps it if reader/writer acquisition or thread creation fails.
+        if let Ok(mut guard) = self.child.lock() { *guard = Some(child); }
         let reader = pair.master.try_clone_reader()
             .map_err(|e| TransportError::new("pty_reader", e.to_string()))?;
         let writer = pair.master.take_writer()
@@ -491,7 +496,6 @@ impl Transport for OpenSshTransport {
             })
             .map_err(|e| TransportError::new("pty_thread", e.to_string()))?;
         if let Ok(mut guard) = self.master.lock() { *guard = Some(pair.master); }
-        if let Ok(mut guard) = self.child.lock() { *guard = Some(child); }
         self.writer = Some(writer);
         let watch_child = Arc::clone(&self.child);
         let watch_master = Arc::clone(&self.master);
