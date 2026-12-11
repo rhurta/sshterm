@@ -1260,7 +1260,7 @@ mod tests {
                 TermMode::REPORT_ALL_KEYS_AS_ESC,
                 false,
             ),
-            Some(b"\x1b[32;1u".to_vec())
+            Some(vec![0x1b, b'[', b'3', b'2', b';', b'1', b'u'])
         );
         assert_eq!(
             keystroke_to_bytes(
@@ -1270,7 +1270,7 @@ mod tests {
                 TermMode::DISAMBIGUATE_ESC_CODES,
                 false,
             ),
-            Some(b"\x1b[32;5u".to_vec())
+            Some(vec![0x1b, b'[', b'3', b'2', b';', b'5', b'u'])
         );
     }
 
