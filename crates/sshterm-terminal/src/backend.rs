@@ -191,13 +191,13 @@ impl PlainTextCapture {
         let line = line.trim_end();
         if line.is_empty() {
             if self.has_output && !self.last_was_blank {
-                self.append_ready("\\n");
+                self.append_ready("\n");
                 self.last_was_blank = true;
             }
         } else {
             let mut completed = String::with_capacity(line.len() + 1);
             completed.push_str(line);
-            completed.push('\\n');
+            completed.push('\n');
             self.append_ready(&completed);
             self.has_output = true;
             self.last_was_blank = false;
@@ -408,7 +408,7 @@ mod log_capture_tests {
         capture.feed(vec![b'x'; MAX_CAPTURE_LINE_CHARS + 1024].as_slice());
         let output = capture.drain(true);
         assert!(output.len() <= MAX_CAPTURE_LINE_CHARS + 16);
-        assert!(output.ends_with(" [...]\\n"));
+        assert!(output.ends_with(" [...]\n"));
     }
 
     #[test]
@@ -417,14 +417,14 @@ mod log_capture_tests {
         let line = vec![b'x'; MAX_CAPTURE_LINE_CHARS];
         for _ in 0..8 {
             capture.feed(&line);
-            capture.feed(b"\\n");
+            capture.feed(b"\n");
         }
         let output = capture.drain(false);
         assert!(output.len() <= MAX_CAPTURE_READY_BYTES);
-        assert!(output.contains("[... screen log truncated ...]\\n"));
+        assert!(output.contains("[... screen log truncated ...]\n"));
 
-        capture.feed(b"after drain\\n");
-        assert_eq!(capture.drain(false), "after drain\\n");
+        capture.feed(b"after drain\n");
+        assert_eq!(capture.drain(false), "after drain\n");
     }
 
 }
