@@ -39,6 +39,34 @@ const TEXT_STYLE: Flags = Flags::BOLD
     .union(Flags::ALL_UNDERLINES)
     .union(Flags::STRIKEOUT);
 
+/// Mutable row-construction buffer. Finished text is converted to SharedString
+/// once, so retained render-cache clones share long run contents.
+struct CellRenderBuilder {
+    text: String,
+    column: usize,
+    cells: usize,
+    chars: usize,
+    fg: Rgba,
+    bg: Rgba,
+    is_cursor: bool,
+    style: Flags,
+}
+
+impl From<CellRenderBuilder> for super::CellRender {
+    fn from(run: CellRenderBuilder) -> Self {
+        Self {
+            text: run.text.into(),
+            column: run.column,
+            cells: run.cells,
+            chars: run.chars,
+            fg: run.fg,
+            bg: run.bg,
+            is_cursor: run.is_cursor,
+            style: run.style,
+        }
+    }
+}
+
 fn cursor_cell_width(term: &Term<TerminalEventProxy>) -> usize {
     let point = term.renderable_content().cursor.point;
     let cell = &term.grid()[point.line][point.column];
@@ -85,7 +113,7 @@ impl TerminalView {
             // priority spans are discarded lazily when they reach the top.
             let mut active_spans = std::collections::BinaryHeap::<(usize, usize)>::new();
             let mut char_idx = 0usize;
-            let mut runs: Vec<super::CellRender> = Vec::new();
+            let mut runs: Vec<CellRenderBuilder> = Vec::new();
             for col_idx in 0..cols {
                 let cell = &grid_ref[grid_line][Column(col_idx)];
                 // The right half of a wide character: covered by that character's run.
@@ -156,7 +184,7 @@ impl TerminalView {
                         && run.style == style
                 });
                 if !extends {
-                    runs.push(super::CellRender {
+                    runs.push(CellRenderBuilder {
                         text: String::new(),
                         column: col_idx,
                         cells: 0,
@@ -178,7 +206,7 @@ impl TerminalView {
                 run.cells += if wide { 2 } else { 1 };
                 run.chars += chars;
             }
-            segments.push(runs);
+            segments.push(runs.into_iter().map(Into::into).collect());
         }
 
         BufferSnapshot {
