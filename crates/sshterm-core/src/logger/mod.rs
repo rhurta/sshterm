@@ -15,7 +15,7 @@
 //! the prompt, and a password typed at a prompt is not echoed, so it never shows.
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -237,7 +237,7 @@ fn stamp(now: DateTime<Local>) -> String {
 }
 
 pub struct SessionLogger {
-    file: Option<BufWriter<File>>,
+    file: Option<File>,
     mode: LogMode,
 }
 
@@ -296,24 +296,22 @@ impl SessionLogger {
 
     fn write(&mut self, bytes: &[u8]) {
         if let Some(file) = self.file.as_mut() {
-            // Buffer small PTY/screen chunks instead of issuing a filesystem
-            // write for every terminal update. finish() flushes the complete log.
             let _ = file.write_all(bytes);
+            let _ = file.flush();
         }
     }
 }
 
 /// Creates a new file. Two sessions of the same connection that start within the
 /// same second get `_2`, `_3`... instead of sharing (and mixing) one file.
-fn create_file(dir: &Path, connection_name: &str, host: &str, user: &str) -> Option<BufWriter<File>> {
+fn create_file(dir: &Path, connection_name: &str, host: &str, user: &str) -> Option<File> {
     std::fs::create_dir_all(dir).ok()?;
     let now = Local::now();
     let base = format!("{}_{}", sanitize(connection_name), stamp(now));
     let mut path: PathBuf = dir.join(format!("{base}.log"));
     for n in 2..100 {
         match OpenOptions::new().create_new(true).append(true).open(&path) {
-            Ok(file) => {
-                let mut file = BufWriter::new(file);
+            Ok(mut file) => {
                 let _ = write!(
                     file,
                     "sshterm session log\nconnection: {connection_name}\nuser: {user}\nhost: {host}\nstarted: {}\n----\n",
