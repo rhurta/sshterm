@@ -363,10 +363,8 @@ impl Transport for OpenSshTransport {
             .map_err(|e| TransportError::new("pty_writer", e.to_string()))?;
 
         // portable-pty is blocking: a dedicated thread avoids occupying the
-        // Tauri runtime. The UnboundedSender drops when the PTY reaches EOF.
+        // Tauri runtime. Bounded output applies backpressure without unbounded growth.
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_CHANNEL_CAPACITY);
-        // Clone before the reader thread takes ownership of `tx`.
-        let watch_tx = tx.clone();
         let reader_thread = std::thread::Builder::new()
             .name(format!("sshterm-pty-{}", cfg.host))
             .spawn(move || {
@@ -382,6 +380,9 @@ impl Transport for OpenSshTransport {
                         }
                     }
                 }
+                // Send EOF from the same sender, after all output chunks. This
+                // preserves FIFO even when the bounded queue applies backpressure.
+                let _ = tx.blocking_send(Vec::new());
             })
             .map_err(|e| TransportError::new("pty_thread", e.to_string()))?;
 
@@ -396,8 +397,8 @@ impl Transport for OpenSshTransport {
         // ConPTY does not reliably deliver EOF on its output pipe when ssh.exe
         // exits, so the reader thread can stay blocked and `session:closed`
         // never fires (the tab just hangs). This watchdog polls the child; on
-        // exit it drops the PTY master (which lets the reader unblock) and
-        // pushes an empty chunk as an explicit EOF sentinel.
+        // exit it drops the PTY master (which lets the reader unblock). The
+        // reader itself sends EOF after its final chunk to preserve ordering.
         let watch_child = Arc::clone(&self.child);
         let watch_master = Arc::clone(&self.master);
         let watch_stop = Arc::clone(&self.stop);
@@ -429,10 +430,9 @@ impl Transport for OpenSshTransport {
                 if let Ok(mut guard) = watch_master.lock() {
                     let _ = guard.take(); // unblocks the reader thread
                 }
-                // The end marker must come AFTER everything the reader still has to
-                // send; otherwise the receiver stops at the marker and loses the tail.
-                // Wait for the reader, but never hang the session if ConPTY does not
-                // release it: after 2 seconds the end marker is sent anyway.
+                // Give the reader up to 2 seconds to finish. EOF is sent by the
+                // reader itself, never by this second sender, so it cannot overtake
+                // output that is waiting for space in the bounded channel.
                 for _ in 0..40 {
                     if reader_thread.is_finished() {
                         let _ = reader_thread.join();
@@ -440,7 +440,6 @@ impl Transport for OpenSshTransport {
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                let _ = watch_tx.blocking_send(Vec::new());
             })
             .map_err(|e| TransportError::new("pty_watch", e.to_string()))?;
 
@@ -467,7 +466,6 @@ impl Transport for OpenSshTransport {
         let writer = pair.master.take_writer()
             .map_err(|e| TransportError::new("pty_writer", e.to_string()))?;
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_CHANNEL_CAPACITY);
-        let watch_tx = tx.clone();
         let reader_thread = std::thread::Builder::new()
             .name("sshterm-local-pty-reader".into())
             .spawn(move || {
@@ -480,6 +478,7 @@ impl Transport for OpenSshTransport {
                         Ok(_) => {}
                     }
                 }
+                let _ = tx.blocking_send(Vec::new());
             })
             .map_err(|e| TransportError::new("pty_thread", e.to_string()))?;
         if let Ok(mut guard) = self.master.lock() { *guard = Some(pair.master); }
@@ -514,7 +513,6 @@ impl Transport for OpenSshTransport {
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                let _ = watch_tx.blocking_send(Vec::new());
             })
             .map_err(|e| TransportError::new("pty_watch", e.to_string()))?;
         self.output = Some(rx);
