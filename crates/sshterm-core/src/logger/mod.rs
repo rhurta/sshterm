@@ -285,7 +285,7 @@ impl SessionLogger {
     pub fn finish(&mut self) {
         if let Some(file) = self.file.as_mut() {
             let line = format!(
-                "---- ended: {}\\n",
+                "---- ended: {}\n",
                 Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
             );
             let _ = file.write_all(line.as_bytes());
