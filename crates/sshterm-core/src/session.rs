@@ -343,7 +343,7 @@ impl SessionManager {
                 while let Some(newline) = diagnostic_buffer.find('\n') {
                     let line = diagnostic_buffer.drain(..=newline).collect::<String>();
                     if let Some(message) = ssh_failure_message(line.trim()) {
-                        if emitted_errors.insert(message.to_ascii_lowercase()) {
+                        if should_emit_ssh_diagnostic(&mut emitted_errors, &message) {
                             let _ = tx.send(SessionEvent::Error(message)).await;
                         }
                     }
