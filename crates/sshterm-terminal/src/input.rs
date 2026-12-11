@@ -712,6 +712,20 @@ fn keystroke_to_bytes_with_modify_other_keys(
     Some(bytes)
 }
 
+fn kitty_printable_key(keystroke: &Keystroke) -> Option<char> {
+    if keystroke.key == "space" {
+        return Some(' ');
+    }
+
+    let mut chars = keystroke.key.chars();
+    let ch = chars.next()?;
+    if chars.next().is_none() && (ch.is_ascii_graphic() || ch == ' ') {
+        Some(ch)
+    } else {
+        None
+    }
+}
+
 /// Encode the subset of Kitty keyboard protocol supported by GPUI key-down
 /// events. Event types, alternate layout keys, and associated text are not
 /// emitted because GPUI does not currently provide the required event data.
@@ -829,7 +843,7 @@ fn kitty_key_bytes(
 
         // Printable keys use the unshifted key symbol; the text itself is
         // still delivered by the normal text-input path when report-all is off.
-        if let Some(ch) = keystroke.key.chars().next().filter(|ch| ch.is_ascii_graphic() || *ch == ' ') {
+        if let Some(ch) = kitty_printable_key(keystroke) {
             let code = ch.to_ascii_lowercase() as u32;
             return Some(format!("\x1b[{code};{modifier}u").into_bytes());
         }
@@ -838,8 +852,8 @@ fn kitty_key_bytes(
     // Disambiguation only changes combinations that legacy encodings cannot
     // represent uniquely. Plain text and Shift-only text remain UTF-8.
     if disambiguate && (mods.control || mods.alt) {
-        let ch = keystroke.key.chars().next()?;
-        if ch.is_ascii_graphic() || ch == ' ' {
+        let ch = kitty_printable_key(keystroke)?;
+        {
             let code = ch.to_ascii_lowercase() as u32;
             return Some(format!("\x1b[{code};{modifier}u").into_bytes());
         }
@@ -1235,6 +1249,30 @@ mod tests {
         assert_eq!(
             keystroke_to_bytes(&plain, false, false, mode, false),
             Some(b"a".to_vec())
+        );
+    }
+
+    #[test]
+    fn kitty_encodes_space_with_its_actual_codepoint() {
+        assert_eq!(
+            keystroke_to_bytes(
+                &Keystroke::parse("space").unwrap(),
+                false,
+                false,
+                TermMode::REPORT_ALL_KEYS_AS_ESC,
+                false,
+            ),
+            Some(b"\\x1b[32;1u".to_vec())
+        );
+        assert_eq!(
+            keystroke_to_bytes(
+                &Keystroke::parse("ctrl-space").unwrap(),
+                false,
+                false,
+                TermMode::DISAMBIGUATE_ESC_CODES,
+                false,
+            ),
+            Some(b"\\x1b[32;5u".to_vec())
         );
     }
 
