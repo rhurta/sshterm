@@ -853,10 +853,8 @@ fn kitty_key_bytes(
     // represent uniquely. Plain text and Shift-only text remain UTF-8.
     if disambiguate && (mods.control || mods.alt) {
         let ch = kitty_printable_key(keystroke)?;
-        {
-            let code = ch.to_ascii_lowercase() as u32;
-            return Some(format!("\x1b[{code};{modifier}u").into_bytes());
-        }
+        let code = ch.to_ascii_lowercase() as u32;
+        return Some(format!("\x1b[{code};{modifier}u").into_bytes());
     }
 
     None
