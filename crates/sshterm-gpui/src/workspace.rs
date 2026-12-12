@@ -2511,17 +2511,29 @@ mod tests {
     use sshterm_core::config::{AppBehaviorSettings, Config, WindowBackdrop};
 
     #[test]
-    fn terminal_opacity_is_recomputed_from_persisted_settings_on_reapply() {
+    fn terminal_opacity_tracks_persisted_value_across_settings_reapplication() {
         let mut config = Config::default();
         config.appearance.terminal_opacity = 45;
 
-        let with_backdrop = terminal_app_settings(&config, WindowBackdrop::Transparent);
-        let reapplied = terminal_app_settings(&config, WindowBackdrop::Transparent);
-        assert!((with_backdrop.background_opacity - 0.45).abs() < f32::EPSILON);
-        assert_eq!(reapplied.background_opacity, with_backdrop.background_opacity);
+        let first_apply = terminal_app_settings(&config, WindowBackdrop::Transparent);
+        let reapply = terminal_app_settings(&config, WindowBackdrop::Transparent);
+        assert!((first_apply.background_opacity - 0.45).abs() < f32::EPSILON);
+        assert_eq!(reapply.background_opacity, first_apply.background_opacity);
 
+        // A changed slider value must win over the old view's transient opacity.
+        config.appearance.terminal_opacity = 70;
+        let changed = terminal_app_settings(&config, WindowBackdrop::Transparent);
+        assert!((changed.background_opacity - 0.70).abs() < f32::EPSILON);
+
+        // When the native backdrop is disabled, the persisted preference is
+        // retained in Config but the terminal surface must be fully opaque.
         let without_backdrop = terminal_app_settings(&config, WindowBackdrop::Off);
+        assert_eq!(config.appearance.terminal_opacity, 70);
         assert_eq!(without_backdrop.background_opacity, 1.0);
+
+        // Re-enabling the backdrop restores the saved preference, not 1.0.
+        let restored = terminal_app_settings(&config, WindowBackdrop::Transparent);
+        assert!((restored.background_opacity - 0.70).abs() < f32::EPSILON);
     }
 
     #[test]
