@@ -133,6 +133,13 @@ impl TerminalView {
         self.link_in(&self.term.lock(), position)
     }
 
+    pub(crate) fn ordinary_url_at(&self, position: Point<Pixels>) -> Option<String> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let (cell, _) = self.cell_in(position, grid.columns(), grid.screen_lines())?;
+        ordinary_url_at(&term, viewport_to_grid(cell, grid.display_offset()))
+    }
+
     pub(crate) fn remote_path_at(&self, position: Point<Pixels>) -> Option<String> {
         let term = self.term.lock();
         let grid = term.grid();
