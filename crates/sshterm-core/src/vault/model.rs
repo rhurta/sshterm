@@ -139,6 +139,9 @@ pub struct Connection {
     pub user: String,
     pub auth: Auth,
     pub keepalive_secs: u32,
+    /// Do not create a session log for this connection, even when global logging is enabled.
+    #[serde(default)]
+    pub disable_session_logging: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Colors>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,6 +173,7 @@ impl Default for Connection {
             user: String::new(),
             auth: Auth::Agent,
             keepalive_secs: 30,
+            disable_session_logging: false,
             colors: None,
             identity_color: None,
             protected: false,
