@@ -69,6 +69,7 @@ struct TunnelRuntime {
     info: Arc<Mutex<TunnelInfo>>,
     stop_requested: Arc<AtomicBool>,
     stop_completed: Arc<AtomicBool>,
+    stop_lock: Mutex<()>,
     child: Arc<Mutex<Option<Child>>>,
     askpass: Arc<Mutex<Option<AskpassServer>>>,
 }
@@ -434,6 +435,7 @@ impl TunnelManager {
             info: Arc::new(Mutex::new(info.clone())),
             stop_requested: Arc::new(AtomicBool::new(false)),
             stop_completed: Arc::new(AtomicBool::new(false)),
+            stop_lock: Mutex::new(()),
             child: Arc::new(Mutex::new(Some(child))),
             askpass: Arc::new(Mutex::new(askpass)),
         });
@@ -463,6 +465,8 @@ impl TunnelManager {
             .get(connection_id)
             .cloned()
             .ok_or_else(|| "tunnel_not_running".to_string())?;
+        // Only one caller may own process termination and publish completion.
+        let _stop_guard = lock(&runtime.stop_lock);
         runtime.stop_requested.store(true, Ordering::Release);
         {
             let mut info = lock(&runtime.info);
