@@ -1,4 +1,5 @@
 use super::hyperlink::openable_url;
+use sshterm_core::logger::record_terminal_prepaint;
 use super::{
     BufferSnapshot, TerminalEventProxy, TerminalView, input::selection_columns, viewport_start,
 };
@@ -536,6 +537,7 @@ impl Render for TerminalView {
                             // Only defer a redraw when prepaint changed the PTY
                             // grid dimensions. Unconditional notify here creates
                             // an idle render loop.
+                            record_terminal_prepaint(dimensions_changed);
                             if dimensions_changed {
                                 let view = view.clone();
                                 window.defer(cx, move |_, cx| {

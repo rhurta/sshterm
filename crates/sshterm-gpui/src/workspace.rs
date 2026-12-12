@@ -24,6 +24,7 @@ use gpui_kit::{
     canvas, div, img, px,
 };
 use sshterm_core::config::{AppBehaviorSettings, AppTheme, Config, WindowBackdrop};
+use sshterm_core::logger::{DebugEvent, append_debug_event};
 use sshterm_core::script_store::{ScriptsLibrary, ScriptsState};
 use sshterm_core::session::{self, SessionManager};
 use sshterm_core::sftp::{self, SftpManager};
@@ -603,6 +604,12 @@ impl Workspace {
         let previous_terminal_opacity = self.term_settings.background_opacity;
         self.term_settings = terminal_app_settings(&next, self.active_backdrop);
         let terminal_opacity = self.term_settings.background_opacity;
+        let backdrop_active = appearance::has_backdrop(&next.appearance, self.active_backdrop);
+        let _ = append_debug_event(DebugEvent::TerminalOpacityApplied {
+            persisted_percent: next.appearance.terminal_opacity.clamp(20, 100),
+            effective_percent: (terminal_opacity * 100.0).round().clamp(0.0, 100.0) as u8,
+            backdrop_active,
+        });
         self.config = next;
         if previous_terminal_opacity != terminal_opacity {
             for panel in self.panels.iter().filter_map(WeakEntity::upgrade) {

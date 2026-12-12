@@ -7,6 +7,7 @@
 
 use super::{CellPosition, TerminalView, WheelMode};
 use alacritty_terminal::{grid::Scroll, term::TermMode};
+use sshterm_core::logger::{DebugEvent, append_debug_event};
 use gpui_kit::{
     px, Context, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollEvent, Window,
@@ -79,12 +80,14 @@ impl TerminalView {
             }
             if event.click_count <= 1 {
                 if let Some(url) = self.ordinary_url_at(event.position) {
+                    let _ = append_debug_event(DebugEvent::TerminalLinkActivated { kind: "plain_url" });
                     cx.open_url(&url);
                     window.focus(&self.focus_handle, cx);
                     cx.stop_propagation();
                     return;
                 }
                 if let Some(path) = self.remote_path_at(event.position) {
+                    let _ = append_debug_event(DebugEvent::TerminalLinkActivated { kind: "path" });
                     cx.emit(crate::TerminalPathRequested { path });
                     window.focus(&self.focus_handle, cx);
                     cx.stop_propagation();
