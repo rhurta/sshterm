@@ -1177,6 +1177,15 @@ mod tests {
     use crate::theme::ThemeChoice;
 
     #[test]
+    fn cursor_blink_setting_controls_the_default_cursor_style() {
+        let mut settings = AppSettings::default();
+        assert!(config_from_settings(&settings).default_cursor_style.blinking);
+
+        settings.cursor_blink = false;
+        assert!(!config_from_settings(&settings).default_cursor_style.blinking);
+    }
+
+    #[test]
     fn kitty_keyboard_protocol_is_enabled() {
         assert!(config_from_settings(&AppSettings::default()).kitty_keyboard);
     }
