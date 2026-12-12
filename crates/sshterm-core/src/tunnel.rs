@@ -107,7 +107,7 @@ fn read_bounded_stderr_line<R: BufRead>(reader: &mut R) -> std::io::Result<Optio
             if available.is_empty() {
                 (0, false, true)
             } else {
-                let newline = available.iter().position(|byte| *byte == b'\\n');
+                let newline = available.iter().position(|byte| *byte == b'\n');
                 let consumed = newline.map_or(available.len(), |index| index + 1);
                 let remaining = MAX_TUNNEL_STDERR_LINE_BYTES.saturating_sub(line.len());
                 let retained = consumed.min(remaining);
@@ -127,10 +127,10 @@ fn read_bounded_stderr_line<R: BufRead>(reader: &mut R) -> std::io::Result<Optio
     if !read_any {
         return Ok(None);
     }
-    if line.last() == Some(&b'\\n') {
+    if line.last() == Some(&b'\n') {
         line.pop();
     }
-    if line.last() == Some(&b'\\r') {
+    if line.last() == Some(&b'\r') {
         line.pop();
     }
     Ok(Some(String::from_utf8_lossy(&line).into_owned()))
@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn stderr_reader_caps_lines_and_consumes_the_remainder() {
-        let input = format!("{}\\nnext line\\n", "x".repeat(MAX_TUNNEL_STDERR_LINE_BYTES * 3));
+        let input = format!("{}\nnext line\n", "x".repeat(MAX_TUNNEL_STDERR_LINE_BYTES * 3));
         let mut reader = std::io::Cursor::new(input.into_bytes());
 
         let first = read_bounded_stderr_line(&mut reader).unwrap().unwrap();
