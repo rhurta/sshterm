@@ -461,6 +461,13 @@ impl TunnelManager {
     }
 
     pub fn stop(&self, connection_id: &str) -> Result<(), String> {
+        // Serialize stop with start so a restart cannot replace the runtime
+        // after this request has selected it but before termination completes.
+        let _start_guard = lock(&self.start_lock);
+        self.stop_runtime(connection_id)
+    }
+
+    fn stop_runtime(&self, connection_id: &str) -> Result<(), String> {
         let runtime = lock(&self.entries)
             .get(connection_id)
             .cloned()
@@ -503,7 +510,7 @@ impl TunnelManager {
         let ids = lock(&self.entries).keys().cloned().collect::<Vec<_>>();
         let mut first_error = None;
         for id in ids {
-            if let Err(error) = self.stop(&id) {
+            if let Err(error) = self.stop_runtime(&id) {
                 first_error.get_or_insert(error);
             }
         }
