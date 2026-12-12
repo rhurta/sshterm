@@ -1147,6 +1147,57 @@ mod tests {
     }
 
     #[test]
+    fn highlight_offsets_count_wide_and_zero_width_characters_once_each() {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(24, DEFAULT_ROWS),
+            TerminalEventProxy { tx },
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, "a月e\u{301}z".as_bytes());
+
+        let color = gpui_kit::Rgba {
+            r: 0.25,
+            g: 0.65,
+            b: 0.9,
+            a: 1.0,
+        };
+        let mut highlight = std::collections::HashMap::new();
+        highlight.insert(
+            0i32,
+            crate::HighlightLine::new(vec![crate::HighlightSpan {
+                // Character offsets: a=0, 月=1, e=2, combining acute=3, z=4.
+                // The wide glyph occupies two cells but remains one character.
+                start: 4,
+                end: 5,
+                fg: Some(color),
+                bg: None,
+                bold: false,
+            }]),
+        );
+
+        let snapshot = TerminalView::buffer_segments_for_term(
+            &term,
+            ThemeChoice::HamiMelonDark,
+            false,
+            0.0,
+            0,
+            1,
+            None,
+            &highlight,
+            None,
+        );
+        let runs = &snapshot.segments_by_line[0];
+        let z = runs
+            .iter()
+            .find(|run| run.text.contains('z'))
+            .expect("highlighted z run");
+        assert_eq!(z.column, 4);
+        assert_eq!(z.fg, color);
+    }
+
+    #[test]
     fn overlapping_highlight_spans_keep_later_rule_precedence() {
         let (tx, _rx) = mpsc::unbounded();
         let mut term = Term::new(
