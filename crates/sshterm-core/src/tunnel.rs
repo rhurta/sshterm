@@ -93,6 +93,50 @@ fn now_seconds() -> u64 {
         .unwrap_or(0)
 }
 
+const TUNNEL_STDERR_CHANNEL_CAPACITY: usize = 128;
+const MAX_TUNNEL_STDERR_LINE_BYTES: usize = 4 * 1024;
+
+// Consume the entire input line while retaining only a bounded prefix. This
+// keeps malformed or unexpectedly large stderr lines from growing memory.
+fn read_bounded_stderr_line<R: BufRead>(reader: &mut R) -> std::io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let mut read_any = false;
+    loop {
+        let (consumed, finished, eof) = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                (0, false, true)
+            } else {
+                let newline = available.iter().position(|byte| *byte == b'\\n');
+                let consumed = newline.map_or(available.len(), |index| index + 1);
+                let remaining = MAX_TUNNEL_STDERR_LINE_BYTES.saturating_sub(line.len());
+                let retained = consumed.min(remaining);
+                line.extend_from_slice(&available[..retained]);
+                read_any = true;
+                (consumed, newline.is_some(), false)
+            }
+        };
+        if eof {
+            break;
+        }
+        reader.consume(consumed);
+        if finished {
+            break;
+        }
+    }
+    if !read_any {
+        return Ok(None);
+    }
+    if line.last() == Some(&b'\\n') {
+        line.pop();
+    }
+    if line.last() == Some(&b'\\r') {
+        line.pop();
+    }
+    Ok(Some(String::from_utf8_lossy(&line).into_owned()))
+}
+
+
 fn prompt_identity(user: &str, host: &str) -> (String, String) {
     (
         user.to_ascii_lowercase(),
@@ -291,17 +335,18 @@ fn monitor_process(
     stderr: Option<ChildStderr>,
     config_file: Option<PathBuf>,
 ) {
-    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(TUNNEL_STDERR_CHANNEL_CAPACITY);
     let _stderr_thread = stderr.map(|stderr| {
         thread::spawn(move || {
-            for line in BufReader::new(stderr).lines() {
-                match line {
-                    Ok(line) => {
+            let mut reader = BufReader::new(stderr);
+            loop {
+                match read_bounded_stderr_line(&mut reader) {
+                    Ok(Some(line)) => {
                         if sender.send(line).is_err() {
                             break;
                         }
                     }
-                    Err(_) => break,
+                    Ok(None) | Err(_) => break,
                 }
             }
         })
@@ -525,6 +570,17 @@ impl TunnelManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stderr_reader_caps_lines_and_consumes_the_remainder() {
+        let input = format!("{}\\nnext line\\n", "x".repeat(MAX_TUNNEL_STDERR_LINE_BYTES * 3));
+        let mut reader = std::io::Cursor::new(input.into_bytes());
+
+        let first = read_bounded_stderr_line(&mut reader).unwrap().unwrap();
+        assert_eq!(first.len(), MAX_TUNNEL_STDERR_LINE_BYTES);
+        assert_eq!(read_bounded_stderr_line(&mut reader).unwrap().as_deref(), Some("next line"));
+        assert_eq!(read_bounded_stderr_line(&mut reader).unwrap(), None);
+    }
 
     #[test]
     fn monitor_finishes_stop_after_the_child_is_taken() {
