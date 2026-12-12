@@ -2507,8 +2507,22 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{LockPlan, preset_groups};
-    use sshterm_core::config::AppBehaviorSettings;
+    use super::{LockPlan, preset_groups, terminal_app_settings};
+    use sshterm_core::config::{AppBehaviorSettings, Config, WindowBackdrop};
+
+    #[test]
+    fn terminal_opacity_is_recomputed_from_persisted_settings_on_reapply() {
+        let mut config = Config::default();
+        config.appearance.terminal_opacity = 45;
+
+        let with_backdrop = terminal_app_settings(&config, WindowBackdrop::Transparent);
+        let reapplied = terminal_app_settings(&config, WindowBackdrop::Transparent);
+        assert!((with_backdrop.background_opacity - 0.45).abs() < f32::EPSILON);
+        assert_eq!(reapplied.background_opacity, with_backdrop.background_opacity);
+
+        let without_backdrop = terminal_app_settings(&config, WindowBackdrop::Off);
+        assert_eq!(without_backdrop.background_opacity, 1.0);
+    }
 
     #[test]
     fn single_preset_keeps_every_tab_in_one_group() {

@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn detects_plain_urls_and_www_hosts_under_the_pointer() {
-        let mut term = term(40, 3);
+        let mut term = term(80, 3);
         feed(&mut term, b"See https://example.com/a?b=c, and www.example.org!");
         let url_point = AlacPoint::new(Line(0), Column(10));
         let www_point = AlacPoint::new(Line(0), Column(39));
