@@ -1122,6 +1122,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Async callbacks (notably WSL distro discovery) may arrive after
+        // vault locking has started. Do not create new tabs during teardown.
+        if self.locking || self.lock_screen.is_some() {
+            return;
+        }
         let Some(dock) = self.dock.clone() else {
             return;
         };
@@ -1316,6 +1321,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Keep SFTP opens consistent with terminal opens during vault teardown.
+        if self.locking || self.lock_screen.is_some() {
+            return;
+        }
         let Some(dock) = self.dock.clone() else {
             return;
         };
