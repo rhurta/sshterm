@@ -1067,8 +1067,16 @@ impl SftpManager {
         let client = connect(&connection, &jump_chain, known_hosts)
             .await
             .map_err(|error| format!("{}: {}", error.code, error.detail))?;
-        let current_path = client.current_directory().await
-            .map_err(|error| format!("{}: {}", error.code, error.detail))?;
+        let current_path = match client.current_directory().await {
+            Ok(path) => path,
+            Err(error) => {
+                // The SSH connection is already established. Close its SFTP
+                // channels and every jump-host handle before returning the
+                // initial-directory error, rather than relying on handle Drop.
+                let _ = client.close().await;
+                return Err(format!("{}: {}", error.code, error.detail));
+            }
+        };
         let session_id = new_session_id();
         let port = connection.effective_sftp_port();
         let agent_binding = client.agent_binding;
