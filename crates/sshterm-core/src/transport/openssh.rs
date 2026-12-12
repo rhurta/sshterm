@@ -90,14 +90,15 @@ impl OpenSshTransport {
     fn kill_child(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.writer = None;
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                // Reap the child after terminating it. Dropping a portable-pty
-                // child only releases its handle; it does not wait for exit.
-                match child.try_wait() {
-                    Ok(Some(_)) => {}
-                    Ok(None) | Err(_) => terminate_child_process_tree(child.as_mut()),
-                }
+        // Cleanup must still run if an earlier panic poisoned the mutex;
+        // otherwise Drop could leave ssh.exe (and ProxyJump children) alive.
+        let mut guard = self.child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(mut child) = guard.take() {
+            // Reap the child after terminating it. Dropping a portable-pty
+            // child only releases its handle; it does not wait for exit.
+            match child.try_wait() {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => terminate_child_process_tree(child.as_mut()),
             }
         }
         if let Some(path) = self.config_file.take() {
