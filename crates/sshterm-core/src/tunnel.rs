@@ -69,7 +69,7 @@ struct TunnelRuntime {
     info: Arc<Mutex<TunnelInfo>>,
     stop_requested: Arc<AtomicBool>,
     stop_completed: Arc<AtomicBool>,
-    stop_lock: Mutex<()>,
+    stop_lock: Arc<Mutex<()>>,
     child: Arc<Mutex<Option<Child>>>,
     askpass: Arc<Mutex<Option<AskpassServer>>>,
 }
@@ -326,11 +326,22 @@ fn set_failed(info: &Arc<Mutex<TunnelInfo>>, message: String) {
     }
 }
 
+fn set_stopped(info: &Arc<Mutex<TunnelInfo>>) {
+    let mut current = lock(info);
+    current.status = TunnelLifecycle::Stopped;
+    current.error = None;
+    for forward in &mut current.forwards {
+        forward.status = ForwardLifecycle::Stopped;
+        forward.error = None;
+    }
+}
+
 fn monitor_process(
     info: Arc<Mutex<TunnelInfo>>,
     child: Arc<Mutex<Option<Child>>>,
     stop_requested: Arc<AtomicBool>,
     stop_completed: Arc<AtomicBool>,
+    stop_lock: Arc<Mutex<()>>,
     askpass: Arc<Mutex<Option<AskpassServer>>>,
     stderr: Option<ChildStderr>,
     config_file: Option<PathBuf>,
@@ -382,11 +393,19 @@ fn monitor_process(
             .iter()
             .any(|pattern| lower.contains(pattern));
             if failure {
-                set_failed(&info, line.trim().chars().take(500).collect());
-                // A fatal SSH diagnostic leaves this process unusable. Reap it
-                // before allowing a subsequent start to replace this runtime.
-                if let Some(mut process) = lock(&child).take() {
-                    terminate_process_tree(&mut process);
+                // Serialize terminal state changes with an explicit stop. If
+                // stop won the race, preserve its Stopped result instead of
+                // publishing a late diagnostic as Failed.
+                let _stop_guard = lock(&stop_lock);
+                if stop_requested.load(Ordering::Acquire) {
+                    set_stopped(&info);
+                } else {
+                    set_failed(&info, line.trim().chars().take(500).collect());
+                    // A fatal SSH diagnostic leaves this process unusable.
+                    // Reap it before allowing a subsequent start to replace it.
+                    if let Some(mut process) = lock(&child).take() {
+                        terminate_process_tree(&mut process);
+                    }
                 }
                 lock(&askpass).take();
                 if let Some(path) = config_file {
@@ -409,14 +428,9 @@ fn monitor_process(
         };
         match exit {
             Ok(Some(status)) => {
+                let _stop_guard = lock(&stop_lock);
                 if stop_requested.load(Ordering::Acquire) {
-                    let mut current = lock(&info);
-                    current.status = TunnelLifecycle::Stopped;
-                    current.error = None;
-                    for forward in &mut current.forwards {
-                        forward.status = ForwardLifecycle::Stopped;
-                        forward.error = None;
-                    }
+                    set_stopped(&info);
                 } else if !matches!(lock(&info).status, TunnelLifecycle::Failed) {
                     set_failed(
                         &info,
@@ -439,9 +453,14 @@ fn monitor_process(
             }
             Ok(None) => thread::sleep(Duration::from_millis(100)),
             Err(error) => {
-                set_failed(&info, format!("tunnel_process_monitor: {error}"));
-                if let Some(mut process) = lock(&child).take() {
-                    terminate_process_tree(&mut process);
+                let _stop_guard = lock(&stop_lock);
+                if stop_requested.load(Ordering::Acquire) {
+                    set_stopped(&info);
+                } else {
+                    set_failed(&info, format!("tunnel_process_monitor: {error}"));
+                    if let Some(mut process) = lock(&child).take() {
+                        terminate_process_tree(&mut process);
+                    }
                 }
                 lock(&askpass).take();
                 if let Some(path) = config_file {
@@ -489,7 +508,7 @@ impl TunnelManager {
             info: Arc::new(Mutex::new(info.clone())),
             stop_requested: Arc::new(AtomicBool::new(false)),
             stop_completed: Arc::new(AtomicBool::new(false)),
-            stop_lock: Mutex::new(()),
+            stop_lock: Arc::new(Mutex::new(())),
             child: Arc::new(Mutex::new(Some(child))),
             askpass: Arc::new(Mutex::new(askpass)),
         });
@@ -499,6 +518,7 @@ impl TunnelManager {
         let monitor_child = Arc::clone(&runtime.child);
         let monitor_stop = Arc::clone(&runtime.stop_requested);
         let monitor_stop_completed = Arc::clone(&runtime.stop_completed);
+        let monitor_stop_lock = Arc::clone(&runtime.stop_lock);
         let monitor_askpass = Arc::clone(&runtime.askpass);
         thread::spawn(move || {
             monitor_process(
@@ -506,6 +526,7 @@ impl TunnelManager {
                 monitor_child,
                 monitor_stop,
                 monitor_stop_completed,
+                monitor_stop_lock,
                 monitor_askpass,
                 stderr,
                 config_file,
@@ -618,6 +639,7 @@ mod tests {
             Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(true)),
+            Arc::new(Mutex::new(())),
             Arc::new(Mutex::new(None)),
             None,
             None,
