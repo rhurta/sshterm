@@ -145,6 +145,11 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    /// Controls whether remote OSC 52 clipboard writes are allowed.
+    pub fn set_allow_remote_clipboard(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.view.update(cx, |view, cx| view.set_remote_clipboard_enabled(enabled, cx));
+    }
+
     /// Applies a connection's saved terminal fg/bg overrides.
     pub fn set_terminal_colors(&mut self, colors: Option<(Rgba, Rgba)>, cx: &mut Context<Self>) {
         self.terminal_colors = colors;

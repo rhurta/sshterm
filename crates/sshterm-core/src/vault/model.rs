@@ -142,6 +142,9 @@ pub struct Connection {
     /// Do not create a session log for this connection, even when global logging is enabled.
     #[serde(default)]
     pub disable_session_logging: bool,
+    /// Allow remote programs to write to the local clipboard via OSC 52.
+    #[serde(default)]
+    pub allow_remote_clipboard: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Colors>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,6 +177,7 @@ impl Default for Connection {
             auth: Auth::Agent,
             keepalive_secs: 30,
             disable_session_logging: false,
+            allow_remote_clipboard: false,
             colors: None,
             identity_color: None,
             protected: false,
@@ -475,6 +479,7 @@ mod tests {
         let connection: Connection = serde_json::from_str(raw).unwrap();
         assert!(connection.jump_disabled.is_empty());
         assert!(!connection.disable_session_logging);
+        assert!(!connection.allow_remote_clipboard);
         assert_eq!(connection.jump, vec!["bastion"]);
         assert!(matches!(
             connection.tunnels.first(),
@@ -500,6 +505,17 @@ mod tests {
         let saved = serde_json::to_string(&connection).unwrap();
         let restored: Connection = serde_json::from_str(&saved).unwrap();
         assert!(restored.disable_session_logging);
+    }
+
+    #[test]
+    fn per_connection_remote_clipboard_opt_in_roundtrips() {
+        let connection = Connection {
+            allow_remote_clipboard: true,
+            ..Connection::default()
+        };
+        let saved = serde_json::to_string(&connection).unwrap();
+        let restored: Connection = serde_json::from_str(&saved).unwrap();
+        assert!(restored.allow_remote_clipboard);
     }
 
     #[test]

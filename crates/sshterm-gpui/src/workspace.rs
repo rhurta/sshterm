@@ -1130,8 +1130,9 @@ impl Workspace {
         let Some(dock) = self.dock.clone() else {
             return;
         };
-        let (name, local, protected, connection_id, highlight_sets, jump_names): (
+        let (name, local, protected, allow_remote_clipboard, connection_id, highlight_sets, jump_names): (
             SharedString,
+            bool,
             bool,
             bool,
             Option<String>,
@@ -1157,12 +1158,14 @@ impl Workspace {
                         conn.name.clone().into(),
                         false,
                         conn.protected,
+                        conn.allow_remote_clipboard,
                         Some(id.clone()),
                         sets,
                         jumps,
                     ),
                     None => (
                         "SSH".to_string().into(),
+                        false,
                         false,
                         false,
                         Some(id.clone()),
@@ -1175,6 +1178,7 @@ impl Workspace {
                 shell.tab_name().into(),
                 true,
                 false,
+                false,
                 None,
                 Vec::new(),
                 Vec::new(),
@@ -1182,6 +1186,7 @@ impl Workspace {
             OpenRequest::WslDistro(distro) => (
                 format!("WSL · {distro}").into(),
                 true,
+                false,
                 false,
                 None,
                 Vec::new(),
@@ -1223,6 +1228,7 @@ impl Workspace {
         });
         panel.update(cx, |panel, cx| {
             panel.set_origin(local, protected, connection_id);
+            panel.set_allow_remote_clipboard(allow_remote_clipboard, cx);
             panel.set_highlight_rules(&highlight_sets);
             panel.set_identity_color(identity_color, cx);
             panel.set_terminal_colors(terminal_colors, cx);

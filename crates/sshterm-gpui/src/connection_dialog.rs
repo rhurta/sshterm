@@ -182,6 +182,7 @@ struct Editor {
     saved_passphrase: String,
     protected: Rc<Cell<bool>>,
     disable_session_logging: Rc<Cell<bool>>,
+    allow_remote_clipboard: Rc<Cell<bool>>,
     identity: Rc<RefCell<Option<String>>>,
     jumps: Rc<RefCell<Vec<JumpRow>>>,
     tunnels: Rc<RefCell<Vec<TunnelRow>>>,
@@ -397,6 +398,7 @@ fn build_dialog(
         ),
         protected: Rc::new(Cell::new(existing.as_ref().is_some_and(|c| c.protected))),
         disable_session_logging: Rc::new(Cell::new(existing.as_ref().is_some_and(|c| c.disable_session_logging))),
+        allow_remote_clipboard: Rc::new(Cell::new(existing.as_ref().is_some_and(|c| c.allow_remote_clipboard))),
         identity: Rc::new(RefCell::new(
             existing.as_ref().and_then(|c| c.identity_color.clone()),
         )),
@@ -632,6 +634,17 @@ fn section_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                         .checked(disable_logging.get())
                         .on_click(move |checked, _, cx| {
                             disable_logging.set(*checked);
+                            refresh(&editor_for_click, cx);
+                        })
+                })
+                .child({
+                    let allow_clipboard = editor.allow_remote_clipboard.clone();
+                    let editor_for_click = editor.clone();
+                    Checkbox::new("allow-remote-clipboard")
+                        .label(i18n::tr("editor.allow_remote_clipboard"))
+                        .checked(allow_clipboard.get())
+                        .on_click(move |checked, _, cx| {
+                            allow_clipboard.set(*checked);
                             refresh(&editor_for_click, cx);
                         })
                 })
@@ -1283,6 +1296,7 @@ fn save(
                 conn.keepalive_secs = keepalive;
                 conn.protected = editor.protected.get();
                 conn.disable_session_logging = editor.disable_session_logging.get();
+                conn.allow_remote_clipboard = editor.allow_remote_clipboard.get();
                 conn.identity_color = editor.identity.borrow().clone();
                 conn.colors = colors;
                 conn.sftp = sftp;
