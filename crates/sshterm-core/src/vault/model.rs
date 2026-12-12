@@ -474,6 +474,7 @@ mod tests {
         }"#;
         let connection: Connection = serde_json::from_str(raw).unwrap();
         assert!(connection.jump_disabled.is_empty());
+        assert!(!connection.disable_session_logging);
         assert_eq!(connection.jump, vec!["bastion"]);
         assert!(matches!(
             connection.tunnels.first(),
@@ -488,6 +489,17 @@ mod tests {
         assert_eq!(saved["tunnels"][0]["enabled"], true);
         assert_eq!(saved["tunnels"][1]["description"], "Web admin");
         assert_eq!(saved["jump_disabled"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn per_connection_session_logging_opt_out_roundtrips() {
+        let connection = Connection {
+            disable_session_logging: true,
+            ..Connection::default()
+        };
+        let saved = serde_json::to_string(&connection).unwrap();
+        let restored: Connection = serde_json::from_str(&saved).unwrap();
+        assert!(restored.disable_session_logging);
     }
 
     #[test]
