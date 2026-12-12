@@ -181,6 +181,7 @@ struct Editor {
     saved_password: String,
     saved_passphrase: String,
     protected: Rc<Cell<bool>>,
+    disable_session_logging: Rc<Cell<bool>>,
     identity: Rc<RefCell<Option<String>>>,
     jumps: Rc<RefCell<Vec<JumpRow>>>,
     tunnels: Rc<RefCell<Vec<TunnelRow>>>,
@@ -395,6 +396,7 @@ fn build_dialog(
                 .unwrap_or_default(),
         ),
         protected: Rc::new(Cell::new(existing.as_ref().is_some_and(|c| c.protected))),
+        disable_session_logging: Rc::new(Cell::new(existing.as_ref().is_some_and(|c| c.disable_session_logging))),
         identity: Rc::new(RefCell::new(
             existing.as_ref().and_then(|c| c.identity_color.clone()),
         )),
@@ -622,6 +624,16 @@ fn section_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                             refresh(&editor_for_click, cx);
                         }),
                 )
+                .child({
+                    let disable_logging = editor.disable_session_logging.clone();
+                    Checkbox::new("disable-session-logging")
+                        .label(i18n::tr("editor.disable_session_logging"))
+                        .checked(disable_logging.get())
+                        .on_click(move |checked, _, cx| {
+                            disable_logging.set(*checked);
+                            cx.notify();
+                        })
+                })
                 .into_any_element()
         }
         3 => jumps_body(editor, cx),
@@ -1269,6 +1281,7 @@ fn save(
                 conn.auth = auth;
                 conn.keepalive_secs = keepalive;
                 conn.protected = editor.protected.get();
+                conn.disable_session_logging = editor.disable_session_logging.get();
                 conn.identity_color = editor.identity.borrow().clone();
                 conn.colors = colors;
                 conn.sftp = sftp;
