@@ -682,6 +682,19 @@ impl SftpClient {
 /// `jump_chain` must be in outermost-first order (the order returned by
 /// `store::resolve_jump_chain`). Each hop authenticates with its own saved
 /// credentials and is retained until the target SFTP session is closed.
+async fn disconnect_partial_sessions(sessions: &mut Vec<Handle<SftpHostKeyHandler>>) {
+    while let Some(session) = sessions.pop() {
+        let _ = session
+            .disconnect(russh::Disconnect::ByApplication, "SSH Term SFTP setup failed", "en")
+            .await;
+    }
+}
+
+/// Opens SFTP over a direct SSH connection or a sequence of saved jump hosts.
+///
+/// `jump_chain` must be in outermost-first order (the order returned by
+/// `store::resolve_jump_chain`). Each hop authenticates with its own saved
+/// credentials and is retained until the target SFTP session is closed.
 pub async fn connect(
     connection: &Connection,
     jump_chain: &[Connection],
@@ -693,96 +706,122 @@ pub async fn connect(
         Vec::with_capacity(jump_chain.len() + 1);
     let mut agent_binding = AgentBindingStatus::NotUsed;
 
-    for hop in jump_chain {
-        let (hop_host, hop_port) = endpoint(hop, false)?;
-        let mut handle = if let Some(previous) = sessions.last() {
+    // Keep every successfully established SSH handle in `sessions` before
+    // doing any fallible authentication or channel setup. If a later step
+    // fails, the outer cleanup below can explicitly disconnect the full chain.
+    let result = async {
+        for hop in jump_chain {
+            let (hop_host, hop_port) = endpoint(hop, false)?;
+            let handle = if let Some(previous) = sessions.last() {
+                let channel = previous
+                    .channel_open_direct_tcpip(&hop_host, u32::from(hop_port), "127.0.0.1", 0)
+                    .await?;
+                connect_channel(
+                    channel.into_stream(),
+                    &hop_host,
+                    hop_port,
+                    hop.keepalive_secs,
+                    known_hosts,
+                )
+                .await?
+            } else {
+                connect_tcp(&hop_host, hop_port, hop.keepalive_secs, known_hosts).await?
+            };
+            sessions.push(handle);
+            let handle = sessions.last_mut().expect("just inserted SSH jump session");
+            agent_binding = agent_binding.merge(authenticate(handle, hop).await?);
+        }
+
+        let target = if let Some(previous) = sessions.last() {
             let channel = previous
-                .channel_open_direct_tcpip(&hop_host, u32::from(hop_port), "127.0.0.1", 0)
+                .channel_open_direct_tcpip(&target_host, u32::from(target_port), "127.0.0.1", 0)
                 .await?;
-            connect_channel(channel.into_stream(), &hop_host, hop_port, hop.keepalive_secs, known_hosts).await?
+            connect_channel(
+                channel.into_stream(),
+                &target_host,
+                target_port,
+                connection.keepalive_secs,
+                known_hosts,
+            )
+            .await?
         } else {
-            connect_tcp(&hop_host, hop_port, hop.keepalive_secs, known_hosts).await?
+            connect_tcp(
+                &target_host,
+                target_port,
+                connection.keepalive_secs,
+                known_hosts,
+            )
+            .await?
         };
-        agent_binding = agent_binding.merge(authenticate(&mut handle, hop).await?);
-        sessions.push(handle);
-    }
+        sessions.push(target);
 
-    let mut target = if let Some(previous) = sessions.last() {
-        let channel = previous
-            .channel_open_direct_tcpip(&target_host, u32::from(target_port), "127.0.0.1", 0)
-            .await?;
-        connect_channel(
+        let target = sessions.last_mut().expect("just inserted target SSH session");
+        agent_binding = agent_binding.merge(authenticate(target, connection).await?);
+        let channel = target.channel_open_session().await?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(SftpError::from)?;
+        // Keep a bounded request window per file. The library pipelines writes and
+        // reads internally; opening many handles on top of that only multiplies
+        // outstanding requests and can starve directory operations on the same channel.
+        let sftp = SftpSession::new_with_config(
             channel.into_stream(),
-            &target_host,
-            target_port,
-            connection.keepalive_secs,
-            known_hosts,
+            SftpConfig {
+                max_concurrent_reads: 16,
+                max_concurrent_writes: 16,
+                max_write_packet_len: 256 * 1024,
+                ..SftpConfig::default()
+            },
         )
-        .await?
-    } else {
-        connect_tcp(
-            &target_host,
-            target_port,
-            connection.keepalive_secs,
-            known_hosts,
-        )
-        .await?
-    };
-
-    agent_binding = agent_binding.merge(authenticate(&mut target, connection).await?);
-    let channel = target.channel_open_session().await?;
-    channel
-        .request_subsystem(true, "sftp")
         .await
-        .map_err(SftpError::from)?;
-    // Keep a bounded request window per file. The library pipelines writes and
-    // reads internally; opening many handles on top of that only multiplies
-    // outstanding requests and can starve directory operations on the same channel.
-    let sftp = SftpSession::new_with_config(
-        channel.into_stream(),
-        SftpConfig {
-            max_concurrent_reads: 16,
-            max_concurrent_writes: 16,
-            max_write_packet_len: 256 * 1024,
-            ..SftpConfig::default()
-        },
-    )
-    .await
-    .map_err(|error| SftpError::new("sftp_subsystem", error.to_string()))?;
-    // russh-sftp starts the response timer when a request is sent, including
-    // requests waiting behind the in-flight pipeline. A 10-second default can
-    // therefore reject valid transfers on slower links with a full 16-request window.
-    sftp.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
+        .map_err(|error| SftpError::new("sftp_subsystem", error.to_string()))?;
+        // russh-sftp starts the response timer when a request is sent, including
+        // requests waiting behind the in-flight pipeline. A 10-second default can
+        // therefore reject valid transfers on slower links with a full 16-request window.
+        sftp.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
 
-    // Directory requests get their own SSH/SFTP channel. A slow recursive file
-    // transfer can then no longer queue ahead of READDIR responses.
-    let listing_sftp = if let Ok(listing_channel) = target.channel_open_session().await {
-        if listing_channel.request_subsystem(true, "sftp").await.is_ok() {
-            let raw = RawSftpSession::new(listing_channel.into_stream());
-            raw.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
-            match raw.init().await {
-                Ok(_) => Some(Arc::new(raw)),
-                Err(_) => {
-                    let _ = raw.close_session();
-                    None
+        // Directory requests get their own SSH/SFTP channel. A slow recursive file
+        // transfer can then no longer queue ahead of READDIR responses.
+        let listing_sftp = if let Ok(listing_channel) = target.channel_open_session().await {
+            if listing_channel.request_subsystem(true, "sftp").await.is_ok() {
+                let raw = RawSftpSession::new(listing_channel.into_stream());
+                raw.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
+                match raw.init().await {
+                    Ok(_) => Some(Arc::new(raw)),
+                    Err(_) => {
+                        let _ = raw.close_session();
+                        None
+                    }
                 }
+            } else {
+                None
             }
         } else {
             None
-        }
-    } else {
-        None
-    };
-    sessions.push(target);
+        };
+        let start_dir = connection
+            .sftp
+            .as_ref()
+            .map(|options| options.start_dir.trim().to_string())
+            .filter(|path| !path.is_empty())
+            .unwrap_or_default();
 
-    let start_dir = connection
-        .sftp
-        .as_ref()
-        .map(|options| options.start_dir.trim().to_string())
-        .filter(|path| !path.is_empty())
-        .unwrap_or_default();
+        Ok(SftpClient {
+            sftp,
+            listing_sftp,
+            sessions: std::mem::take(&mut sessions),
+            start_dir,
+            agent_binding,
+        })
+    }
+    .await;
 
-    Ok(SftpClient { sftp, listing_sftp, sessions, start_dir, agent_binding })
+    if result.is_err() {
+        disconnect_partial_sessions(&mut sessions).await;
+    }
+
+    result
 }
 
 #[cfg(test)]
