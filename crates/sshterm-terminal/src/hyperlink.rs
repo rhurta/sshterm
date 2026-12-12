@@ -299,6 +299,26 @@ mod tests {
     }
 
     #[test]
+    fn detects_plain_urls_and_www_hosts_under_the_pointer() {
+        let mut term = term(40, 3);
+        feed(&mut term, b"See https://example.com/a?b=c, and www.example.org!");
+        let url_point = AlacPoint::new(Line(0), Column(10));
+        let www_point = AlacPoint::new(Line(0), Column(39));
+        assert_eq!(ordinary_url_at(&term, url_point).as_deref(), Some("https://example.com/a?b=c"));
+        assert_eq!(ordinary_url_at(&term, www_point).as_deref(), Some("https://www.example.org/"));
+        assert_eq!(ordinary_url_at(&term, AlacPoint::new(Line(0), Column(0))), None);
+    }
+
+    #[test]
+    fn detects_unix_and_windows_paths_but_not_url_tokens() {
+        let mut term = term(60, 3);
+        feed(&mut term, b"/var/log/syslog C:\\Users\\alice\\file.txt https://example.com");
+        assert_eq!(remote_path_at(&term, AlacPoint::new(Line(0), Column(4))).as_deref(), Some("/var/log/syslog"));
+        assert_eq!(remote_path_at(&term, AlacPoint::new(Line(0), Column(23))).as_deref(), Some("C:\\Users\\alice\\file.txt"));
+        assert_eq!(remote_path_at(&term, AlacPoint::new(Line(0), Column(48))), None);
+    }
+
+    #[test]
     fn opens_only_http_urls() {
         assert_eq!(
             openable_url(EXAMPLE).as_deref(),

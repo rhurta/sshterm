@@ -577,10 +577,7 @@ impl TerminalView {
             // A program asks for a palette color (OSC 4/10/11/12), e.g. Neovim or
             // tmux detecting a dark background. Answer from what we draw with.
             Event::ColorRequest(index, formatter) => {
-                let mut palette = Palette::new(self.term.lock().colors(), palette_for(self.theme));
-                if let Some((fg, bg)) = self.custom_colors {
-                    palette = palette.with_default_colors(fg, bg);
-                }
+                let palette = color_query_palette(&self.term.lock(), self.theme, self.custom_colors);
                 self.write_bytes(formatter(palette.rgb_for_slot(index)).as_bytes());
             }
             // OSC 52 copy (tmux, vim, also over SSH).
@@ -842,7 +839,7 @@ impl TerminalView {
         self.last_bounds = Some(bounds);
         let previous = (self.cols, self.rows);
         self.update_dimensions(bounds, cx);
-        previous != (self.cols, self.rows)
+        dimensions_changed(previous, (self.cols, self.rows))
     }
 
     fn update_dimensions(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) {
@@ -1158,6 +1155,23 @@ fn config_from_settings(settings: &AppSettings) -> Config {
     }
 }
 
+/// Build the palette used for OSC color replies, matching terminal rendering.
+fn color_query_palette<T>(
+    term: &Term<T>,
+    theme: ThemeChoice,
+    custom_colors: Option<(Rgba, Rgba)>,
+) -> Palette {
+    let palette = Palette::new(term.colors(), palette_for(theme));
+    match custom_colors {
+        Some((fg, bg)) => palette.with_default_colors(fg, bg),
+        None => palette,
+    }
+}
+
+fn dimensions_changed(previous: (usize, usize), current: (usize, usize)) -> bool {
+    previous != current
+}
+
 /// Strip terminal control characters and bound titles before they reach tabs.
 fn sanitize_program_title(title: &str) -> String {
     title.chars().filter(|ch| !ch.is_control()).take(256).collect()
@@ -1175,6 +1189,14 @@ fn cursor_shape_from_settings(settings: &AppSettings) -> ansi::CursorShape {
 mod tests {
     use super::*;
     use crate::theme::ThemeChoice;
+
+    #[test]
+    fn idle_prepaint_does_not_request_another_frame_when_dimensions_are_unchanged() {
+        let dimensions = (120, 40);
+        assert!(!dimensions_changed(dimensions, dimensions));
+        assert!(dimensions_changed(dimensions, (121, 40)));
+        assert!(dimensions_changed(dimensions, (120, 41)));
+    }
 
     #[test]
     fn cursor_blink_setting_controls_the_default_cursor_style() {
@@ -1236,8 +1258,7 @@ mod tests {
         );
         let fg = crate::colors::rgba_hex(0x123456ff);
         let bg = crate::colors::rgba_hex(0xabcdefFF);
-        let palette = Palette::new(term.colors(), palette_for(ThemeChoice::Dracula))
-            .with_default_colors(fg, bg);
+        let palette = color_query_palette(&term, ThemeChoice::Dracula, Some((fg, bg)));
         let reported_fg = palette.rgb_for_slot(ansi::NamedColor::Foreground as usize);
         let reported_bg = palette.rgb_for_slot(ansi::NamedColor::Background as usize);
         assert_eq!((reported_fg.r, reported_fg.g, reported_fg.b), (0x12, 0x34, 0x56));
