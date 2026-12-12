@@ -626,12 +626,13 @@ fn section_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                 )
                 .child({
                     let disable_logging = editor.disable_session_logging.clone();
+                    let editor_for_click = editor.clone();
                     Checkbox::new("disable-session-logging")
                         .label(i18n::tr("editor.disable_session_logging"))
                         .checked(disable_logging.get())
                         .on_click(move |checked, _, cx| {
                             disable_logging.set(*checked);
-                            cx.notify();
+                            refresh(&editor_for_click, cx);
                         })
                 })
                 .into_any_element()
