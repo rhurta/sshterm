@@ -60,9 +60,9 @@ pub(crate) fn openable_url(uri: &str) -> Option<String> {
     (OPENABLE_SCHEMES.contains(&url.scheme()) && url.host().is_some()).then(|| url.into())
 }
 
-/// Extract a path-like token from the grid cell under the pointer. Only
-/// explicit Unix path prefixes are accepted; ordinary words and URLs are not.
-pub(crate) fn remote_path_at<T>(term: &Term<T>, point: AlacPoint) -> Option<String> {
+/// Extract the printable token under the pointer. Terminal cells are
+/// converted to one character each; wide-character spacer cells are ignored.
+fn token_at<T>(term: &Term<T>, point: AlacPoint) -> Option<String> {
     let grid = term.grid();
     if point.line < grid.topmost_line()
         || point.line > grid.bottommost_line()
@@ -87,15 +87,37 @@ pub(crate) fn remote_path_at<T>(term: &Term<T>, point: AlacPoint) -> Option<Stri
     while start > 0 && !is_boundary(chars[start - 1]) { start -= 1; }
     while end + 1 < chars.len() && !is_boundary(chars[end + 1]) { end += 1; }
     let token: String = chars[start..=end].iter().collect();
-    let token = token.trim_end_matches(|ch: char| matches!(ch, '.' | ':' | '!' | '?'));
-    let looks_like_path = token.starts_with('/')
+    let token = token.trim_matches(|ch: char| matches!(ch, '<' | '>' | '[' | ']' | '{' | '}' | '"' | '\''));
+    let token = token.trim_end_matches(|ch: char| matches!(ch, '.' | ',' | ':' | ';' | '!' | '?'));
+    (!token.is_empty() && !token.chars().any(char::is_control)).then(|| token.to_string())
+}
+
+/// Detect an ordinary HTTP(S) URL (including www-hosts) under the pointer.
+pub(crate) fn ordinary_url_at<T>(term: &Term<T>, point: AlacPoint) -> Option<String> {
+    let token = token_at(term, point)?;
+    let candidate = if token.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("www.")) {
+        format!("https://{token}")
+    } else {
+        token
+    };
+    openable_url(&candidate)
+}
+
+/// Extract an explicit path under the pointer. Unix and Windows absolute paths
+/// are supported; URLs and ordinary words are deliberately excluded.
+pub(crate) fn remote_path_at<T>(term: &Term<T>, point: AlacPoint) -> Option<String> {
+    let token = token_at(term, point)?;
+    let bytes = token.as_bytes();
+    let unix = token.starts_with('/')
         || token.starts_with("~/")
         || token.starts_with("./")
         || token.starts_with("../");
-    if !looks_like_path || token.len() < 2 || token.chars().any(char::is_control) {
-        return None;
-    }
-    Some(token.to_string())
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    let unc = token.starts_with("\\\\") || token.starts_with("//");
+    (unix || drive || unc).then_some(token)
 }
 
 impl TerminalView {
