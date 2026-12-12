@@ -65,7 +65,21 @@ impl OpenSshTransport {
         self.writer = None;
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
-                let _ = child.kill();
+                // Reap the child after terminating it. Dropping a portable-pty
+                // child only releases its handle; it does not wait for exit.
+                match child.try_wait() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        if child.kill().is_ok() {
+                            let _ = child.wait();
+                        }
+                    }
+                    Err(_) => {
+                        if child.kill().is_ok() {
+                            let _ = child.wait();
+                        }
+                    }
+                }
             }
         }
         if let Some(path) = self.config_file.take() {
