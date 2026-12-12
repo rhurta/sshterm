@@ -19,6 +19,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// Keep newly created log files private on Unix. On Windows, files inherit
+/// the ACL of the per-user application-data directory that contains them.
+fn set_private_file_permissions(options: &mut OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+}
+
 use chrono::{DateTime, Local};
 
 use crate::config::{Config, LogMode};
@@ -200,9 +210,10 @@ fn append_debug_event_in(dir: &Path, event: DebugEvent) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    set_private_file_permissions(&mut options);
+    let mut file = options
         .open(&path)
         .map_err(|error| error.to_string())?;
     writeln!(file, "{timestamp} {}", event.as_line()).map_err(|error| error.to_string())
@@ -310,7 +321,10 @@ fn create_file(dir: &Path, connection_name: &str, host: &str, user: &str) -> Opt
     let base = format!("{}_{}", sanitize(connection_name), stamp(now));
     let mut path: PathBuf = dir.join(format!("{base}.log"));
     for n in 2..100 {
-        match OpenOptions::new().create_new(true).append(true).open(&path) {
+        let mut options = OpenOptions::new();
+        options.create_new(true).append(true);
+        set_private_file_permissions(&mut options);
+        match options.open(&path) {
             Ok(mut file) => {
                 let _ = write!(
                     file,
@@ -363,6 +377,24 @@ mod tests {
         assert_eq!(sanitize("..."), "session");
         assert_eq!(sanitize("").as_str(), "session");
         assert_eq!(sanitize(&"x".repeat(200)).len(), 80);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_log_file_is_created_with_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let _logger =
+            SessionLogger::open_in(dir.path(), "server", "h", "u", &cfg(LogMode::Screen));
+        let path = fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]
