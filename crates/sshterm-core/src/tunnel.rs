@@ -351,7 +351,7 @@ fn monitor_process(
             }
         })
     });
-    loop {
+    'monitor: loop {
         for line in receiver.try_iter() {
             let lower = line.to_ascii_lowercase();
             if lower.contains("local forwarding listening on")
@@ -383,7 +383,16 @@ fn monitor_process(
             .any(|pattern| lower.contains(pattern));
             if failure {
                 set_failed(&info, line.trim().chars().take(500).collect());
-                break;
+                // A fatal SSH diagnostic leaves this process unusable. Reap it
+                // before allowing a subsequent start to replace this runtime.
+                if let Some(mut process) = lock(&child).take() {
+                    terminate_process_tree(&mut process);
+                }
+                lock(&askpass).take();
+                if let Some(path) = config_file {
+                    let _ = std::fs::remove_file(path);
+                }
+                break 'monitor;
             }
         }
         let exit = {
