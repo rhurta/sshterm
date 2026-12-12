@@ -17,7 +17,9 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 /// Keep newly created log files private on Unix. On Windows, files inherit
 /// the ACL of the per-user application-data directory that contains them.
@@ -36,6 +38,10 @@ use crate::paths;
 
 const MAX_DEBUG_LOG_BYTES: u64 = 2 * 1024 * 1024;
 static DEBUG_LOG_LOCK: Mutex<()> = Mutex::new(());
+static PREPAINT_WINDOW_START: OnceLock<Instant> = OnceLock::new();
+static PREPAINT_FRAMES: AtomicU64 = AtomicU64::new(0);
+static PREPAINT_DIMENSION_CHANGES: AtomicU64 = AtomicU64::new(0);
+static PREPAINT_LAST_REPORTED_WINDOW: AtomicU64 = AtomicU64::new(0);
 /// Last logged size signature per source. Keyed by source because the terminal
 /// view, dock panel and workspace row are sampled in the same paint pass.
 static LOGGED_METRICS: std::sync::OnceLock<
@@ -86,6 +92,9 @@ pub enum DebugEvent {
         width: f32,
         height: f32,
     },
+    TerminalPrepaintSummary { interval_ms: u64, frames: u64, dimension_changes: u64 },
+    TerminalLinkActivated { kind: &'static str },
+    TerminalOpacityApplied { persisted_percent: u8, effective_percent: u8, backdrop_active: bool },
 }
 
 impl DebugEvent {
@@ -127,6 +136,9 @@ impl DebugEvent {
                 width,
                 height,
             } => format!("layout.bounds source={source} width={width:.1} height={height:.1}"),
+            Self::TerminalPrepaintSummary { interval_ms, frames, dimension_changes } => format!("terminal.prepaint.summary interval_ms={interval_ms} frames={frames} dimension_changes={dimension_changes}"),
+            Self::TerminalLinkActivated { kind } => format!("terminal.link.activate kind={kind}"),
+            Self::TerminalOpacityApplied { persisted_percent, effective_percent, backdrop_active } => format!("terminal.opacity.apply persisted_percent={persisted_percent} effective_percent={effective_percent} backdrop_active={backdrop_active}"),
         }
     }
 }
@@ -162,6 +174,35 @@ fn metrics_key(event: DebugEvent) -> Option<((&'static str, u8), String)> {
         } => Some(((source, 1), format!("{width:.1}x{height:.1}"))),
         _ => None,
     }
+}
+
+/// Record canvas prepaints and emit one aggregate line per five-second window.
+/// Counters include all terminal panes and never contain terminal text.
+pub fn record_terminal_prepaint(dimensions_changed: bool) {
+    PREPAINT_FRAMES.fetch_add(1, Ordering::Relaxed);
+    if dimensions_changed {
+        PREPAINT_DIMENSION_CHANGES.fetch_add(1, Ordering::Relaxed);
+    }
+    let start = PREPAINT_WINDOW_START.get_or_init(Instant::now);
+    let window = start.elapsed().as_millis() as u64 / 5_000;
+    if window == 0 {
+        return;
+    }
+    let previous = PREPAINT_LAST_REPORTED_WINDOW.load(Ordering::Relaxed);
+    if window <= previous
+        || PREPAINT_LAST_REPORTED_WINDOW
+            .compare_exchange(previous, window, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+    let frames = PREPAINT_FRAMES.swap(0, Ordering::Relaxed);
+    let dimension_changes = PREPAINT_DIMENSION_CHANGES.swap(0, Ordering::Relaxed);
+    let _ = append_debug_event(DebugEvent::TerminalPrepaintSummary {
+        interval_ms: 5_000,
+        frames,
+        dimension_changes,
+    });
 }
 
 /// Writes allowlisted diagnostic events only when opted in. Event payloads are
