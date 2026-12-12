@@ -32,6 +32,33 @@ pub struct OpenSshTransport {
     config_file: Option<PathBuf>,
 }
 
+// OpenSSH implements ProxyJump by spawning nested ssh.exe processes. On
+// Windows, terminating only the PTY's direct child can leave those hops alive.
+fn terminate_child_process_tree(child: &mut dyn Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        if let Some(pid) = child.process_id() {
+            let taskkill = std::env::var_os("SystemRoot")
+                .map(|root| PathBuf::from(root).join("System32").join("taskkill.exe"))
+                .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
+            let _ = std::process::Command::new(taskkill)
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+    }
+
+    // Keep the direct-child fallback on every platform and reap the owned
+    // process even if taskkill was unavailable or failed.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl OpenSshTransport {
     pub fn new(askpass: Option<AskpassServer>) -> Self {
         Self {
@@ -69,16 +96,7 @@ impl OpenSshTransport {
                 // child only releases its handle; it does not wait for exit.
                 match child.try_wait() {
                     Ok(Some(_)) => {}
-                    Ok(None) => {
-                        if child.kill().is_ok() {
-                            let _ = child.wait();
-                        }
-                    }
-                    Err(_) => {
-                        if child.kill().is_ok() {
-                            let _ = child.wait();
-                        }
-                    }
+                    Ok(None) | Err(_) => terminate_child_process_tree(child.as_mut()),
                 }
             }
         }
