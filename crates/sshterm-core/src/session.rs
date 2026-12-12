@@ -151,6 +151,7 @@ pub struct PreparedSession {
     credentials: Vec<AskpassCredential>,
     name: String,
     jump_names: Vec<String>,
+    disable_session_logging: bool,
 }
 
 /// Validates the connection and resolves jump chain, forwards and askpass
@@ -230,6 +231,7 @@ pub fn prepare(vault: &Vault, conn_id: &str) -> Result<PreparedSession, String> 
         credentials,
         name: conn.name.clone(),
         jump_names,
+        disable_session_logging: conn.disable_session_logging,
     })
 }
 
@@ -261,6 +263,7 @@ impl SessionManager {
             credentials,
             name,
             jump_names,
+            disable_session_logging,
         } = prepared;
         let has_password = !credentials.is_empty();
         let askpass = if credentials.is_empty() {
@@ -282,7 +285,8 @@ impl SessionManager {
         // failed start leaves no empty file behind. In the default mode the text
         // comes from the UI (`log_append`); the PTY bytes are only written in
         // `raw` mode. Typed input and passwords are never logged.
-        let app_cfg = Config::load(&paths::config_path());
+        let mut app_cfg = Config::load(&paths::config_path());
+        app_cfg.log_output &= !disable_session_logging;
         let logger = Arc::new(Mutex::new(SessionLogger::open(
             &name, &cfg.host, &cfg.user, &app_cfg,
         )));
