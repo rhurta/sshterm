@@ -74,7 +74,29 @@ fn cursor_cell_width(term: &Term<TerminalEventProxy>) -> usize {
     if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 }
 }
 
-impl TerminalView {
+
+fn add_cursor_damage_rows(
+    rows: &mut Vec<usize>,
+    previous: Option<super::CellPosition>,
+    current: Option<super::CellPosition>,
+    start_line: usize,
+    screen_lines: usize,
+) {
+    if previous == current {
+        return;
+    }
+
+    let end_line = start_line.saturating_add(screen_lines);
+    for position in [previous, current].into_iter().flatten() {
+        if (start_line..end_line).contains(&position.line) {
+            rows.push(position.line - start_line);
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+}
+
+mpl TerminalView {
     pub(super) fn buffer_segments_for_term(
         term: &Term<TerminalEventProxy>,
         theme: ThemeChoice,
@@ -242,6 +264,14 @@ impl Render for TerminalView {
             let columns = grid.columns();
             let display_offset = grid.display_offset();
             let cursor = term.renderable_content().cursor;
+            let cursor_line = history as i32 + cursor.point.line.0;
+            let cursor_position = (cursor.shape != ansi::CursorShape::Hidden
+                && cursor_line >= start as i32
+                && cursor_line < (start + screen_lines) as i32)
+                .then_some(super::CellPosition {
+                    line: cursor_line as usize,
+                    column: cursor.point.column.0,
+                });
 
             // Alacritty tracks changed cells per screen row. At the live bottom,
             // those row indices map directly to our visible viewport. While
@@ -270,7 +300,7 @@ impl Render for TerminalView {
                 self.render_cache = vec![Vec::new(); screen_lines];
             }
 
-            let rows_to_rebuild: Vec<usize> = if cache_invalid {
+            let mut rows_to_rebuild: Vec<usize> = if cache_invalid {
                 (0..screen_lines).collect()
             } else {
                 damaged_rows
@@ -278,6 +308,17 @@ impl Render for TerminalView {
                     .filter(|row| *row < screen_lines)
                     .collect()
             };
+            if !cache_invalid {
+                // Cursor movement changes the cached cell styling used by a
+                // block cursor even when Alacritty reports no cell damage.
+                add_cursor_damage_rows(
+                    &mut rows_to_rebuild,
+                    self.render_cache_cursor_position,
+                    cursor_position,
+                    start,
+                    screen_lines,
+                );
+            }
 
             for row in rows_to_rebuild {
                 let row_snapshot = Self::buffer_segments_for_term(
@@ -301,6 +342,7 @@ impl Render for TerminalView {
             self.render_cache_start = Some(start);
             self.render_cache_cols = columns;
             self.render_cache_cursor_visible = cursor.shape != ansi::CursorShape::Hidden;
+            self.render_cache_cursor_position = cursor_position;
             self.render_cache_invalidated = false;
 
             // Build frame metadata without walking terminal cells. Cached row
@@ -317,14 +359,7 @@ impl Render for TerminalView {
                 self.custom_colors,
             );
             buffer.segments_by_line = self.render_cache.clone();
-            let cursor_line = history as i32 + cursor.point.line.0;
-            buffer.cursor_position = (cursor.shape != ansi::CursorShape::Hidden
-                && cursor_line >= start as i32
-                && cursor_line < (start + screen_lines) as i32)
-                .then_some(super::CellPosition {
-                    line: cursor_line as usize,
-                    column: cursor.point.column.0,
-                });
+            buffer.cursor_position = cursor_position;
             // The metadata snapshot above intentionally covers no rows, so it
             // cannot infer cursor width from the row renderer.
             buffer.cursor_cells = cursor_cell_width(&term);
@@ -436,6 +471,9 @@ impl Render for TerminalView {
                     .left(px(seg.column as f32 * self.cell_width))
                     .w(px(seg.cells as f32 * self.cell_width))
                     .h(px(cell_height))
+                    // Each run owns an exact terminal-cell interval. Clip fallback
+                    // glyph overhang here so it cannot paint over the next run.
+                    .overflow_hidden()
                     .when(
                         seg.style.contains(Flags::BOLD) && self.settings.bold_text.bold_font(),
                         |this| this.font_weight(FontWeight::BOLD),
@@ -1011,6 +1049,28 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn cursor_movement_invalidates_both_cached_rows() {
+        let previous = super::super::CellPosition { line: 12, column: 3 };
+        let current = super::super::CellPosition { line: 14, column: 5 };
+        let mut rows = vec![1, 1];
+
+        add_cursor_damage_rows(&mut rows, Some(previous), Some(current), 10, 6);
+
+        assert_eq!(rows, vec![1, 2, 4]);
+    }
+
+    #[test]
+    fn cursor_movement_outside_viewport_only_invalidates_visible_row() {
+        let previous = super::super::CellPosition { line: 3, column: 2 };
+        let current = super::super::CellPosition { line: 11, column: 4 };
+        let mut rows = Vec::new();
+
+        add_cursor_damage_rows(&mut rows, Some(previous), Some(current), 10, 4);
+
+        assert_eq!(rows, vec![1]);
+    }
+
+    #[test]
     fn cached_cursor_metadata_preserves_wide_character_width() {
         let (tx, _rx) = mpsc::unbounded();
         let mut term = Term::new(
@@ -1094,6 +1154,50 @@ mod tests {
         assert_eq!(runs[0], (0, 2, "月"));
         assert_eq!(runs[1].0, 2);
         assert!(runs[1].2.starts_with(" bar"), "{:?}", runs[1].2);
+    }
+
+    #[test]
+    fn unicode_wide_and_combining_text_keeps_terminal_cell_coverage() {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(32, DEFAULT_ROWS),
+            TerminalEventProxy { tx },
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        let input = "A🙂B e\\u{301}Z ´á´á";
+        parser.advance(&mut term, input.as_bytes());
+
+        let snapshot = TerminalView::buffer_segments_for_term(
+            &term,
+            ThemeChoice::HamiMelonDark,
+            false,
+            0.0,
+            0,
+            1,
+            None,
+            &std::collections::HashMap::new(),
+            None,
+        );
+        let runs = &snapshot.segments_by_line[0];
+        let mut covered = vec![false; snapshot.columns];
+        for run in runs {
+            for column in run.column..run.column + run.cells {
+                assert!(column < covered.len());
+                assert!(!covered[column], "column {column} is covered more than once");
+                covered[column] = true;
+            }
+        }
+        assert!(covered.into_iter().all(|covered| covered));
+
+        let emoji = runs.iter().find(|run| run.text == "🙂").expect("emoji run");
+        assert_eq!(emoji.cells, 2);
+        let combining = runs
+            .iter()
+            .find(|run| run.text == "e\\u{301}")
+            .expect("base plus combining mark run");
+        assert_eq!(combining.cells, 1);
+        assert!(runs.iter().any(|run| run.text.contains("´á´á")));
     }
 
     #[test]
