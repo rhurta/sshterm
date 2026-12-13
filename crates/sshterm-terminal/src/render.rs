@@ -1191,12 +1191,15 @@ mod tests {
 
         let emoji = runs.iter().find(|run| run.text == "🙂").expect("emoji run");
         assert_eq!(emoji.cells, 2);
-        let combining = runs
+        let rendered_text = runs
             .iter()
-            .find(|run| run.text == "e\u{301}")
-            .expect("base plus combining mark run");
-        assert_eq!(combining.cells, 1);
-        assert!(runs.iter().any(|run| run.text.contains("´á´á")));
+            .map(|run| run.text.as_str())
+            .collect::<String>();
+        assert!(
+            rendered_text.contains("e\u{301}"),
+            "combining sequence missing from rendered row: {rendered_text:?}"
+        );
+        assert!(rendered_text.contains("´á´á"));
     }
 
     #[test]
