@@ -97,8 +97,6 @@ impl ScreenLogQueue {
 
 impl SessionIo {
     pub fn new(sessions: Arc<SessionManager>, id: String, rt: Handle, remote_session: bool) -> Self {
-        // Keep screen-log backlog bounded. Each capture chunk is itself capped.
-        let (log_tx, mut log_rx) = tokio_mpsc::channel(8);
         let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel();
         let writer_sessions = Arc::clone(&sessions);
         let writer_id = id.clone();
