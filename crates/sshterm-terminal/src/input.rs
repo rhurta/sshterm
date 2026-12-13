@@ -81,6 +81,19 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        // The platform marked this key as preferring character input (the
+        // follow-up to a dead key, or an active composition). GPUI prefers the
+        // input handler over the keymap in that case; keep the same contract
+        // here so the encoded keystroke cannot race the IME's committed text.
+        if event.prefer_character_input {
+            cx.stop_propagation();
+            return;
+        }
+        // Part of a multi-stroke binding the keymap is collecting: the IME
+        // commits it (a dead-key letter), so do not also encode it.
+        if window.has_pending_keystrokes() && Self::is_printable_text_key(event) {
+            return;
+        }
 
         if mods.control
             && !mods.shift
@@ -176,11 +189,10 @@ impl TerminalView {
             }
         }
 
-        // Prevent focus traversal (Root binds Tab/Shift-Tab) so Tab can flow to the PTY.
-        if event.keystroke.key == "tab"
-            && !event.keystroke.modifiers.control
-            && !event.keystroke.modifiers.alt
-        {
+        // Prevent focus traversal (Root binds Tab/Shift-Tab) so Tab can flow to
+        // the PTY. Only plain and Shift+Tab reach here: the keystroke
+        // interceptor forwards exactly those chords.
+        if event.keystroke.key == "tab" && !event.keystroke.modifiers.control {
             cx.stop_propagation();
         }
 
@@ -250,6 +262,12 @@ impl TerminalView {
             return;
         }
         window.focus(&self.focus_handle, cx);
+        // Ctrl+click on a URL or path: act on mouse-up, so a Ctrl+drag that
+        // selects text is not mistaken for a click (see `report_mouse_up`).
+        self.ctrl_click_position = event
+            .modifiers
+            .secondary(cx)
+            .then_some(event.position);
         if let Some((point, side)) = self.grid_point(event.position) {
             let mut term = self.term.lock();
             match term.selection.as_mut() {
@@ -361,6 +379,8 @@ impl TerminalView {
             return;
         }
         self.selection_drag_position = Some(event.position);
+        // A moved press is a drag (text selection), not a Ctrl+click.
+        self.ctrl_click_position = None;
         self.update_selection_drag_at(event.position, cx);
         cx.stop_propagation();
     }
@@ -385,6 +405,31 @@ impl TerminalView {
         }
         self.is_selecting = false;
         self.selection_drag_position = None;
+        // A Ctrl+click (press and release on the same cell, no drag) on a
+        // plain URL or path opens it, the same gesture that works over a
+        // program that captures the mouse. A drag selects text instead.
+        if let Some(press) = self.ctrl_click_position.take() {
+            let same_cell = self.cell_at(press).map(|(cell, _)| cell)
+                == self.cell_at(event.position).map(|(cell, _)| cell);
+            if same_cell {
+                if let Some(url) = self.ordinary_url_at(event.position) {
+                    let _ = sshterm_core::logger::append_debug_event(
+                        sshterm_core::logger::DebugEvent::TerminalLinkActivated { kind: "plain_url" },
+                    );
+                    cx.open_url(&url);
+                    cx.stop_propagation();
+                    return;
+                }
+                if let Some(path) = self.remote_path_at(event.position) {
+                    let _ = sshterm_core::logger::append_debug_event(
+                        sshterm_core::logger::DebugEvent::TerminalLinkActivated { kind: "path" },
+                    );
+                    cx.emit(crate::TerminalPathRequested { path });
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
         // A plain click (no drag) leaves an empty selection: drop it.
         let mut term = self.term.lock();
         if term.selection.as_ref().is_some_and(|s| s.is_empty()) {
@@ -436,7 +481,7 @@ impl TerminalView {
         self.paste_text_with_confirmation(text, window, cx)
     }
 
-    fn paste_text_with_confirmation(
+    pub(crate) fn paste_text_with_confirmation(
         &mut self,
         text: String,
         window: &mut Window,
@@ -595,23 +640,20 @@ pub(crate) fn selection_columns(
 
 /// What to send to the PTY for a paste. Shells execute on CR, not LF, so line
 /// breaks become CR; with bracketed paste (enabled by the shell) the text is
-/// wrapped so a multi-line paste isn't executed line by line. An embedded end
-/// marker is stripped so the pasted text can't end the bracket early.
+/// wrapped so a multi-line paste isn't executed line by line.
+///
+/// Every escape byte is removed, in both modes: an ESC from the clipboard must
+/// never reach the PTY, or it can synthesize control sequences. Removing the
+/// ESC from `ESC[201~` also stops an embedded end marker (even one assembled
+/// from adjacent fragments, like `ESC[20` + `ESC[201~` + `1~`) from closing
+/// the bracket early. Other C0 controls (e.g. ^C, ^D) are stripped as well,
+/// except tab and the line breaks, so pasted text can't inject commands.
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    // Normalize newlines before filtering. Never allow pasted ESC bytes to
-    // synthesize terminal control sequences or terminate bracketed paste.
+    // Normalize newlines before filtering.
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     let safe: String = text
         .chars()
-        .filter(|ch| {
-            if *ch == '\r' || *ch == '\t' {
-                return true;
-            }
-            if ch.is_control() {
-                return false;
-            }
-            !bracketed || *ch != '\u{1b}'
-        })
+        .filter(|ch| *ch == '\r' || *ch == '\t' || (!ch.is_control() && *ch != '\u{1b}'))
         .collect();
     if bracketed {
         [b"\x1b[200~", safe.as_bytes(), b"\x1b[201~"].concat()
@@ -1016,6 +1058,7 @@ fn special_key_bytes(
 mod tests {
     use super::super::{SimpleDimensions, TerminalEventProxy};
     use super::{keystroke_to_bytes, keystroke_to_bytes_with_modify_other_keys, pasted_line_count, paste_bytes, selection_columns};
+    use super::is_dead_key;
     use alacritty_terminal::{
         index::{Column, Line, Point, Side},
         selection::{Selection, SelectionRange, SelectionType},
@@ -1148,6 +1191,25 @@ mod tests {
     }
 
     #[test]
+    fn paste_never_sends_escape_bytes_in_either_mode() {
+        // Without bracketed paste the ESC must be stripped as well; otherwise
+        // pasted text can synthesize control sequences (e.g. clear the screen).
+        assert_eq!(paste_bytes("a\x1b[2Jb", false), b"a[2Jb");
+        // Neither a complete nor a split end marker survives, bracketed or not.
+        for bracketed in [false, true] {
+            let bytes = paste_bytes("x\x1b[201~\x1b[20\x1b[201~1~rm", bracketed);
+            let payload = if bracketed {
+                &bytes[6..bytes.len() - 6]
+            } else {
+                &bytes[..]
+            };
+            assert!(!payload.contains(&0x1b), "bracketed={bracketed}");
+        }
+        // C0 controls other than tab and line breaks are dropped; text stays.
+        assert_eq!(paste_bytes("a\x03\x04\x00b\tc", true), b"\x1b[200~ab\tc\x1b[201~");
+    }
+
+    #[test]
     fn paste_confirmation_counts_each_clipboard_line() {
         assert_eq!(pasted_line_count("ls -la"), 1);
         assert_eq!(pasted_line_count("a\nb\r\nc"), 3);
@@ -1193,10 +1255,32 @@ mod tests {
     }
 
     #[test]
+    fn ime_follow_up_keys_are_detected() {
+        use super::super::is_ime_followup;
+        // After a dead key, Windows reports the substitute character (or "Dead")
+        // as the key; the composed text then arrives through the IME.
+        let mut dead = Keystroke::parse("o").unwrap();
+        dead.key = "\u{fffd}".to_string();
+        assert!(is_ime_followup(&dead));
+        let mut accent = Keystroke::parse("o").unwrap();
+        accent.key = "Dead".to_string();
+        assert!(is_ime_followup(&accent));
+        // Ordinary letters are not IME follow-ups.
+        assert!(!is_ime_followup(&Keystroke::parse("o").unwrap()));
+    }
+
+    #[test]
     fn encodes_keys() {
         assert_eq!(bytes("ctrl-c", false), Some(vec![3]));
         assert_eq!(bytes("alt-b", false), Some(b"\x1bb".to_vec()));
         assert_eq!(bytes("alt-shift-b", false), Some(b"\x1bB".to_vec()));
+        // Shift survives even when the platform supplies no layout character.
+        let mut alt_shift = Keystroke::parse("alt-shift-b").unwrap();
+        alt_shift.key_char = None;
+        assert_eq!(
+            keystroke_to_bytes(&alt_shift, false, false, TermMode::empty(), false),
+            Some(b"\x1bB".to_vec())
+        );
         assert_eq!(bytes("up", false), Some(b"\x1b[A".to_vec()));
         assert_eq!(bytes("up", true), Some(b"\x1bOA".to_vec()));
         assert_eq!(bytes("enter", false), Some(b"\r".to_vec()));

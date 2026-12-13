@@ -42,19 +42,40 @@ impl Palette {
             contrast_cache: RefCell::default(),
         };
         palette.apply_theme_overrides(theme);
-        // Colors a program changed (OSC 4/10/11/12, e.g. base16 shell scripts)
-        // win over the theme; alacritty leaves every other slot unset.
-        for (slot, color) in palette.resolved.iter_mut().enumerate() {
-            if let Some(rgb) = colors[slot] {
-                *color = Some(to_rgba(rgb));
-            }
+        palette.apply_program_colors(colors);
+        palette
+    }
+
+    /// Build the palette the terminal draws with: the theme plus any colors a
+    /// program set (OSC 4/10/11/12), with per-connection default colors
+    /// applied last. Rendering and OSC color replies (`Event::ColorRequest`)
+    /// must both use this so programs never see a stale foreground/background.
+    pub(crate) fn for_session(
+        colors: &Colors,
+        theme: &'static ThemeOverrides,
+        custom_defaults: Option<(Rgba, Rgba)>,
+    ) -> Self {
+        let mut palette = Self::new(colors, theme);
+        if let Some((fg, bg)) = custom_defaults {
+            palette.apply_default_colors(colors, fg, bg);
         }
         palette
     }
 
+    /// Colors a program changed (OSC 4/10/11/12, e.g. base16 shell scripts)
+    /// win over the theme; alacritty leaves every other slot unset.
+    fn apply_program_colors(&mut self, colors: &Colors) {
+        for (slot, color) in self.resolved.iter_mut().enumerate() {
+            if let Some(rgb) = colors[slot] {
+                *color = Some(to_rgba(rgb));
+            }
+        }
+    }
+
     /// Replace the theme's default foreground/background with per-connection
-    /// colors. The 16 ANSI slots and program-driven OSC colors are untouched.
-    pub(crate) fn with_default_colors(mut self, fg: Rgba, bg: Rgba) -> Self {
+    /// colors. Program-driven OSC colors (`colors`) still win over them, as
+    /// in `Palette::new`; the 16 ANSI slots are untouched.
+    fn apply_default_colors(&mut self, colors: &Colors, fg: Rgba, bg: Rgba) {
         use ansi::NamedColor::*;
         self.default_fg = fg;
         self.default_bg = bg;
@@ -63,7 +84,7 @@ impl Palette {
         }
         self.resolved[Background as usize] = Some(bg);
         self.resolved[DimForeground as usize] = Some(dim(fg, bg));
-        self
+        self.apply_program_colors(colors);
     }
 
     pub(crate) fn resolve(&self, color: &ansi::Color) -> Rgba {

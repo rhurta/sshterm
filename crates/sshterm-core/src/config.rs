@@ -72,7 +72,10 @@ impl Default for TerminalSettings {
             copy_on_selection: true,
             right_click_copy: true,
             middle_click_copy: true,
-            right_click_paste: true,
+            // Plain right-click opens the context menu (Open/Copy link, ...).
+            // Right-click paste is available behind an explicit setting and
+            // then only fires with Alt held, so it never shadows the menu.
+            right_click_paste: false,
             middle_click_paste: true,
             ctrl_c_copy: true,
             confirm_multiline_paste: true,
@@ -490,7 +493,8 @@ mod tests {
         assert!(cfg.terminal.copy_on_selection);
         assert!(cfg.terminal.right_click_copy);
         assert!(cfg.terminal.middle_click_copy);
-        assert!(cfg.terminal.right_click_paste);
+        // Plain right-click opens the context menu; paste needs an opt-in.
+        assert!(!cfg.terminal.right_click_paste);
         assert!(cfg.terminal.middle_click_paste);
         assert!(cfg.terminal.ctrl_c_copy);
         assert!(cfg.terminal.confirm_multiline_paste);
@@ -528,7 +532,7 @@ mod tests {
         assert!(!loaded.terminal.copy_on_selection);
         assert!(loaded.terminal.right_click_copy);
         assert!(!loaded.terminal.middle_click_paste);
-        assert!(loaded.terminal.right_click_paste);
+        assert!(!loaded.terminal.right_click_paste);
         assert!(!loaded.terminal.confirm_multiline_paste);
         assert!(!loaded.terminal.confirm_multi_terminal_send);
         assert!(loaded.terminal.keep_disconnected_sessions);

@@ -70,7 +70,7 @@ settings.terminal.right_click_copy: "El clic derecho copia cuando hay texto sele
 settings.terminal.middle_click_copy_label: "Copiar con clic central"
 settings.terminal.middle_click_copy: "El clic central copia cuando hay texto seleccionado"
 settings.terminal.right_click_paste_label: "Pegar con clic derecho"
-settings.terminal.right_click_paste: "El clic derecho pega en caso contrario"
+settings.terminal.right_click_paste: "Alt+clic derecho pega (el clic derecho normal abre el menú)"
 settings.terminal.middle_click_paste_label: "Pegar con clic central"
 settings.terminal.middle_click_paste: "El clic central pega en caso contrario"
 settings.terminal.ctrl_c_copy_label: "Copiar con Ctrl+C"

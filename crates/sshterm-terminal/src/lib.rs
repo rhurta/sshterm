@@ -8,13 +8,14 @@ mod colors;
 mod context;
 mod hyperlink;
 pub mod i18n;
+mod ime;
 mod input;
 mod mouse;
 mod render;
 mod settings;
 mod theme;
 
-use crate::colors::{Palette, palette_for};
+use crate::colors::Palette;
 use crate::settings::{BellMode, CursorShapeSetting, FONT_SIZE_RANGE};
 pub use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::{
@@ -32,7 +33,7 @@ pub use context::ProcessContext;
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
     AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Hsla, Rgba, SharedString, Subscription, Task, TextRun, Window, font, px,
+    Hsla, KeyDownEvent, Rgba, SharedString, Subscription, Task, TextRun, Window, font, px,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 pub use render::DEFAULT_FONT_SIZE;
@@ -172,6 +173,14 @@ pub struct TerminalView {
     hovered_link: Option<alacritty_terminal::term::cell::Hyperlink>,
     /// The link under the last right click, for the context menu.
     context_link: Option<alacritty_terminal::term::cell::Hyperlink>,
+    /// The URL or path under the pointer for the Ctrl+click affordance, read
+    /// from the grid on every frame like `hovered_link`.
+    hovered_token: Option<String>,
+    /// A native IME composition is in progress (see `ime.rs`).
+    ime_marked: bool,
+    /// Where Ctrl + this frame's left press landed, for Ctrl+click links on
+    /// selectable text (see `report_mouse_up`).
+    ctrl_click_position: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     /// Host-supplied highlight decorations, keyed by alacritty grid line.
     highlight: HashMap<i32, HighlightLine>,
     log_capture: Arc<std::sync::Mutex<PlainTextCapture>>,
@@ -453,6 +462,9 @@ impl TerminalView {
             flash_until: None,
             hover_position: None,
             hovered_link: None,
+            hovered_token: None,
+            ime_marked: false,
+            ctrl_click_position: None,
             context_link: None,
             highlight: HashMap::new(),
             log_capture: Arc::new(std::sync::Mutex::new(PlainTextCapture::default())),
@@ -580,7 +592,16 @@ impl TerminalView {
             // A program asks for a palette color (OSC 4/10/11/12), e.g. Neovim or
             // tmux detecting a dark background. Answer from what we draw with.
             Event::ColorRequest(index, formatter) => {
-                let palette = color_query_palette(&self.term.lock(), self.theme, self.custom_colors);
+                // Answer with the same palette the terminal is drawn with,
+                // including per-connection default colors.
+                let term = self.term.lock();
+                let content = term.renderable_content();
+                let palette = render::session_palette(
+                    content.colors,
+                    self.theme,
+                    self.custom_colors,
+                    self.settings.minimum_contrast,
+                );
                 self.write_bytes(formatter(palette.rgb_for_slot(index)).as_bytes());
             }
             // OSC 52 copy (tmux, vim, also over SSH).
@@ -742,6 +763,73 @@ impl TerminalView {
         }
     }
 
+    /// Whether a session is attached (an idle view has nothing to receive text).
+    pub(crate) fn has_io(&self) -> bool {
+        self.io.is_some()
+    }
+
+    /// Whether a key-down must be left for the native IME instead of being
+    /// encoded here. GPUI already routes keys that "prefer character input"
+    /// (a dead key's follow-up, an active composition) and keys that complete
+    /// a multi-stroke binding (`has_pending_keystrokes`) to the focused input
+    /// handler; both are left to the IME so it can commit the text. Anything
+    /// the terminal encodes itself (control/Alt chords, navigation keys) still
+    /// goes through the encoder, keeping kitty and modifyOtherKeys exact.
+    pub(crate) fn is_printable_text_key(event: &KeyDownEvent) -> bool {
+        let keystroke = &event.keystroke;
+        let mods = &keystroke.modifiers;
+        !mods.control
+            && !mods.alt
+            && !mods.platform
+            && !mods.function
+            && (is_ime_followup(keystroke) || keystroke.key.chars().count() <= 1)
+    }
+
+    /// Window-space top-left of the terminal cursor cell, for anchoring the
+    /// IME candidate window. Falls back to the top-left cell when the cursor
+    /// is hidden or outside the visible grid.
+    pub(crate) fn ime_cursor_position(
+        &self,
+        element_bounds: Bounds<gpui_kit::Pixels>,
+        _cx: &mut Context<Self>,
+    ) -> gpui_kit::Point<gpui_kit::Pixels> {
+        let cell_width = gpui_kit::px(self.cell_width.max(1.0));
+        let cell_height = gpui_kit::px(self.cell_height.max(1.0));
+        let term = self.term.lock();
+        let cursor = term.renderable_content().cursor;
+        let grid = term.grid();
+        let screen_lines = grid.screen_lines();
+        let line = cursor.point.line.0 + grid.display_offset() as i32;
+        let column = cursor.point.column.0;
+        let visible = cursor.shape != ansi::CursorShape::Hidden
+            && line >= 0
+            && (line as usize) < screen_lines
+            && column < grid.columns();
+        let origin = element_bounds.origin;
+        if !visible {
+            return origin;
+        }
+        gpui_kit::point(
+            origin.x + cell_width * (column as f32),
+            origin.y + cell_height * (line as f32),
+        )
+    }
+
+    /// A committed IME text run. Non-empty text is typed into the PTY exactly
+    /// as the text service produced it (control characters included, so the
+    /// IME can compose them deliberately); empty commits are dropped so a
+    /// cancelled dead key sends nothing.
+    pub(crate) fn send_ime_commit(&mut self, text: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        self.clear_selection();
+        self.cursor_visible = true;
+        self.scroll_to_bottom_for_input(cx);
+        self.write_bytes(text.as_bytes());
+        cx.notify();
+    }
+
     /// The output side of the session: feed transport bytes into it from a
     /// background thread; call `exit` when the session ends.
     pub fn output_sink(&self) -> OutputSink {
@@ -838,7 +926,11 @@ impl TerminalView {
     }
 
     fn record_bounds(&mut self, bounds: Bounds<gpui_kit::Pixels>, cx: &mut Context<Self>) -> bool {
-        log_layout_bounds("terminal-view", bounds);
+        // Only report layout bounds when a new size could change anything;
+        // the logger deduplicates, but the call must stay off the idle path.
+        if self.last_bounds.map(|last| last.size) != Some(bounds.size) {
+            log_layout_bounds("terminal-view", bounds);
+        }
         self.last_bounds = Some(bounds);
         let previous = (self.cols, self.rows);
         self.update_dimensions(bounds, cx);
@@ -926,13 +1018,18 @@ impl TerminalView {
         self.scroll(Scroll::Bottom, cx);
     }
 
-    pub fn tab_title(&self) -> String {
-        let program = self
-            .title
+    /// The label for this tab: the program title (or the program name when
+    /// titles are ignored). Borrowed when possible; `tab_title` allocates it.
+    pub fn tab_title_ref(&self) -> std::borrow::Cow<'_, str> {
+        self.title
             .as_deref()
             .filter(|s| !s.is_empty() && !self.settings.ignore_program_title)
-            .unwrap_or(&self.program_name);
-        program.to_string()
+            .map(std::borrow::Cow::Borrowed)
+            .unwrap_or_else(|| std::borrow::Cow::Borrowed(self.program_name.as_str()))
+    }
+
+    pub fn tab_title(&self) -> String {
+        self.tab_title_ref().into_owned()
     }
 
     /// Zoom this tab by `steps` points; 0 resets to the configured size.
@@ -1163,19 +1260,6 @@ fn config_from_settings(settings: &AppSettings) -> Config {
     }
 }
 
-/// Build the palette used for OSC color replies, matching terminal rendering.
-fn color_query_palette<T>(
-    term: &Term<T>,
-    theme: ThemeChoice,
-    custom_colors: Option<(Rgba, Rgba)>,
-) -> Palette {
-    let palette = Palette::new(term.colors(), palette_for(theme));
-    match custom_colors {
-        Some((fg, bg)) => palette.with_default_colors(fg, bg),
-        None => palette,
-    }
-}
-
 /// Resize the grid while preserving follow-bottom behavior. When the user
 /// was already scrolled into history, leave the viewport in scrollback.
 fn resize_term_preserving_bottom(
@@ -1196,6 +1280,14 @@ fn dimensions_changed(previous: (usize, usize), current: (usize, usize)) -> bool
 /// Strip terminal control characters and bound titles before they reach tabs.
 fn sanitize_program_title(title: &str) -> String {
     title.chars().filter(|ch| !ch.is_control()).take(256).collect()
+}
+
+/// A key that completes a pending dead-key composition. Windows reports the
+/// substitute character (U+FFFD) as the key for such keystrokes, and GPUI
+/// marks them as "prefer character input"; the composed text then arrives via
+/// the native IME rather than as a key we should encode ourselves.
+fn is_ime_followup(keystroke: &gpui_kit::Keystroke) -> bool {
+    keystroke.key == "\u{fffd}" || keystroke.key.eq_ignore_ascii_case("dead")
 }
 
 fn cursor_shape_from_settings(settings: &AppSettings) -> ansi::CursorShape {
@@ -1308,8 +1400,54 @@ mod tests {
     }
 
     #[test]
+    fn answers_foreground_and_background_queries_with_both_terminators() {
+        use crate::colors::{rgba_hex, palette_for};
+
+        for (query, terminator) in [
+            (b"\x1b]10;?\x07".as_slice(), "\x07"),
+            (b"\x1b]10;?\x1b\\".as_slice(), "\x1b\\"),
+            (b"\x1b]11;?\x07".as_slice(), "\x07"),
+            (b"\x1b]11;?\x1b\\".as_slice(), "\x1b\\"),
+        ] {
+            let (tx, mut rx) = mpsc::unbounded();
+            let mut term = Term::new(
+                Config::default(),
+                &SimpleDimensions::new(10, 4),
+                TerminalEventProxy { tx },
+            );
+            ansi::Processor::<ansi::StdSyncHandler>::new().advance(&mut term, query);
+
+            let Some(Event::ColorRequest(index, formatter)) = rx.try_recv().ok() else {
+                panic!("expected a color request for {query:?}");
+            };
+            let theme = palette_for(ThemeChoice::Dracula);
+            let foreground = index == ansi::NamedColor::Foreground as usize;
+            let reply = formatter(
+                crate::render::session_palette(term.colors(), ThemeChoice::Dracula, None, 0.0)
+                    .rgb_for_slot(index),
+            );
+
+            let expected_prefix = if foreground { "\x1b]10;rgb:" } else { "\x1b]11;rgb:" };
+            assert!(reply.starts_with(expected_prefix), "{reply:?}");
+            assert!(reply.ends_with(terminator), "{reply:?}");
+            let color = if foreground {
+                rgba_hex(theme.default_fg)
+            } else {
+                rgba_hex(theme.default_bg)
+            };
+            let channel = |v: f32| format!("{:02x}", (v * 255.0).round() as u8);
+            let expected = format!(
+                "{expected_prefix}{0}{0}/{1}{1}/{2}{2}",
+                channel(color.r),
+                channel(color.g),
+                channel(color.b)
+            );
+            assert!(reply.starts_with(&expected), "{reply:?} should start with {expected}");
+        }
+    }
+
+    #[test]
     fn palette_queries_include_per_connection_default_colors() {
-        use crate::colors::{Palette, palette_for};
         let (tx, _rx) = mpsc::unbounded();
         let term = Term::new(
             Config::default(),
@@ -1318,11 +1456,44 @@ mod tests {
         );
         let fg = crate::colors::rgba_hex(0x123456ff);
         let bg = crate::colors::rgba_hex(0xabcdefFF);
-        let palette = color_query_palette(&term, ThemeChoice::Dracula, Some((fg, bg)));
+        let palette = render::session_palette(term.colors(), ThemeChoice::Dracula, Some((fg, bg)), 0.0);
         let reported_fg = palette.rgb_for_slot(ansi::NamedColor::Foreground as usize);
         let reported_bg = palette.rgb_for_slot(ansi::NamedColor::Background as usize);
         assert_eq!((reported_fg.r, reported_fg.g, reported_fg.b), (0x12, 0x34, 0x56));
         assert_eq!((reported_bg.r, reported_bg.g, reported_bg.b), (0xab, 0xcd, 0xef));
+    }
+
+    #[test]
+    fn color_replies_keep_program_colors_over_connection_defaults() {
+        use crate::colors::{Palette, palette_for};
+        // A program-set background (OSC 11) must survive per-connection colors,
+        // exactly as rendering lets program colors win over the theme.
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(10, 4),
+            TerminalEventProxy { tx },
+        );
+        ansi::Processor::<ansi::StdSyncHandler>::new()
+            .advance(&mut term, b"\x1b]11;#102030\x07");
+        let custom = (crate::colors::rgba_hex(0x123456ff), crate::colors::rgba_hex(0xabcdefFF));
+        let palette = render::session_palette(term.colors(), ThemeChoice::Dracula, Some(custom), 0.0);
+        let reported_bg = palette.rgb_for_slot(ansi::NamedColor::Background as usize);
+        assert_eq!((reported_bg.r, reported_bg.g, reported_bg.b), (0x10, 0x20, 0x30));
+
+        // Without either, the theme answers like before.
+        let (tx, _rx) = mpsc::unbounded();
+        let term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(10, 4),
+            TerminalEventProxy { tx },
+        );
+        let theme_palette = Palette::new(term.colors(), palette_for(ThemeChoice::Dracula));
+        let plain = render::session_palette(term.colors(), ThemeChoice::Dracula, None, 0.0);
+        assert_eq!(
+            plain.rgb_for_slot(ansi::NamedColor::Background as usize),
+            theme_palette.rgb_for_slot(ansi::NamedColor::Background as usize)
+        );
     }
 
     #[test]

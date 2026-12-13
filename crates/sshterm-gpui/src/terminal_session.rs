@@ -33,6 +33,8 @@ enum ScreenLogMessage {
 }
 
 const MAX_PENDING_SCREEN_LOG_BYTES: usize = 1024 * 1024;
+/// Largest slice parsed in one go by the session pump before yielding.
+const OUTPUT_PUMP_SLICE_BYTES: usize = 16 * 1024;
 const SCREEN_LOG_DROPPED_MARKER: &str =
     "[... screen log messages dropped due to backpressure ...]\n";
 
@@ -231,6 +233,8 @@ pub fn pump(
             // Alacritty buffers bytes during DECSET 2026 synchronized updates.
             // Its normal event loop calls stop_sync at this deadline; our
             // custom session pump must provide the equivalent timeout.
+            // `sleep_until` is a fresh timer for every select: a pending
+            // sync always keeps local output (keys, PtyWrite replies) flowing.
             let event = if let Some(deadline) = sink.sync_timeout() {
                 tokio::select! {
                     event = rx.recv() => event,
@@ -251,7 +255,14 @@ pub fn pump(
             };
 
             match event {
-                SessionEvent::Data(bytes) => sink.feed(&bytes),
+                // Feed in bounded slices and let the UI thread render between
+                // them, so a flood (`cat bigfile`) cannot starve input.
+                SessionEvent::Data(bytes) => {
+                    for chunk in bytes.chunks(OUTPUT_PUMP_SLICE_BYTES) {
+                        sink.feed(chunk);
+                        tokio::task::yield_now().await;
+                    }
+                }
                 SessionEvent::Error(message) => {
                     let _ = error_tx.unbounded_send(message);
                 }

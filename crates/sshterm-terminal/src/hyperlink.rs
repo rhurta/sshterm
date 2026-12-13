@@ -103,6 +103,19 @@ pub(crate) fn ordinary_url_at<T>(term: &Term<T>, point: AlacPoint) -> Option<Str
     openable_url(&candidate)
 }
 
+/// Whether a pointer token is a filesystem path (as opposed to an HTTP URL).
+pub(crate) fn remote_path_at_str(token: &str) -> bool {
+    let token = token.as_bytes();
+    let unix = token.starts_with(b"/") || token.starts_with(b"~/")
+        || token.starts_with(b"./") || token.starts_with(b"../");
+    let drive = token.len() >= 3
+        && token[0].is_ascii_alphabetic()
+        && token[1] == b':'
+        && matches!(token[2], b'/' | b'\\');
+    let unc = token.starts_with(b"\\\\") || token.starts_with(b"//");
+    unix || drive || unc
+}
+
 /// Extract an explicit path under the pointer. Unix and Windows absolute paths
 /// are supported; URLs and ordinary words are deliberately excluded.
 pub(crate) fn remote_path_at<T>(term: &Term<T>, point: AlacPoint) -> Option<String> {
@@ -147,8 +160,9 @@ impl TerminalView {
         remote_path_at(&term, viewport_to_grid(cell, grid.display_offset()))
     }
 
-    /// Track the pointer for the link preview; redraws when the link under
-    /// it changes. `None` when the pointer left the terminal.
+    /// Track the pointer for the link preview and Ctrl+click affordance; redraws
+    /// when the link, URL or path under it changes. `None` when the pointer
+    /// left the terminal.
     pub(crate) fn update_link_hover(
         &mut self,
         position: Option<Point<Pixels>>,
@@ -156,10 +170,32 @@ impl TerminalView {
     ) {
         self.hover_position = position;
         let link = position.and_then(|position| self.link_at(position));
-        if link != self.hovered_link {
+        // An OSC 8 link wins; otherwise offer the plain URL or path under the
+        // pointer, so ordinary output is clickable too.
+        let token = if link.is_some() {
+            None
+        } else {
+            position.and_then(|position| Self::pointer_token_at(self, position))
+        };
+        if link != self.hovered_link || token != self.hovered_token {
             self.hovered_link = link;
+            self.hovered_token = token;
             cx.notify();
         }
+    }
+
+    /// The plain HTTP(S) URL or filesystem path under the pointer, if any.
+    pub(crate) fn pointer_token_at(&self, position: Point<Pixels>) -> Option<String> {
+        self.ordinary_url_at(position)
+            .or_else(|| self.remote_path_at(position))
+    }
+
+    /// `pointer_token_at` for a caller that already holds the terminal's lock.
+    pub(crate) fn pointer_token_locked<T>(&self, term: &Term<T>, position: Point<Pixels>) -> Option<String> {
+        let grid = term.grid();
+        let (cell, _) = self.cell_in(position, grid.columns(), grid.screen_lines())?;
+        let point = viewport_to_grid(cell, grid.display_offset());
+        ordinary_url_at(term, point).or_else(|| remote_path_at(term, point))
     }
 
     /// Open `link` in the default browser, if it is an HTTP(S) URL.
@@ -323,6 +359,16 @@ mod tests {
         assert_eq!(remote_path_at(&term, AlacPoint::new(Line(0), Column(4))).as_deref(), Some("/var/log/syslog"));
         assert_eq!(remote_path_at(&term, AlacPoint::new(Line(0), Column(23))).as_deref(), Some("C:\\Users\\alice\\file.txt"));
         assert_eq!(remote_path_at(&term, AlacPoint::new(Line(0), Column(48))), None);
+    }
+
+    #[test]
+    fn classifies_path_tokens_for_the_hover_preview() {
+        for path in ["/var/log/syslog", "~/notes.txt", "./build.sh", "../src", "C:\\Users\\alice", "d:/repo", "\\\\server\\share", "//wsl/host/tmp"] {
+            assert!(remote_path_at_str(path), "{path} should be a path");
+        }
+        for not_path in ["https://example.com", "www.example.org", "plain", "cmd.exe"] {
+            assert!(!remote_path_at_str(not_path), "{not_path} is not a path");
+        }
     }
 
     #[test]

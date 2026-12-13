@@ -22,11 +22,72 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::Focusable;
 use gpui_kit::{
-    Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba, Render,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
+    Bounds, Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba,
+    Render, StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 use gpui_kit::component::input::Input;
+
+/// A zero-size marker whose paint pass knows the terminal's bounds. It exists
+/// only to register the native text-input (IME) handler: `Window::handle_input`
+/// is paint-only, and paint passes carry the window the handler needs. The
+/// brief visibility pulse after focus changes re-registers it so the text
+/// service sees a fresh input session exactly when the cursor moves there.
+struct ImeInputMarker {
+    view: Entity<TerminalView>,
+    visible: bool,
+}
+
+impl gpui_kit::Element for ImeInputMarker {
+    type RequestLayoutState = ();
+    type PrepaintState = Bounds<gpui_kit::Pixels>;
+
+    fn id(&self) -> Option<gpui_kit::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui_kit::GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> (gpui_kit::LayoutId, ()) {
+        (window.request_layout(gpui_kit::Style::default(), None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui_kit::GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        bounds: Bounds<gpui_kit::Pixels>,
+        _request_layout: &mut (),
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Bounds<gpui_kit::Pixels> {
+        bounds
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui_kit::GlobalElementId>,
+        _inspector_id: Option<&gpui_kit::InspectorElementId>,
+        bounds: Bounds<gpui_kit::Pixels>,
+        _request_layout: &mut (),
+        prepaint: &mut Bounds<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) {
+        if self.visible {
+            super::ime::attach(&self.view, *prepaint, window, cx);
+        }
+        let _ = bounds;
+    }
+}
 
 pub const DEFAULT_COLS: usize = 80;
 pub const DEFAULT_ROWS: usize = 24;
@@ -39,6 +100,48 @@ const TEXT_STYLE: Flags = Flags::BOLD
     .union(Flags::ITALIC)
     .union(Flags::ALL_UNDERLINES)
     .union(Flags::STRIKEOUT);
+
+/// Characters that extend the preceding grapheme cluster: combining marks,
+/// variation selectors and the zero-width joiner. Used to fold a cell into the
+/// previous run so its shaped text keeps the cluster together.
+fn is_continuation_mark(c: char) -> bool {
+    matches!(c,
+        '\u{0300}'..='\u{036f}'   // combining diacritical marks
+        | '\u{0483}'..='\u{0489}' // Cyrillic combining marks
+        | '\u{0591}'..='\u{05c7}' // Hebrew points
+        | '\u{0610}'..='\u{061a}'
+        | '\u{064b}'..='\u{065f}' // Arabic marks
+        | '\u{0e31}' | '\u{0e34}'..='\u{0e3a}' | '\u{0e47}'..='\u{0e4e}' // Thai
+        | '\u{1ab0}'..='\u{1aff}' // combining extended
+        | '\u{1dc0}'..='\u{1dff}'
+        | '\u{20d0}'..='\u{20ff}' // combining marks for symbols
+        | '\u{fe00}'..='\u{fe0f}' // variation selectors
+        | '\u{fe20}'..='\u{fe2f}' // combining half marks
+        | '\u{e0100}'..='\u{e01ef}' // variation selector supplement
+        | '\u{200d}'              // zero-width joiner
+    )
+}
+
+/// Number of grid cells a run's text spans. An emoji cluster stored in a
+/// single cell — one that ends in a variation selector such as U+FE0F, or uses
+/// an emoji joiner sequence — renders as one double-width glyph, so it must be
+/// laid out on two cells or the glyph is clipped to one column.
+fn span_cells(text: &str, stored: usize) -> usize {
+    if stored >= 2 {
+        return stored;
+    }
+    let is_emoji_wide = text.chars().any(|c| c == '\u{fe0f}')
+        || (text.chars().count() > 1 && text.contains('\u{200d}'))
+        || text.chars().next().is_some_and(|c| {
+            matches!(c,
+                '\u{1f000}'..='\u{1faff}' // emoji & pictograph blocks (supplement, symbols, etc.)
+                | '\u{2600}'..='\u{27bf}' // misc symbols & dingbats
+                | '\u{2b00}'..='\u{2bff}'
+                | '\u{1f1e6}'..='\u{1f1ff}' // regional indicators (flags)
+            )
+        });
+    if is_emoji_wide { 2 } else { stored }
+}
 
 /// Mutable row-construction buffer. Finished text is converted to SharedString
 /// once, so retained render-cache clones share long run contents.
@@ -108,12 +211,9 @@ impl TerminalView {
         highlight: &std::collections::HashMap<i32, super::HighlightLine>,
         custom_colors: Option<(Rgba, Rgba)>,
     ) -> BufferSnapshot {
+        // Cheap: a borrow of the grid and a copy of the colors/cursor.
         let content = term.renderable_content();
-        let mut palette =
-            Palette::new(content.colors, palette_for(theme)).with_min_contrast(min_contrast);
-        if let Some((fg, bg)) = custom_colors {
-            palette = palette.with_default_colors(fg, bg);
-        }
+        let palette = session_palette(content.colors, theme, custom_colors, min_contrast);
         let cursor = content.cursor;
         let grid_ref = term.grid();
         let total_lines = grid_ref.total_lines();
@@ -136,11 +236,39 @@ impl TerminalView {
             let mut active_spans = std::collections::BinaryHeap::<(usize, usize)>::new();
             let mut char_idx = 0usize;
             let mut runs: Vec<CellRenderBuilder> = Vec::new();
+            // A column can join the previous cell (a combining mark or variation
+            // selector is stored in `cell.zerowidth()` of the cell it follows;
+            // alacritty never makes a separate spacer cell for them). Folding
+            // the continuation into the previous run keeps the whole grapheme
+            // in one shaped run, so the shaper composes it instead of drawing
+            // the base alone. A cell that starts a ZWJ continuation of an
+            // emoji (`<emoji> ZWJ <emoji>`) also joins the run, so the joined
+            // emoji is not taken apart into its separate glyphs.
+            let mut cluster_open = false;
             for col_idx in 0..cols {
                 let cell = &grid_ref[grid_line][Column(col_idx)];
                 // The right half of a wide character: covered by that character's run.
                 if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                     continue;
+                }
+                let joins_previous = cluster_open
+                    && cell.c != ' '
+                    && cell
+                        .zerowidth()
+                        .is_some_and(|extra| extra.iter().any(|c| is_continuation_mark(*c)));
+                if joins_previous {
+                    if let Some(run) = runs.last_mut() {
+                        run.text.push(cell.c);
+                        let mut chars = 1;
+                        if let Some(extra) = cell.zerowidth() {
+                            run.text.extend(extra.iter());
+                            chars += extra.len();
+                        }
+                        char_idx += chars;
+                        run.cells += 1;
+                        run.chars += chars;
+                        continue;
+                    }
                 }
                 let wide = cell.flags.contains(Flags::WIDE_CHAR);
                 let (mut fg, mut bg) = palette.fg_bg(cell, bold_is_bright);
@@ -224,9 +352,14 @@ impl TerminalView {
                     run.text.extend(extra.iter());
                     chars += extra.len();
                 }
+                // A wide cluster stored in one cell (an emoji that ends in a
+                // variation selector measures width 1 in alacritty) is still
+                // laid out two cells wide, so its glyph is not clipped.
+                let span = span_cells(&run.text, if wide { 2 } else { 1 });
                 char_idx += chars;
-                run.cells += if wide { 2 } else { 1 };
+                run.cells += span;
                 run.chars += chars;
+                cluster_open = true;
             }
             segments.push(runs.into_iter().map(Into::into).collect());
         }
@@ -249,13 +382,20 @@ impl Render for TerminalView {
 
         // One consistent snapshot under a single lock: the PTY thread may be
         // parsing more output concurrently.
-        let (buffer, selection, search_match, history, hovered_link) = {
+        let (buffer, selection, search_match, history, hovered_link, hovered_token) = {
             let mut term = self.term.lock();
-            // The link under the pointer, as the grid holds it now: output,
-            // scrolling or a resize may have changed it since the pointer moved.
+            // The link (and plain URL/path) under the pointer, as the grid
+            // holds it now: output, scrolling or a resize may have changed it
+            // since the pointer moved.
             let hovered_link = self
                 .hover_position
                 .and_then(|position| self.link_in(&term, position));
+            let hovered_token = if hovered_link.is_some() {
+                None
+            } else {
+                self.hover_position
+                    .and_then(|position| self.pointer_token_locked(&term, position))
+            };
             let start = viewport_start(&term);
             let grid = term.grid();
             let history = grid.total_lines().saturating_sub(grid.screen_lines());
@@ -346,22 +486,23 @@ impl Render for TerminalView {
 
             // Build frame metadata without walking terminal cells. Cached row
             // runs are cloned cheaply relative to reparsing and restyling cells.
-            let mut buffer = Self::buffer_segments_for_term(
-                &term,
-                self.theme,
-                self.settings.bold_text.bright_colors(),
-                self.settings.minimum_contrast,
-                start,
-                start,
-                hovered_link.as_ref(),
-                &self.highlight,
-                self.custom_colors,
-            );
-            buffer.segments_by_line = self.render_cache.clone();
-            buffer.cursor_position = cursor_position;
-            // The metadata snapshot above intentionally covers no rows, so it
-            // cannot infer cursor width from the row renderer.
-            buffer.cursor_cells = cursor_cell_width(&term);
+            let content = term.renderable_content();
+            let buffer = BufferSnapshot {
+                segments_by_line: self.render_cache.clone(),
+                palette: super::render::session_palette(
+                    content.colors,
+                    self.theme,
+                    self.custom_colors,
+                    self.settings.minimum_contrast,
+                ),
+                columns,
+                start_line: start,
+                cursor_shape: cursor.shape,
+                cursor_position,
+                // The metadata snapshot covers no rows, so it cannot infer the
+                // cursor width from the row renderer.
+                cursor_cells: cursor_cell_width(&term),
+            };
 
             let selection = term.selection.as_ref().and_then(|s| s.to_range(&term));
             (
@@ -370,9 +511,11 @@ impl Render for TerminalView {
                 self.search_match.clone(),
                 history,
                 hovered_link,
+                hovered_token,
             )
         };
         self.hovered_link = hovered_link.clone();
+        self.hovered_token = hovered_token.clone();
         let palette = buffer.palette;
         let terminal_focused = window
             .focused(cx)
@@ -542,9 +685,9 @@ impl Render for TerminalView {
             .text_size(px(self.font_size))
             .line_height(px(cell_height))
             .whitespace_nowrap()
-            // A link under the pointer can be opened (Ctrl+click).
+            // A link, URL or path under the pointer can be opened (Ctrl+click).
             .map(|this| {
-                if hovered_link.is_some() {
+                if hovered_link.is_some() || hovered_token.is_some() {
                     this.cursor_pointer()
                 } else {
                     this.cursor_text()
@@ -564,6 +707,12 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::report_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::report_mouse_up))
             .on_mouse_move(cx.listener(Self::report_mouse_move))
+            // Registers the native text-input handler (IME) each frame. It
+            // needs a paint pass, so it lives inside the canvas below.
+            .child(ImeInputMarker {
+                view: view.clone(),
+                visible: !self.search_open && self.io.is_some(),
+            })
             .child(
                 canvas(
                     {
@@ -694,7 +843,7 @@ impl Render for TerminalView {
                 )
             })
             .children(self.render_scrollbar(cx))
-            .children(self.render_link_preview(hovered_link.as_ref(), cx))
+            .children(self.render_link_preview(hovered_link.as_ref(), hovered_token.as_deref(), cx))
             .when(self.bell_flash_visible(), |this| {
                 this.child(
                     div()
@@ -781,6 +930,17 @@ impl Render for TerminalView {
     }
 }
 
+/// The palette both rendering and OSC color replies use, so a program can
+/// never be told a different default background than the one it is drawn on.
+pub(crate) fn session_palette(
+    colors: &alacritty_terminal::term::color::Colors,
+    theme: ThemeChoice,
+    custom_colors: Option<(Rgba, Rgba)>,
+    min_contrast: f32,
+) -> Palette {
+    Palette::for_session(colors, palette_for(theme), custom_colors).with_min_contrast(min_contrast)
+}
+
 /// Visible columns of a regex match on one grid line, inclusive.
 fn search_match_columns(
     range: &std::ops::RangeInclusive<alacritty_terminal::index::Point>,
@@ -845,16 +1005,26 @@ impl TerminalView {
     fn render_link_preview(
         &self,
         link: Option<&Hyperlink>,
+        token: Option<&str>,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
-        let link = link?;
+        // An OSC 8 link takes precedence; otherwise the plain URL or path
+        // under the pointer gets the same affordance.
+        let (target, openable) = match (link, token) {
+            (Some(link), _) => (link.uri().to_string(), openable_url(link.uri()).is_some()),
+            (None, Some(token)) => (
+                token.to_string(),
+                openable_url(token).is_some() || crate::hyperlink::remote_path_at_str(token),
+            ),
+            (None, None) => return None,
+        };
         let bounds = self.last_bounds?;
         let theme = cx.theme();
         let near_bottom_left = self.hover_position.is_some_and(|position| {
             position.x < bounds.center().x
                 && position.y > bounds.bottom() - px(3. * self.cell_height)
         });
-        let hint = openable_url(link.uri()).map(|_| {
+        let hint = openable.then(|| {
             let key = if cfg!(target_os = "macos") {
                 "⌘"
             } else {
@@ -882,7 +1052,7 @@ impl TerminalView {
                 .border_color(theme.border)
                 .text_color(theme.popover_foreground)
                 .text_sm()
-                .child(div().min_w_0().truncate().child(link.uri().to_string()))
+                .child(div().min_w_0().truncate().child(target))
                 .children(hint.map(|hint| {
                     div()
                         .flex_none()
@@ -941,7 +1111,7 @@ impl TerminalView {
         )
     }
 
-    fn scrollbar_geometry(&self) -> Option<(f32, f32, f32)> {
+    fn scrollbar_geometry(&self) -> Option<(f32, f32, f32, usize)> {
         let bounds = self.last_bounds?;
         let viewport_height: f32 = bounds.size.height.into();
         if viewport_height <= 0.5 {
@@ -954,13 +1124,17 @@ impl TerminalView {
         if history <= 0.0 {
             return None;
         }
+        let offset = grid.display_offset();
         let thumb_height =
             (screen / (screen + history) * viewport_height).clamp(20.0, viewport_height);
-        Some((viewport_height, thumb_height, history))
+        // One lock: callers need the thumb size and the current offset together.
+        Some((viewport_height, thumb_height, history, offset))
     }
 
     pub(super) fn set_scrollbar_from_y(&mut self, y: f32, cx: &mut Context<Self>) {
-        let Some((viewport_height, thumb_height, history)) = self.scrollbar_geometry() else {
+        let Some((viewport_height, thumb_height, history, current_offset)) =
+            self.scrollbar_geometry()
+        else {
             return;
         };
         let track_height = (viewport_height - thumb_height).max(0.0);
@@ -971,8 +1145,7 @@ impl TerminalView {
         let thumb_top = (y - grab).clamp(0.0, track_height);
         let progress = thumb_top / track_height;
         let target_offset = ((1.0 - progress) * history).round() as isize;
-        let current_offset = self.term.lock().grid().display_offset() as isize;
-        let delta = target_offset - current_offset;
+        let delta = target_offset - current_offset as isize;
         if delta != 0 {
             self.term.lock().scroll_display(alacritty_terminal::grid::Scroll::Delta(delta as i32));
             cx.notify();
@@ -992,12 +1165,11 @@ impl TerminalView {
             return;
         };
         let y: f32 = (event.position.y - bounds.origin.y).into();
-        let Some((viewport_height, thumb_height, history)) = self.scrollbar_geometry() else {
+        let Some((viewport_height, thumb_height, history, current)) = self.scrollbar_geometry() else {
             return;
         };
         let track_height = (viewport_height - thumb_height).max(0.0);
-        let current = self.term.lock().grid().display_offset() as f32;
-        let progress = if history > 0.0 { 1.0 - current / history } else { 1.0 };
+        let progress = if history > 0.0 { 1.0 - current as f32 / history } else { 1.0 };
         let thumb_top = progress * track_height;
         self.scrollbar_drag_grab = Some(if y >= thumb_top && y <= thumb_top + thumb_height {
             y - thumb_top
@@ -1119,6 +1291,63 @@ mod tests {
         assert!(!prefix.contains('\t'));
         assert!(prefix.chars().all(|c| c == ' '));
         assert_eq!(prefix.len(), 8);
+    }
+
+    #[test]
+    fn emoji_with_a_variation_selector_takes_two_cells() {
+        // U+1F642 (slightly smiling) is followed by U+FE0F, so alacritty
+        // stores it in a single cell even though it draws as a wide emoji.
+        assert_eq!(span_cells("\u{1f642}\u{fe0f}", 1), 2);
+        // A joined emoji cluster stays in a single run and gets two cells.
+        assert_eq!(span_cells("\u{1f9d1}\u{200d}\u{1f4bb}", 1), 2);
+        // Plain ASCII and lone combining marks keep the cell's own width.
+        assert_eq!(span_cells("a", 1), 1);
+        assert_eq!(span_cells("a\u{0301}", 1), 1);
+        assert_eq!(span_cells("月", 2), 2);
+    }
+
+    #[test]
+    fn emoji_and_combining_marks_share_one_shaped_run() {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(16, DEFAULT_ROWS),
+            TerminalEventProxy { tx },
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        // Slightly smiling emoji with an explicit emoji presentation, then a
+        // precomposed accented letter followed by an extra combining acute.
+        parser.advance(&mut term, "a \u{1f642}\u{fe0f} \u{e9}\u{0301}\n".as_bytes());
+
+        let snapshot = TerminalView::buffer_segments_for_term(
+            &term,
+            ThemeChoice::HamiMelonDark,
+            false,
+            0.0,
+            0,
+            1,
+            None,
+            &std::collections::HashMap::new(),
+            None,
+        );
+        let runs = snapshot.segments_by_line.first().expect("line 0");
+        // The emoji is one wide cluster (two cells) and the accented letter
+        // keeps its combining mark.
+        let emoji = runs
+            .iter()
+            .find(|run| run.text.contains('\u{1f642}'))
+            .expect("emoji run");
+        assert!(emoji.text.contains('\u{fe0f}'), "emoji run: {:?}", emoji.text);
+        // The emoji occupies columns 2 and 3, so the accented letter lands on
+        // column 4: a two-cell emoji, not a clipped one-cell glyph.
+        let accent = runs
+            .iter()
+            .find(|run| run.text.contains('\u{e9}'))
+            .expect("accented run");
+        assert_eq!(accent.column, 4);
+        assert!(accent.text.contains('\u{301}'), "accented run: {:?}", accent.text);
+        // No run holds a bare combining mark on its own.
+        assert!(!runs.iter().any(|run| run.text == "\u{0301}"));
     }
 
     #[test]

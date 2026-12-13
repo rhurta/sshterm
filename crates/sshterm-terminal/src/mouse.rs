@@ -34,19 +34,22 @@ fn accumulate_wheel_steps(
 ) -> i32 {
     let direction = delta_lines.signum() as i8;
     if direction != 0 {
-        if *last_mode != Some(mode)
-            || (*last_direction != 0 && *last_direction != direction)
-        {
+        let same_gesture = *last_mode == Some(mode)
+            && (*last_direction == 0 || *last_direction == direction);
+        if !same_gesture {
             *remainder = 0.0;
         }
         *last_mode = Some(mode);
         *last_direction = direction;
     }
 
+    // Whole lines scroll now; the fraction (< 1 line) carries into the next
+    // event of the same gesture. Because the remainder is always < 1 in
+    // magnitude, this never strands or double-counts a whole notch.
     let lines = *remainder + delta_lines;
-    let whole = lines.trunc();
-    *remainder = lines - whole;
-    whole as i32
+    let steps = lines.trunc() as i32;
+    *remainder = lines - steps as f32;
+    steps
 }
 
 impl TerminalView {
@@ -387,19 +390,54 @@ mod wheel_tests {
     use super::accumulate_wheel_steps;
     use crate::WheelMode;
 
+    /// A mouse wheel gesture: the fields this test drives and the shared
+    /// `TerminalView` scroll state it mirrors.
+    #[derive(Default)]
+    struct Wheel {
+        remainder: f32,
+        mode: Option<WheelMode>,
+        direction: i8,
+    }
+
+    impl Wheel {
+        fn steps(&mut self, delta_lines: f32, mode: WheelMode) -> i32 {
+            accumulate_wheel_steps(
+                &mut self.remainder,
+                &mut self.mode,
+                &mut self.direction,
+                delta_lines,
+                mode,
+            )
+        }
+    }
+
     #[test]
     fn fractional_wheel_remainder_does_not_cross_modes_or_directions() {
-        let mut remainder = 0.0;
-        let mut mode = None;
-        let mut direction = 0;
+        let mut wheel = Wheel::default();
 
-        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, 0.4, WheelMode::Scrollback), 0);
-        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, 0.4, WheelMode::Scrollback), 0);
+        assert_eq!(wheel.steps(0.4, WheelMode::Scrollback), 0);
+        assert_eq!(wheel.steps(0.4, WheelMode::Scrollback), 0);
         // Ctrl+wheel is zoom, not scrollback: discard the old partial notch.
-        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, 0.7, WheelMode::Zoom), 0);
+        assert_eq!(wheel.steps(0.7, WheelMode::Zoom), 0);
         // Reversing direction also starts a fresh gesture.
-        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, -0.7, WheelMode::Zoom), 0);
-        assert_eq!(accumulate_wheel_steps(&mut remainder, &mut mode, &mut direction, -0.4, WheelMode::Zoom), -1);
+        assert_eq!(wheel.steps(-0.7, WheelMode::Zoom), 0);
+        assert_eq!(wheel.steps(-0.4, WheelMode::Zoom), -1);
+    }
+
+    #[test]
+    fn cumulative_wheel_motion_keeps_whole_notches_and_bounded_remainder() {
+        let mut wheel = Wheel::default();
+        // 2.5 lines = 2 lines + a 0.5 remainder that carries into the next event.
+        assert_eq!(wheel.steps(2.5, WheelMode::Scrollback), 2);
+        assert_eq!(wheel.remainder, 0.5);
+        // The carried half plus 2.5 lines = 3 whole lines, nothing stranded.
+        assert_eq!(wheel.steps(2.5, WheelMode::Scrollback), 3);
+        assert_eq!(wheel.remainder, 0.0);
+        // The remainder always stays below one notch, in both directions.
+        for delta in [0.3f32, -0.3, 1.2, -1.2, 0.9, -0.9] {
+            wheel.steps(delta, WheelMode::MouseReport);
+            assert!(wheel.remainder.abs() < 1.0, "delta {delta}");
+        }
     }
 }
 
