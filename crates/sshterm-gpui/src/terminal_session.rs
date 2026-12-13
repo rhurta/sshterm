@@ -5,22 +5,20 @@
 //! UI thread, like upstream zzy's PTY thread) and wakes the view; diagnostics
 //! are routed back to the UI thread to be shown above the terminal content.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use gpui_kit::{App, WeakEntity};
 use sshterm_core::session::{SessionEvent, SessionManager, SessionReceiver};
 use sshterm_terminal::{OutputSink, TerminalIo, TerminalView, WindowSize};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc as tokio_mpsc;
+use tokio::sync::{mpsc as tokio_mpsc, Notify};
 
 pub struct SessionIo {
-    log_tx: tokio_mpsc::Sender<ScreenLogMessage>,
+    log_queue: Arc<Mutex<ScreenLogQueue>>,
+    log_notify: Arc<Notify>,
     write_tx: tokio_mpsc::UnboundedSender<SessionOutput>,
-    log_finished: AtomicBool,
-    log_dropped: AtomicBool,
-    rt: Handle,
     remote_session: bool,
 }
 
@@ -32,6 +30,69 @@ enum SessionOutput {
 enum ScreenLogMessage {
     Text(String),
     Finish,
+}
+
+const MAX_PENDING_SCREEN_LOG_BYTES: usize = 1024 * 1024;
+const SCREEN_LOG_DROPPED_MARKER: &str =
+    "[... screen log messages dropped due to backpressure ...]\n";
+
+#[derive(Default)]
+struct ScreenLogQueue {
+    messages: VecDeque<ScreenLogMessage>,
+    pending_bytes: usize,
+    truncated: bool,
+    finished: bool,
+}
+
+impl ScreenLogQueue {
+    fn push_text(&mut self, text: String) {
+        if text.is_empty() || self.finished {
+            return;
+        }
+        if !self.truncated
+            && self.pending_bytes.saturating_add(text.len()) <= MAX_PENDING_SCREEN_LOG_BYTES
+        {
+            self.pending_bytes += text.len();
+            self.messages.push_back(ScreenLogMessage::Text(text));
+        } else {
+            self.truncated = true;
+        }
+    }
+
+    fn finish(&mut self, text: String) {
+        if self.finished {
+            return;
+        }
+        self.push_text(text);
+        if self.truncated {
+            self.messages.push_back(ScreenLogMessage::Text(
+                SCREEN_LOG_DROPPED_MARKER.to_string(),
+            ));
+            self.pending_bytes += SCREEN_LOG_DROPPED_MARKER.len();
+            self.truncated = false;
+        }
+        self.finished = true;
+        self.messages.push_back(ScreenLogMessage::Finish);
+    }
+
+    fn pop(&mut self) -> Option<ScreenLogMessage> {
+        let message = self.messages.pop_front()?;
+        if let ScreenLogMessage::Text(text) = &message {
+            self.pending_bytes = self.pending_bytes.saturating_sub(text.len());
+        }
+        if self.truncated
+            && !self.finished
+            && self.pending_bytes.saturating_add(SCREEN_LOG_DROPPED_MARKER.len())
+                <= MAX_PENDING_SCREEN_LOG_BYTES
+        {
+            self.messages.push_back(ScreenLogMessage::Text(
+                SCREEN_LOG_DROPPED_MARKER.to_string(),
+            ));
+            self.pending_bytes += SCREEN_LOG_DROPPED_MARKER.len();
+            self.truncated = false;
+        }
+        Some(message)
+    }
 }
 
 impl SessionIo {
@@ -87,49 +148,45 @@ impl SessionIo {
         });
         let logger_sessions = Arc::clone(&sessions);
         let logger_id = id.clone();
+        let log_queue = Arc::new(Mutex::new(ScreenLogQueue::default()));
+        let log_notify = Arc::new(Notify::new());
+        let writer_queue = Arc::clone(&log_queue);
+        let writer_notify = Arc::clone(&log_notify);
         rt.spawn(async move {
-            while let Some(message) = log_rx.recv().await {
-                match message {
-                    ScreenLogMessage::Text(text) => {
-                        logger_sessions.log_append(&logger_id, &text).await;
-                    }
-                    ScreenLogMessage::Finish => {
-                        logger_sessions.log_close(&logger_id).await;
-                        break;
+            loop {
+                writer_notify.notified().await;
+                loop {
+                    let message = writer_queue
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .pop();
+                    match message {
+                        Some(ScreenLogMessage::Text(text)) => {
+                            logger_sessions.log_append(&logger_id, &text).await;
+                        }
+                        Some(ScreenLogMessage::Finish) => {
+                            logger_sessions.log_close(&logger_id).await;
+                            return;
+                        }
+                        None => break,
                     }
                 }
             }
         });
         Self {
-            log_tx,
+            log_queue,
+            log_notify,
             write_tx,
-            log_finished: AtomicBool::new(false),
-            log_dropped: AtomicBool::new(false),
-            rt: rt.clone(),
             remote_session,
         }
     }
 
     pub fn finish_log(&self, text: &str) {
-        if self.log_finished.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let tx = self.log_tx.clone();
-        let text = text.to_string();
-        let dropped = self.log_dropped.swap(false, Ordering::AcqRel);
-        self.rt.spawn(async move {
-            // Preserve a visible indication that intermediate screen-log chunks
-            // were discarded when the bounded queue was full.
-            if dropped {
-                let _ = tx.send(ScreenLogMessage::Text(
-                    "[... screen log messages dropped due to backpressure ...]\n".into(),
-                )).await;
-            }
-            if !text.is_empty() {
-                let _ = tx.send(ScreenLogMessage::Text(text)).await;
-            }
-            let _ = tx.send(ScreenLogMessage::Finish).await;
-        });
+        self.log_queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .finish(text.to_string());
+        self.log_notify.notify_one();
     }
 }
 
@@ -149,14 +206,11 @@ impl TerminalIo for SessionIo {
     }
 
     fn log_text(&self, text: &str) {
-        if !text.is_empty() && !self.log_finished.load(Ordering::Acquire) {
-            if let Err(tokio_mpsc::error::TrySendError::Full(_)) = self
-                .log_tx
-                .try_send(ScreenLogMessage::Text(text.to_string()))
-            {
-                self.log_dropped.store(true, Ordering::Release);
-            }
-        }
+        self.log_queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push_text(text.to_string());
+        self.log_notify.notify_one();
     }
 
     fn finish_log(&self, text: &str) {
@@ -224,4 +278,48 @@ pub fn pump(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod screen_log_queue_tests {
+    use super::{
+        ScreenLogMessage, ScreenLogQueue, MAX_PENDING_SCREEN_LOG_BYTES,
+        SCREEN_LOG_DROPPED_MARKER,
+    };
+
+    #[test]
+    fn bounded_screen_log_queue_marks_overflow_and_resumes_in_order() {
+        let mut queue = ScreenLogQueue::default();
+        let first = "x".repeat(MAX_PENDING_SCREEN_LOG_BYTES);
+        queue.push_text(first.clone());
+        queue.push_text("dropped while full".into());
+
+        assert!(matches!(queue.pop(), Some(ScreenLogMessage::Text(text)) if text == first));
+        assert!(matches!(
+            queue.pop(),
+            Some(ScreenLogMessage::Text(text)) if text == SCREEN_LOG_DROPPED_MARKER
+        ));
+
+        queue.push_text("capture resumed".into());
+        assert!(matches!(
+            queue.pop(),
+            Some(ScreenLogMessage::Text(text)) if text == "capture resumed"
+        ));
+        assert!(queue.pop().is_none());
+    }
+
+    #[test]
+    fn finish_is_ordered_after_final_text_and_overflow_marker() {
+        let mut queue = ScreenLogQueue::default();
+        queue.push_text("before".into());
+        queue.finish("final".into());
+
+        assert!(matches!(queue.pop(), Some(ScreenLogMessage::Text(text)) if text == "before"));
+        assert!(matches!(queue.pop(), Some(ScreenLogMessage::Text(text)) if text == "final"));
+        assert!(matches!(queue.pop(), Some(ScreenLogMessage::Finish)));
+        assert!(queue.pop().is_none());
+
+        queue.push_text("after finish".into());
+        assert!(queue.pop().is_none());
+    }
 }
