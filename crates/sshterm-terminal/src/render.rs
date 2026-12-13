@@ -74,7 +74,6 @@ fn cursor_cell_width(term: &Term<TerminalEventProxy>) -> usize {
     if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 }
 }
 
-
 fn add_cursor_damage_rows(
     rows: &mut Vec<usize>,
     previous: Option<super::CellPosition>,
@@ -96,7 +95,7 @@ fn add_cursor_damage_rows(
     rows.dedup();
 }
 
-mpl TerminalView {
+impl TerminalView {
     pub(super) fn buffer_segments_for_term(
         term: &Term<TerminalEventProxy>,
         theme: ThemeChoice,
