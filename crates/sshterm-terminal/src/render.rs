@@ -1165,7 +1165,7 @@ mod tests {
             TerminalEventProxy { tx },
         );
         let mut parser: ansi::Processor = ansi::Processor::new();
-        let input = "A🙂B e\\u{301}Z ´á´á";
+        let input = "A🙂B e\u{301}Z ´á´á";
         parser.advance(&mut term, input.as_bytes());
 
         let snapshot = TerminalView::buffer_segments_for_term(
@@ -1194,7 +1194,7 @@ mod tests {
         assert_eq!(emoji.cells, 2);
         let combining = runs
             .iter()
-            .find(|run| run.text == "e\\u{301}")
+            .find(|run| run.text == "e\u{301}")
             .expect("base plus combining mark run");
         assert_eq!(combining.cells, 1);
         assert!(runs.iter().any(|run| run.text.contains("´á´á")));
