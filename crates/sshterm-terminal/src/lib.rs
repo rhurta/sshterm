@@ -183,6 +183,8 @@ pub struct TerminalView {
     render_cache_start: Option<usize>,
     render_cache_cols: usize,
     render_cache_cursor_visible: bool,
+    /// Grid position encoded in cached rows for block-cursor coloring.
+    render_cache_cursor_position: Option<CellPosition>,
     render_cache_invalidated: bool,
 }
 
@@ -460,6 +462,7 @@ impl TerminalView {
             render_cache_start: None,
             render_cache_cols: 0,
             render_cache_cursor_visible: false,
+            render_cache_cursor_position: None,
             render_cache_invalidated: true,
         };
 
