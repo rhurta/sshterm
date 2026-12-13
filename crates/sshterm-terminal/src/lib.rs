@@ -33,7 +33,7 @@ pub use context::ProcessContext;
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
     AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Hsla, KeyDownEvent, Rgba, SharedString, Subscription, Task, TextRun, Window, font, px,
+    Hsla, Rgba, SharedString, Subscription, Task, TextRun, Window, font, px,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 pub use render::DEFAULT_FONT_SIZE;
@@ -178,6 +178,9 @@ pub struct TerminalView {
     hovered_token: Option<String>,
     /// A native IME composition is in progress (see `ime.rs`).
     ime_marked: bool,
+    /// ASCII text the terminal itself typed, mirrored for the platform's text
+    /// input so a bare `WM_CHAR` copy of a key is not sent twice.
+    ime_mirror: String,
     /// Where Ctrl + this frame's left press landed, for Ctrl+click links on
     /// selectable text (see `report_mouse_up`).
     ctrl_click_position: Option<gpui_kit::Point<gpui_kit::Pixels>>,
@@ -464,6 +467,7 @@ impl TerminalView {
             hovered_link: None,
             hovered_token: None,
             ime_marked: false,
+            ime_mirror: String::new(),
             ctrl_click_position: None,
             context_link: None,
             highlight: HashMap::new(),
@@ -763,26 +767,17 @@ impl TerminalView {
         }
     }
 
+    /// Write typed input to the session and mirror the ASCII part, so the
+    /// platform's text input can tell its own `WM_CHAR` copy of a key from a
+    /// real commit (see `ime.rs`).
+    pub(crate) fn write_typed(&mut self, bytes: &[u8]) {
+        self.note_typed_chars(bytes);
+        self.write_bytes(bytes);
+    }
+
     /// Whether a session is attached (an idle view has nothing to receive text).
     pub(crate) fn has_io(&self) -> bool {
         self.io.is_some()
-    }
-
-    /// Whether a key-down must be left for the native IME instead of being
-    /// encoded here. GPUI already routes keys that "prefer character input"
-    /// (a dead key's follow-up, an active composition) and keys that complete
-    /// a multi-stroke binding (`has_pending_keystrokes`) to the focused input
-    /// handler; both are left to the IME so it can commit the text. Anything
-    /// the terminal encodes itself (control/Alt chords, navigation keys) still
-    /// goes through the encoder, keeping kitty and modifyOtherKeys exact.
-    pub(crate) fn is_printable_text_key(event: &KeyDownEvent) -> bool {
-        let keystroke = &event.keystroke;
-        let mods = &keystroke.modifiers;
-        !mods.control
-            && !mods.alt
-            && !mods.platform
-            && !mods.function
-            && (is_ime_followup(keystroke) || keystroke.key.chars().count() <= 1)
     }
 
     /// Window-space top-left of the terminal cursor cell, for anchoring the
@@ -816,17 +811,16 @@ impl TerminalView {
     }
 
     /// A committed IME text run. Non-empty text is typed into the PTY exactly
-    /// as the text service produced it (control characters included, so the
-    /// IME can compose them deliberately); empty commits are dropped so a
+    /// as the text service produced it; empty commits are dropped so a
     /// cancelled dead key sends nothing.
-    pub(crate) fn send_ime_commit(&mut self, text: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn send_ime_commit(&mut self, text: &str, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;
         }
         self.clear_selection();
         self.cursor_visible = true;
         self.scroll_to_bottom_for_input(cx);
-        self.write_bytes(text.as_bytes());
+        self.write_typed(text.as_bytes());
         cx.notify();
     }
 
@@ -1280,14 +1274,6 @@ fn dimensions_changed(previous: (usize, usize), current: (usize, usize)) -> bool
 /// Strip terminal control characters and bound titles before they reach tabs.
 fn sanitize_program_title(title: &str) -> String {
     title.chars().filter(|ch| !ch.is_control()).take(256).collect()
-}
-
-/// A key that completes a pending dead-key composition. Windows reports the
-/// substitute character (U+FFFD) as the key for such keystrokes, and GPUI
-/// marks them as "prefer character input"; the composed text then arrives via
-/// the native IME rather than as a key we should encode ourselves.
-fn is_ime_followup(keystroke: &gpui_kit::Keystroke) -> bool {
-    keystroke.key == "\u{fffd}" || keystroke.key.eq_ignore_ascii_case("dead")
 }
 
 fn cursor_shape_from_settings(settings: &AppSettings) -> ansi::CursorShape {

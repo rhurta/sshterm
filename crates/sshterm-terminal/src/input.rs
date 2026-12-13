@@ -82,16 +82,11 @@ impl TerminalView {
             return;
         }
         // The platform marked this key as preferring character input (the
-        // follow-up to a dead key, or an active composition). GPUI prefers the
-        // input handler over the keymap in that case; keep the same contract
-        // here so the encoded keystroke cannot race the IME's committed text.
-        if event.prefer_character_input {
+        // follow-up to a dead key, or an active composition). GPUI routed it to
+        // the text service, which sends the composed text as one commit; do
+        // not also encode the raw key here.
+        if Self::is_ime_completion(event) {
             cx.stop_propagation();
-            return;
-        }
-        // Part of a multi-stroke binding the keymap is collecting: the IME
-        // commits it (a dead-key letter), so do not also encode it.
-        if window.has_pending_keystrokes() && Self::is_printable_text_key(event) {
             return;
         }
 
@@ -209,7 +204,7 @@ impl TerminalView {
         ) {
             self.cursor_visible = true;
             self.scroll_to_bottom_for_input(cx);
-            self.write_bytes(&bytes);
+            self.write_typed(&bytes);
         }
     }
 
@@ -530,7 +525,7 @@ impl TerminalView {
         self.cursor_visible = true;
         self.scroll_to_bottom_for_input(cx);
         let bracketed = self.cached_mode().contains(TermMode::BRACKETED_PASTE);
-        self.write_bytes(&paste_bytes(text, bracketed));
+        self.write_typed(&paste_bytes(text, bracketed));
         cx.notify();
     }
 
@@ -1252,21 +1247,6 @@ mod tests {
             keystroke_to_bytes(&plain, false, false, TermMode::empty(), true),
             keystroke_to_bytes(&plain, false, false, TermMode::empty(), false)
         );
-    }
-
-    #[test]
-    fn ime_follow_up_keys_are_detected() {
-        use super::super::is_ime_followup;
-        // After a dead key, Windows reports the substitute character (or "Dead")
-        // as the key; the composed text then arrives through the IME.
-        let mut dead = Keystroke::parse("o").unwrap();
-        dead.key = "\u{fffd}".to_string();
-        assert!(is_ime_followup(&dead));
-        let mut accent = Keystroke::parse("o").unwrap();
-        accent.key = "Dead".to_string();
-        assert!(is_ime_followup(&accent));
-        // Ordinary letters are not IME follow-ups.
-        assert!(!is_ime_followup(&Keystroke::parse("o").unwrap()));
     }
 
     #[test]
