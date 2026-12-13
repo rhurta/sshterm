@@ -893,7 +893,10 @@ impl TerminalView {
 
         self.cols = cols;
         self.rows = rows;
-        self.term.lock().resize(SimpleDimensions::new(cols, rows));
+        {
+            let mut term = self.term.lock();
+            resize_term_preserving_bottom(&mut term, SimpleDimensions::new(cols, rows));
+        }
         if let (Some(io), Some(size)) = (&self.io, self.current_window_size()) {
             io.resize(size);
         }
@@ -951,9 +954,11 @@ impl TerminalView {
         self.font_size = (self.settings.font_size + self.zoom).clamp(min, max);
         self.cell_metrics_measured = false;
         self.update_cell_metrics(window, cx);
-        if let Some(bounds) = self.last_bounds {
-            self.update_dimensions(bounds, cx);
-        }
+        // Rebuild cached text even when the new font size happens to produce
+        // the same row/column count. Let prepaint apply the final dimensions;
+        // resizing the grid here as well can reflow once with stale layout
+        // bounds during a sequence of rapid zoom steps.
+        self.render_cache_invalidated = true;
         cx.notify();
     }
 
@@ -1171,6 +1176,19 @@ fn color_query_palette<T>(
     }
 }
 
+/// Resize the grid while preserving follow-bottom behavior. When the user
+/// was already scrolled into history, leave the viewport in scrollback.
+fn resize_term_preserving_bottom(
+    term: &mut Term<TerminalEventProxy>,
+    dimensions: SimpleDimensions,
+) {
+    let was_at_bottom = term.grid().display_offset() == 0;
+    term.resize(dimensions);
+    if was_at_bottom {
+        term.scroll_display(Scroll::Bottom);
+    }
+}
+
 fn dimensions_changed(previous: (usize, usize), current: (usize, usize)) -> bool {
     previous != current
 }
@@ -1192,6 +1210,45 @@ fn cursor_shape_from_settings(settings: &AppSettings) -> ansi::CursorShape {
 mod tests {
     use super::*;
     use crate::theme::ThemeChoice;
+
+    #[test]
+    fn resize_keeps_a_bottom_following_terminal_at_the_bottom() {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(20, 4),
+            TerminalEventProxy { tx },
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        for line in 0..20 {
+            parser.advance(&mut term, format!("line {line:02}\r\n").as_bytes());
+        }
+        assert_eq!(term.grid().display_offset(), 0);
+
+        resize_term_preserving_bottom(&mut term, SimpleDimensions::new(12, 3));
+
+        assert_eq!(term.grid().display_offset(), 0);
+    }
+
+    #[test]
+    fn resize_does_not_force_a_user_scrolled_view_to_the_bottom() {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(20, 4),
+            TerminalEventProxy { tx },
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        for line in 0..20 {
+            parser.advance(&mut term, format!("line {line:02}\r\n").as_bytes());
+        }
+        term.scroll_display(Scroll::Top);
+        assert!(term.grid().display_offset() > 0);
+
+        resize_term_preserving_bottom(&mut term, SimpleDimensions::new(12, 3));
+
+        assert!(term.grid().display_offset() > 0);
+    }
 
     #[test]
     fn idle_prepaint_does_not_request_another_frame_when_dimensions_are_unchanged() {
