@@ -13,6 +13,13 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window,
 };
 
+/// GPUI reports a Windows dead key as key="Dead", with the accent
+/// mark in key_char and prefer_character_input=true. It is only a pending
+/// composition prefix; forwarding it would print the accent twice.
+fn is_dead_key(keystroke: &Keystroke, prefer_character_input: bool) -> bool {
+    prefer_character_input && keystroke.key.eq_ignore_ascii_case("dead")
+}
+
 fn zoom_shortcut_matches(keystroke: &Keystroke, shortcut: &str) -> bool {
     let mut parts: Vec<&str> = shortcut.split('+').collect();
     let Some(key) = parts.pop() else { return false };
@@ -68,6 +75,13 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        // A Windows dead key is not text yet. Let the next key produce
+        // the composed character (for example, acute + o -> ó).
+        if is_dead_key(keystroke, event.prefer_character_input) {
+            cx.stop_propagation();
+            return;
+        }
+
         if mods.control
             && !mods.shift
             && !mods.alt
@@ -1034,6 +1048,20 @@ mod tests {
             Selection::new(ty, Point::new(Line(from.0), Column(from.1)), Side::Left);
         selection.update(Point::new(Line(to.0), Column(to.1)), Side::Right);
         term.selection = Some(selection);
+    }
+
+    #[test]
+    fn windows_dead_key_prefix_is_not_sent_as_text() {
+        let mut dead = Keystroke::parse("a").unwrap();
+        dead.key = "Dead".to_string();
+        dead.key_char = Some("´".to_string());
+
+        assert!(is_dead_key(&dead, true));
+        assert!(!is_dead_key(&dead, false));
+
+        let mut composed = Keystroke::parse("o").unwrap();
+        composed.key_char = Some("ó".to_string());
+        assert!(!is_dead_key(&composed, true));
     }
 
     #[test]
