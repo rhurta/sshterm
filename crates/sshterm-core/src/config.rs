@@ -351,7 +351,10 @@ impl Config {
             f.write_all(text.as_bytes())?;
             f.sync_all()?;
         }
-        fs::rename(&tmp, path)
+        fs::rename(&tmp, path)?;
+        // The debug logger memory-caches `debug_logging`; push the saved value.
+        crate::logger::set_debug_logging(self.debug_logging);
+        Ok(())
     }
 }
 

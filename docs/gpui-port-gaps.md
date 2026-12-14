@@ -211,8 +211,10 @@ and `terminal.csi.erase_display` from `TerminalPane.svelte:112-174`.
 
 - [ ] Add allowlisted `DebugEvent` variants for buffer change and screen erase
       (reuse the `terminal.rs` snapshot machinery that already feeds highlighting).
-- [x] Emit only while `debug_logging` is enabled; never log terminal text,
-      commands, credentials, or keys (keep the typed-event guarantee).
+- [x] Emit only while `debug_logging` is enabled; never log terminal output
+      or SSH keys. Raw key/IME input (`input.*` events) is logged on purpose
+      to debug text input and can contain typed characters, including
+      passwords sent to non-echoing prompts; the Settings hint warns about it.
 - [x] Log terminal-view bounds, dock-panel bounds and the workspace row wrapper
       bounds, plus `bounds.height`, `cell_height`, `rows`, `screen_lines`,
       `grid_height`, font size and line height, to isolate clipping upstream

@@ -178,6 +178,8 @@ pub struct TerminalView {
     hovered_token: Option<String>,
     /// A native IME composition is in progress (see `ime.rs`).
     ime_marked: bool,
+    /// The IME's composing (not yet committed) text, drawn at the cursor.
+    ime_preedit: String,
     /// ASCII text the terminal itself typed, mirrored for the platform's text
     /// input so a bare `WM_CHAR` copy of a key is not sent twice.
     ime_mirror: String,
@@ -467,6 +469,7 @@ impl TerminalView {
             hovered_link: None,
             hovered_token: None,
             ime_marked: false,
+            ime_preedit: String::new(),
             ime_mirror: String::new(),
             ctrl_click_position: None,
             context_link: None,

@@ -13,11 +13,19 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window,
 };
 
-/// GPUI reports a Windows dead key as key="Dead", with the accent
-/// mark in key_char and prefer_character_input=true. It is only a pending
-/// composition prefix; forwarding it would print the accent twice.
+/// A Windows dead key (acute, grave, circumflex, diaeresis, tilde...).
+///
+/// GPUI asks `ToUnicode` for the key's character; a pending accent comes back
+/// as a negative result, which GPUI reports as `prefer_character_input = true`
+/// with the accent in `key`/`key_char` (e.g. `"´"`, not `"Dead"`). Without
+/// Ctrl/Alt/Win that is the only way a key gets that flag: AltGr combinations
+/// carry Ctrl+Alt, and plain keys are `false`.
+///
+/// It is only a prefix. The key-down must be left alone (see `handle_key_down`)
+/// so Windows can combine it with the next key.
 fn is_dead_key(keystroke: &Keystroke, prefer_character_input: bool) -> bool {
-    prefer_character_input && keystroke.key.eq_ignore_ascii_case("dead")
+    let mods = &keystroke.modifiers;
+    prefer_character_input && !mods.control && !mods.alt && !mods.platform
 }
 
 fn zoom_shortcut_matches(keystroke: &Keystroke, shortcut: &str) -> bool {
@@ -75,17 +83,27 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
-        // A Windows dead key is not text yet. Let the next key produce
-        // the composed character (for example, acute + o -> ó).
+        // A Windows dead key is not text yet: it only arms the accent for the
+        // next key. Do NOT stop propagation here. GPUI's message loop skips
+        // `TranslateMessage` for key-downs that were handled, and Windows does
+        // the composition (acute + o -> ó, acute + space -> ´) inside it, so
+        // swallowing the dead key made every accent arrive as the bare letter.
+        // The composed key-down that follows carries the final character in
+        // `key_char` and takes the normal text path below.
         if is_dead_key(keystroke, event.prefer_character_input) {
-            cx.stop_propagation();
             return;
         }
-        // The platform marked this key as preferring character input (the
-        // follow-up to a dead key, or an active composition). GPUI routed it to
-        // the text service, which sends the composed text as one commit; do
-        // not also encode the raw key here.
-        if Self::is_ime_completion(event) {
+        // While an IME composition is in progress the IME owns its editing
+        // keys; they must not also reach the PTY.
+        if self.ime_marked
+            && !mods.control
+            && !mods.alt
+            && matches!(
+                keystroke.key.as_str(),
+                "enter" | "space" | "backspace" | "delete" | "escape" | "tab"
+                    | "left" | "right" | "up" | "down" | "home" | "end"
+            )
+        {
             cx.stop_propagation();
             return;
         }
@@ -1090,16 +1108,24 @@ mod tests {
 
     #[test]
     fn windows_dead_key_prefix_is_not_sent_as_text() {
+        // Real GPUI/Windows report: key and key_char are the accent itself.
         let mut dead = Keystroke::parse("a").unwrap();
-        dead.key = "Dead".to_string();
+        dead.key = "´".to_string();
         dead.key_char = Some("´".to_string());
 
         assert!(is_dead_key(&dead, true));
         assert!(!is_dead_key(&dead, false));
 
+        // The key that follows arrives composed and is ordinary text.
         let mut composed = Keystroke::parse("o").unwrap();
         composed.key_char = Some("ó".to_string());
-        assert!(!is_dead_key(&composed, true));
+        assert!(!is_dead_key(&composed, false));
+
+        // AltGr characters carry Ctrl+Alt and also prefer character input,
+        // but they are final text, not a pending accent.
+        let mut altgr = Keystroke::parse("ctrl-alt-2").unwrap();
+        altgr.key_char = Some("@".to_string());
+        assert!(!is_dead_key(&altgr, true));
     }
 
     #[test]

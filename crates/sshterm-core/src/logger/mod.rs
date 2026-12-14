@@ -11,13 +11,20 @@
 //! that explain the redraws are gone.
 //!
 //! `LogMode::Raw` keeps the old behaviour (bytes as received) for diagnostics.
-//! Typed input is never logged: commands already appear in the screen log next to
-//! the prompt, and a password typed at a prompt is not echoed, so it never shows.
+//! The session logger never records typed input: commands already appear in the
+//! screen log next to the prompt, and a password typed at a prompt is not
+//! echoed, so it never shows.
+//!
+//! The opt-in application diagnostics (`logs/debug.log`) are different: to debug
+//! text input they can record raw key-down and IME events (`input.*`). That is
+//! the only place typed characters reach disk, so while `debug_logging` is
+//! enabled the debug log must be treated as sensitive (it can contain a password
+//! typed at a prompt that does not echo).
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -47,8 +54,15 @@ static PREPAINT_LAST_REPORTED_WINDOW: AtomicU64 = AtomicU64::new(0);
 static LOGGED_METRICS: std::sync::OnceLock<
     Mutex<std::collections::HashMap<(&'static str, u8), String>>,
 > = std::sync::OnceLock::new();
+/// Cached `Config::debug_logging`: `0` = unknown, `1` = disabled, `2` = enabled.
+/// Input events call `append_debug_event` on every keystroke, so the opt-in flag
+/// is memory-cached instead of re-reading `config.toml` each time. Refreshed by
+/// [`refresh_debug_logging`] after the config is saved.
+static DEBUG_LOGGING: AtomicU8 = AtomicU8::new(0);
+const DEBUG_LOGGING_OFF: u8 = 1;
+const DEBUG_LOGGING_ON: u8 = 2;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum DebugEvent {
     SessionStarted {
         local: bool,
@@ -95,6 +109,26 @@ pub enum DebugEvent {
     TerminalPrepaintSummary { interval_ms: u64, frames: u64, dimension_changes: u64 },
     TerminalLinkActivated { kind: &'static str },
     TerminalOpacityApplied { persisted_percent: u8, effective_percent: u8, backdrop_active: bool },
+    /// One `on_key_down` the terminal received. Logged only to diagnose native
+    /// text input, so it can contain typed characters (see the module docs).
+    InputKeyDown {
+        key: String,
+        key_char: Option<String>,
+        prefer_character_input: bool,
+        control: bool,
+        alt: bool,
+        shift: bool,
+        platform: bool,
+        function: bool,
+    },
+    /// A platform text-service write (`replace_text_in_range`).
+    InputReplaceText {
+        range: Option<(usize, usize)>,
+        text: String,
+        ime_marked: bool,
+    },
+    /// A platform composition update (`replace_and_mark_text_in_range`).
+    InputReplaceAndMark { new_text: String },
 }
 
 impl DebugEvent {
@@ -139,6 +173,28 @@ impl DebugEvent {
             Self::TerminalPrepaintSummary { interval_ms, frames, dimension_changes } => format!("terminal.prepaint.summary interval_ms={interval_ms} frames={frames} dimension_changes={dimension_changes}"),
             Self::TerminalLinkActivated { kind } => format!("terminal.link.activate kind={kind}"),
             Self::TerminalOpacityApplied { persisted_percent, effective_percent, backdrop_active } => format!("terminal.opacity.apply persisted_percent={persisted_percent} effective_percent={effective_percent} backdrop_active={backdrop_active}"),
+            Self::InputKeyDown {
+                key,
+                key_char,
+                prefer_character_input,
+                control,
+                alt,
+                shift,
+                platform,
+                function,
+            } => format!(
+                "input.key.down key={key:?} key_char={key_char:?} prefer_character_input={prefer_character_input} ctrl={control} alt={alt} shift={shift} platform={platform} fn={function}"
+            ),
+            Self::InputReplaceText { range, text, ime_marked } => format!(
+                "input.replace_text range={} text={text:?} ime_marked={ime_marked}",
+                match range {
+                    Some((start, end)) => format!("{start}..{end}"),
+                    None => "none".to_string(),
+                }
+            ),
+            Self::InputReplaceAndMark { new_text } => {
+                format!("input.replace_and_mark text={new_text:?}")
+            }
         }
     }
 }
@@ -146,7 +202,7 @@ impl DebugEvent {
 /// Signature of the values that mean "the size changed". Volatile fields such
 /// as display offset and total line count are recorded in the line but must not
 /// trigger a write on every refresh.
-fn metrics_key(event: DebugEvent) -> Option<((&'static str, u8), String)> {
+fn metrics_key(event: &DebugEvent) -> Option<((&'static str, u8), String)> {
     match event {
         DebugEvent::TerminalMetrics {
             source,
@@ -162,7 +218,7 @@ fn metrics_key(event: DebugEvent) -> Option<((&'static str, u8), String)> {
             cell_metrics_measured,
             ..
         } => Some((
-            (source, 0),
+            (*source, 0),
             format!(
                 "{bounds_width:.1}x{bounds_height:.1}:{cell_width:.2}x{cell_height:.2}:{cols}x{rows}:{screen_lines}:{font_size:.1}:{line_height:.2}:{cell_metrics_measured}"
             ),
@@ -171,7 +227,7 @@ fn metrics_key(event: DebugEvent) -> Option<((&'static str, u8), String)> {
             source,
             width,
             height,
-        } => Some(((source, 1), format!("{width:.1}x{height:.1}"))),
+        } => Some(((*source, 1), format!("{width:.1}x{height:.1}"))),
         _ => None,
     }
 }
@@ -205,13 +261,15 @@ pub fn record_terminal_prepaint(dimensions_changed: bool) {
     });
 }
 
-/// Writes allowlisted diagnostic events only when opted in. Event payloads are
+/// Writes allowlisted diagnostic events only when opted in. Most payloads are
 /// deliberately typed so terminal text, credentials, and arbitrary user input
-/// cannot reach this log.
+/// cannot reach this log; the `input.*` variants are the exception (native text
+/// input diagnostics, see the module docs) and are only written while the user
+/// has explicitly enabled `debug_logging`.
 pub fn append_debug_event(event: DebugEvent) -> Result<(), String> {
     // Metrics are sampled from paint callbacks. Deduplicate before touching the
     // config file so unchanged sizes cost nothing per frame.
-    if let Some((key, signature)) = metrics_key(event) {
+    if let Some((key, signature)) = metrics_key(&event) {
         let mut last = LOGGED_METRICS
             .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
             .lock()
@@ -223,10 +281,43 @@ pub fn append_debug_event(event: DebugEvent) -> Result<(), String> {
         // event type; a user resizing a window must not grow this cache forever.
         last.insert(key, signature);
     }
-    if !Config::load(&paths::config_path()).debug_logging {
+    if !debug_logging_enabled() {
         return Ok(());
     }
     append_debug_event_in(&paths::logs_dir(), event)
+}
+
+/// Whether diagnostics are enabled, cached in memory. The first call reads the
+/// config; later ones are a single atomic load worth a stack frame. Exposed so
+/// input call sites can skip building event payloads (and their `String`s) when
+/// the log is off.
+pub fn debug_logging_on() -> bool {
+    debug_logging_enabled()
+}
+
+/// Cached opt-in check shared by [`append_debug_event`] and [`debug_logging_on`].
+fn debug_logging_enabled() -> bool {
+    match DEBUG_LOGGING.load(Ordering::Relaxed) {
+        DEBUG_LOGGING_ON => true,
+        DEBUG_LOGGING_OFF => false,
+        _ => {
+            let enabled = Config::load(&paths::config_path()).debug_logging;
+            DEBUG_LOGGING.store(
+                if enabled { DEBUG_LOGGING_ON } else { DEBUG_LOGGING_OFF },
+                Ordering::Relaxed,
+            );
+            enabled
+        }
+    }
+}
+
+/// Update the cached opt-in flag from the value just saved, so the next
+/// keystroke observes the Settings toggle without re-reading `config.toml`.
+pub fn set_debug_logging(enabled: bool) {
+    DEBUG_LOGGING.store(
+        if enabled { DEBUG_LOGGING_ON } else { DEBUG_LOGGING_OFF },
+        Ordering::Relaxed,
+    );
 }
 
 fn append_debug_event_in(dir: &Path, event: DebugEvent) -> Result<(), String> {
@@ -548,15 +639,15 @@ mod tests {
                 }
             };
         let base = metrics(100, 0, 600.0, 33);
-        assert_eq!(metrics_key(base), metrics_key(metrics(140, 40, 600.0, 33)));
-        assert_ne!(metrics_key(base), metrics_key(metrics(100, 0, 580.0, 32)));
+        assert_eq!(metrics_key(&base), metrics_key(&metrics(140, 40, 600.0, 33)));
+        assert_ne!(metrics_key(&base), metrics_key(&metrics(100, 0, 580.0, 32)));
         assert_ne!(
-            metrics_key(DebugEvent::LayoutBounds {
+            metrics_key(&DebugEvent::LayoutBounds {
                 source: "test-dock",
                 width: 800.0,
                 height: 600.0
             }),
-            metrics_key(DebugEvent::LayoutBounds {
+            metrics_key(&DebugEvent::LayoutBounds {
                 source: "test-row",
                 width: 800.0,
                 height: 600.0
@@ -602,6 +693,46 @@ mod tests {
         assert!(log.contains("layout.bounds source=test-dock"));
         assert!(log.contains("height=590.0"));
         assert!(!log.contains("password"));
+    }
+
+    #[test]
+    fn input_events_are_escaped_and_complete() {
+        let dir = tempdir().unwrap();
+        append_debug_event_in(
+            dir.path(),
+            DebugEvent::InputKeyDown {
+                key: "enter".into(),
+                key_char: Some("\r".into()),
+                prefer_character_input: false,
+                control: true,
+                alt: false,
+                shift: true,
+                platform: false,
+                function: false,
+            },
+        )
+        .unwrap();
+        append_debug_event_in(
+            dir.path(),
+            DebugEvent::InputReplaceText {
+                range: Some((2, 3)),
+                text: "ó".into(),
+                ime_marked: true,
+            },
+        )
+        .unwrap();
+        append_debug_event_in(
+            dir.path(),
+            DebugEvent::InputReplaceAndMark { new_text: "か".into() },
+        )
+        .unwrap();
+        let log = fs::read_to_string(dir.path().join("debug.log")).unwrap();
+        // Escaped so a control character such as the Enter's CR stays on line.
+        assert!(log.contains(r#"input.key.down key="enter" key_char=Some("\r") prefer_character_input=false ctrl=true alt=false shift=true platform=false fn=false"#));
+        assert!(log.contains(r#"input.replace_text range=2..3 text="ó" ime_marked=true"#));
+        assert!(log.contains(r#"input.replace_and_mark text="か""#));
+        // One line per event: the escaped CR must not split the key-down line.
+        assert_eq!(log.lines().count(), 3);
     }
 
     #[test]

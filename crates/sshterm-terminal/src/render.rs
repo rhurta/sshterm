@@ -675,6 +675,29 @@ impl Render for TerminalView {
                 }
             }
 
+            // IME composing text, drawn over the cursor cell until it is
+            // committed. Underlined, on the terminal background, so it reads as
+            // provisional text and stays visible while the cursor blinks.
+            if !self.ime_preedit.is_empty() {
+                if let Some(pos) = buffer.cursor_position.filter(|pos| pos.line == line) {
+                    let cells = super::ime::preedit_cells(&self.ime_preedit)
+                        .min(buffer.columns.saturating_sub(pos.column).max(1));
+                    line_row = line_row.child(
+                        div()
+                            .absolute()
+                            .left(px(pos.column as f32 * self.cell_width))
+                            .top_0()
+                            .w(px(cells as f32 * self.cell_width))
+                            .h(px(cell_height))
+                            .overflow_hidden()
+                            .bg(palette.default_bg)
+                            .text_color(palette.default_fg)
+                            .underline()
+                            .child(self.ime_preedit.clone()),
+                    );
+                }
+            }
+
             lines_view = lines_view.child(line_row);
         }
         let content = div()

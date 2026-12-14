@@ -62,7 +62,10 @@ Check each surface for Spanish text and no leftover English/placeholders:
 - [x] Scrolling produces no `terminal.buffer.change` events — known
       implementation gap, record it as blocked, not a failure.
 - [x] `clear`/screen erase produces no erase event — same gap.
-- [x] Log contains no command text, terminal content, credentials, or keys.
+- [x] Log contains no output text, terminal content, or SSH keys. With
+      `debug_logging` on it now records raw `input.key.down` /
+      `input.replace_text` / `input.replace_and_mark` events (every typed
+      character) to debug the native text input; treat debug.log as sensitive.
 - [x] Session log files (`logs/<connection>_<stamp>.log`) match the configured
       log mode.
 

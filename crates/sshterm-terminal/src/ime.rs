@@ -19,13 +19,24 @@
 //! So the handler keeps a small mirror of what the terminal itself typed
 //! (`note_typed_chars`, called from `write_bytes`). A lone character appended
 //! to the end of that mirror is the platform's own copy of the key just typed
-//! and is dropped; anything else (a dead-key follow-up that rewrites the tail,
-//! an IME composition result) is a real commit and is sent once.
+//! and is dropped; anything else (an IME composition result) is a real commit
+//! and is sent once.
+//!
+//! Dead keys (acute + o -> ó) are *not* handled here: Windows composes them in
+//! `TranslateMessage`, so the key-down that follows already carries the final
+//! character in `key_char` and goes through the ordinary text path, and the
+//! `WM_CHAR` copy that follows it is dropped like any other. The one rule is
+//! that the dead key's own key-down must not be swallowed (see
+//! `handle_key_down`), or `TranslateMessage` never runs for it.
+//!
+//! While a composition is in progress the composing text is kept in
+//! `ime_preedit` and drawn at the cursor by `render.rs`; without it the user
+//! sees nothing until the commit.
 
 use super::TerminalView;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
-    Focusable, KeyDownEvent, Pixels, Point, UTF16Selection, Window,
+    Focusable, Pixels, Point, UTF16Selection, Window,
 };
 use std::ops::Range;
 
@@ -48,14 +59,6 @@ impl TerminalView {
     pub(crate) fn note_typed_chars(&mut self, bytes: &[u8]) {
         record_typed(&mut self.ime_mirror, bytes)
     }
-
-    /// Whether the key-down is the follow-up to a dead key. GPUI routed it to
-    /// the text service because it prefers character input, so the composed
-    /// text arrives as a commit; encoding the raw key here as well would add a
-    /// second character.
-    pub(crate) fn is_ime_completion(event: &KeyDownEvent) -> bool {
-        event.prefer_character_input
-    }
 }
 
 impl EntityInputHandler for TerminalView {
@@ -70,7 +73,9 @@ impl EntityInputHandler for TerminalView {
         let start = range.start.min(len);
         let end = range.end.clamp(start, len);
         adjusted_range.replace(start..end);
-        Some(self.ime_mirror[start..end].to_string())
+        // `get` instead of indexing: a range that does not fall on a character
+        // boundary must not panic the UI thread.
+        Some(self.ime_mirror.get(start..end).unwrap_or_default().to_string())
     }
 
     fn selected_text_range(
@@ -88,8 +93,9 @@ impl EntityInputHandler for TerminalView {
         self.ime_marked.then_some(0..0)
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.ime_marked = false;
+        self.clear_preedit(cx);
     }
 
     fn replace_text_in_range(
@@ -99,8 +105,12 @@ impl EntityInputHandler for TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Read the composition state *before* clearing it: `consume_commit`
+        // needs to know whether this write ends a composition.
+        let composing = self.ime_marked;
         self.ime_marked = false;
-        self.consume_commit(range, text, cx);
+        self.clear_preedit(cx);
+        self.consume_commit(range, text, composing, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -109,12 +119,16 @@ impl EntityInputHandler for TerminalView {
         new_text: &str,
         _new_selected_range: Option<Range<usize>>,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         // Non-empty: a composition is in progress, so a following result is
         // new text. Empty: the composing text was removed and nothing is
         // committed.
         self.ime_marked = !new_text.is_empty();
+        if self.ime_preedit != new_text {
+            self.ime_preedit = new_text.to_string();
+            cx.notify();
+        }
     }
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,13 +168,26 @@ impl EntityInputHandler for TerminalView {
 
 impl TerminalView {
     /// Decide what a platform text write means for the terminal.
-    fn consume_commit(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
+    fn consume_commit(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        composing: bool,
+        cx: &mut Context<Self>,
+    ) {
         // Keep the mirror in step with the platform before judging the write.
         let len = self.ime_mirror.len();
         let start = range.as_ref().map_or(len, |r| r.start.min(len));
         let end = range.as_ref().map_or(len, |r| r.end.clamp(start, len));
-        let action = classify_commit(range.is_some(), start, end, len, text, self.ime_marked);
-        self.ime_mirror.replace_range(start..end, text);
+        let action = classify_commit(range.is_some(), start, end, len, text, composing);
+        // Only printable ASCII is mirrored (see `record_typed`): a non-ASCII
+        // character would make byte offsets differ from the UTF-16 offsets the
+        // platform uses and break `text_for_range`.
+        let mirrored: String = text
+            .chars()
+            .filter(|c| c.is_ascii_graphic() || *c == ' ')
+            .collect();
+        self.ime_mirror.replace_range(start..end, &mirrored);
         if self.ime_mirror.len() > MAX_MIRROR {
             let keep_from = self.ime_mirror.len() - MAX_MIRROR;
             self.ime_mirror.drain(..keep_from);
@@ -171,6 +198,35 @@ impl TerminalView {
             self.send_ime_commit(text, cx);
         }
     }
+}
+
+impl TerminalView {
+    /// Drop the composing text drawn at the cursor.
+    fn clear_preedit(&mut self, cx: &mut Context<Self>) {
+        if !self.ime_preedit.is_empty() {
+            self.ime_preedit.clear();
+            cx.notify();
+        }
+    }
+}
+
+/// Grid cells the composing text occupies: 2 per East Asian wide character
+/// (kana, kanji, hangul, fullwidth forms, emoji), 1 for everything else.
+pub(crate) fn preedit_cells(text: &str) -> usize {
+    text.chars()
+        .map(|c| match c {
+            '\u{1100}'..='\u{115f}'
+            | '\u{2e80}'..='\u{a4cf}'
+            | '\u{ac00}'..='\u{d7a3}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{fe30}'..='\u{fe6f}'
+            | '\u{ff00}'..='\u{ff60}'
+            | '\u{ffe0}'..='\u{ffe6}'
+            | '\u{1f300}'..='\u{1faff}'
+            | '\u{20000}'..='\u{3fffd}' => 2,
+            _ => 1,
+        })
+        .sum()
 }
 
 /// Append the ASCII part of typed bytes to the mirror, keeping it bounded.
@@ -220,7 +276,7 @@ fn classify_commit(
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_commit, record_typed, CommitAction, MAX_MIRROR};
+    use super::{classify_commit, preedit_cells, record_typed, CommitAction, MAX_MIRROR};
 
     #[test]
     fn typed_ascii_is_mirrored_without_control_bytes() {
@@ -254,7 +310,18 @@ mod tests {
         // A single character appended outside a composition is still the
         // platform's copy of the next typed key, whatever its script.
         assert_eq!(classify_commit(false, 0, 0, 0, "\u{304b}", false), CommitAction::Drop);
+        // The same character committed by an IME (one-kana word, one-hanzi
+        // word) ends a composition and must be sent.
+        assert_eq!(classify_commit(false, 0, 0, 0, "\u{304b}", true), CommitAction::Send);
         // Empty appends carry nothing to send, but are classified as non-bare.
         assert_eq!(classify_commit(false, 3, 3, 3, "", false), CommitAction::Send);
+    }
+
+    #[test]
+    fn preedit_width_counts_wide_characters_as_two_cells() {
+        assert_eq!(preedit_cells("abc"), 3);
+        assert_eq!(preedit_cells("\u{304b}\u{306a}"), 4);
+        assert_eq!(preedit_cells("a\u{6f22}"), 3);
+        assert_eq!(preedit_cells(""), 0);
     }
 }
