@@ -246,6 +246,18 @@ impl TerminalView {
             self.cursor_visible = true;
             self.scroll_to_bottom_for_input(cx);
             self.write_typed(&bytes);
+            // The platform follows a typed character with its own text write.
+            // Remember it so that write is dropped; text with no key behind it
+            // (emoji picker, IME result) is then forwarded by `ime.rs`. Only
+            // plain keys and AltGr produce that write: Ctrl/Alt/Win chords do
+            // not.
+            if let Some(text) = keystroke.key_char.as_deref() {
+                let altgr = mods.control && mods.alt && event.prefer_character_input;
+                let plain = !mods.control && !mods.alt && !mods.platform;
+                if (plain || altgr) && !text.is_empty() && text.chars().all(|c| !c.is_control()) {
+                    self.typed_copies.expect(text, std::time::Instant::now());
+                }
+            }
         }
     }
 

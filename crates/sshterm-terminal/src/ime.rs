@@ -16,11 +16,12 @@
 //! - **Focus / geometry** (`accepts_text_input`, `bounds_for_range`). These
 //!   enable the IME context and place the candidate window at the cursor.
 //!
-//! So the handler keeps a small mirror of what the terminal itself typed
-//! (`note_typed_chars`, called from `write_bytes`). A lone character appended
-//! to the end of that mirror is the platform's own copy of the key just typed
-//! and is dropped; anything else (an IME composition result) is a real commit
-//! and is sent once.
+//! So `handle_key_down` registers every character it types (`TypedCopies`),
+//! and the handler drops exactly one platform write per registered character:
+//! that is the platform's own copy of the key. Any other text reaches the
+//! handler without a key behind it (the emoji picker, an IME result, a
+//! full-width character, a touch keyboard) and is a real commit, sent once.
+//! The mirror kept by `note_typed_chars` only answers `text_for_range`.
 //!
 //! Dead keys (acute + o -> ó) are *not* handled here: Windows composes them in
 //! `TranslateMessage`, so the key-down that follows already carries the final
@@ -39,11 +40,57 @@ use gpui_kit::{
     Focusable, Pixels, Point, UTF16Selection, Window,
 };
 use sshterm_core::logger::{DebugEvent, append_debug_event, debug_logging_on};
+use std::collections::VecDeque;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 /// Upper bound for the mirrored text (only ASCII is mirrored, so UTF-16 length
 /// equals byte length).
 const MAX_MIRROR: usize = 4096;
+
+/// How long the platform's `WM_CHAR` copy of a typed key is expected to take.
+/// Generous: a copy only ever arrives within a few milliseconds, and an
+/// expectation that outlives its key can wrongly swallow a later identical
+/// insertion (the same emoji picked right after typing it).
+const COPY_WINDOW: Duration = Duration::from_millis(750);
+
+/// Characters `on_key_down` typed whose platform copy has not arrived yet.
+///
+/// Typing fast queues `key-down, key-down, copy, copy`, so this is a queue
+/// matched by content, not a single slot.
+#[derive(Default)]
+pub(crate) struct TypedCopies {
+    queue: VecDeque<(String, Instant)>,
+}
+
+impl TypedCopies {
+    /// A key-down just typed `text`; its platform copy is about to follow.
+    pub(crate) fn expect(&mut self, text: &str, now: Instant) {
+        self.expire(now);
+        self.queue.push_back((text.to_string(), now));
+        while self.queue.len() > 32 {
+            self.queue.pop_front();
+        }
+    }
+
+    /// Whether `text` is the copy of a typed key. Consumes the expectation, so
+    /// a second identical write is a real insertion.
+    pub(crate) fn take(&mut self, text: &str, now: Instant) -> bool {
+        self.expire(now);
+        match self.queue.iter().position(|(typed, _)| typed == text) {
+            Some(index) => {
+                self.queue.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        self.queue
+            .retain(|(_, at)| now.saturating_duration_since(*at) < COPY_WINDOW);
+    }
+}
 
 /// Register `view` as the focused window's text-input handler. Must be called
 /// during paint (see `Window::handle_input`).
@@ -192,7 +239,10 @@ impl TerminalView {
         let len = self.ime_mirror.len();
         let start = range.as_ref().map_or(len, |r| r.start.min(len));
         let end = range.as_ref().map_or(len, |r| r.end.clamp(start, len));
-        let action = classify_commit(range.is_some(), start, end, len, text, composing);
+        let is_typed_copy = range.is_none()
+            && !composing
+            && self.typed_copies.take(text, Instant::now());
+        let action = classify_commit(range.is_some(), composing, is_typed_copy);
         // Only printable ASCII is mirrored (see `record_typed`): a non-ASCII
         // character would make byte offsets differ from the UTF-16 offsets the
         // platform uses and break `text_for_range`.
@@ -266,21 +316,11 @@ enum CommitAction {
     Send,
 }
 
-/// Classify a platform text write. `len` is the mirror length before the
-/// write, `start..end` its (already clamped) replace range, `composing` the
-/// IME composition state. A bare single-character append is `WM_CHAR`, sent
-/// for every key: the key already reached the PTY through `on_key_down`, so it
-/// is dropped (inside a composition it is instead a committed result).
-fn classify_commit(
-    has_range: bool,
-    start: usize,
-    end: usize,
-    len: usize,
-    text: &str,
-    composing: bool,
-) -> CommitAction {
-    let bare_char = !has_range && start == len && end == len && text.chars().count() == 1;
-    if bare_char && !composing {
+/// Classify a platform text write. `is_typed_copy` says it matches a character
+/// `on_key_down` already sent; only a plain write (no range, outside a
+/// composition) can be such a copy. Everything else is new text.
+fn classify_commit(has_range: bool, composing: bool, is_typed_copy: bool) -> CommitAction {
+    if !has_range && !composing && is_typed_copy {
         CommitAction::Drop
     } else {
         CommitAction::Send
@@ -289,7 +329,11 @@ fn classify_commit(
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_commit, preedit_cells, record_typed, CommitAction, MAX_MIRROR};
+    use super::{
+        classify_commit, preedit_cells, record_typed, CommitAction, TypedCopies, COPY_WINDOW,
+        MAX_MIRROR,
+    };
+    use std::time::Instant;
 
     #[test]
     fn typed_ascii_is_mirrored_without_control_bytes() {
@@ -305,29 +349,46 @@ mod tests {
     }
 
     #[test]
-    fn bare_char_appends_are_the_platforms_copy_of_a_typed_key() {
-        // `h` typed: on_key_down sent it, then WM_CHAR appends it to the mirror.
-        // The append must not be sent a second time.
-        assert_eq!(classify_commit(false, 1, 1, 1, "h", false), CommitAction::Drop);
-        assert_eq!(classify_commit(false, 0, 0, 0, " ", false), CommitAction::Drop);
+    fn the_copy_of_a_typed_key_is_dropped_once() {
+        let now = Instant::now();
+        let mut copies = TypedCopies::default();
+        copies.expect("h", now);
+        copies.expect("h", now);
+        copies.expect("\u{f1}", now);
+        // Fast typing queues key-downs ahead of their copies; match by content.
+        assert!(copies.take("\u{f1}", now));
+        assert!(copies.take("h", now));
+        assert!(copies.take("h", now));
+        // Each expectation is used up: a third identical write is real text.
+        assert!(!copies.take("h", now));
     }
 
     #[test]
-    fn composition_and_dead_key_commits_are_sent() {
-        // A composition result (multi-character, or arriving while composing)
-        // is new text the terminal did not type.
-        assert_eq!(classify_commit(false, 2, 2, 2, "ó", true), CommitAction::Send);
-        assert_eq!(classify_commit(true, 1, 2, 2, "ó", false), CommitAction::Send);
-        // A multi-character composition result is new text.
-        assert_eq!(classify_commit(false, 0, 0, 0, "\u{304b}\u{306a}", false), CommitAction::Send);
-        // A single character appended outside a composition is still the
-        // platform's copy of the next typed key, whatever its script.
-        assert_eq!(classify_commit(false, 0, 0, 0, "\u{304b}", false), CommitAction::Drop);
-        // The same character committed by an IME (one-kana word, one-hanzi
-        // word) ends a composition and must be sent.
-        assert_eq!(classify_commit(false, 0, 0, 0, "\u{304b}", true), CommitAction::Send);
-        // Empty appends carry nothing to send, but are classified as non-bare.
-        assert_eq!(classify_commit(false, 3, 3, 3, "", false), CommitAction::Send);
+    fn text_nobody_typed_is_a_real_commit() {
+        // The emoji picker writes one character with no key behind it. The
+        // old "lone character is a copy" rule dropped every such emoji.
+        let now = Instant::now();
+        let mut copies = TypedCopies::default();
+        copies.expect("a", now);
+        assert!(!copies.take("\u{1f602}", now));
+        assert_eq!(classify_commit(false, false, false), CommitAction::Send);
+    }
+
+    #[test]
+    fn a_stale_expectation_does_not_swallow_a_later_insertion() {
+        let now = Instant::now();
+        let mut copies = TypedCopies::default();
+        copies.expect("\u{1f602}", now);
+        assert!(!copies.take("\u{1f602}", now + COPY_WINDOW * 2));
+    }
+
+    #[test]
+    fn composition_and_ranged_writes_are_always_sent() {
+        // An IME result, even a single character equal to a typed one, and a
+        // write that carries a replace range are new text.
+        assert_eq!(classify_commit(false, true, true), CommitAction::Send);
+        assert_eq!(classify_commit(true, false, true), CommitAction::Send);
+        assert_eq!(classify_commit(false, false, true), CommitAction::Drop);
     }
 
     #[test]

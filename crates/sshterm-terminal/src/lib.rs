@@ -183,6 +183,8 @@ pub struct TerminalView {
     /// ASCII text the terminal itself typed, mirrored for the platform's text
     /// input so a bare `WM_CHAR` copy of a key is not sent twice.
     ime_mirror: String,
+    /// Characters typed by `on_key_down` whose platform copy is still due.
+    typed_copies: ime::TypedCopies,
     /// Where Ctrl + this frame's left press landed, for Ctrl+click links on
     /// selectable text (see `report_mouse_up`).
     ctrl_click_position: Option<gpui_kit::Point<gpui_kit::Pixels>>,
@@ -471,6 +473,7 @@ impl TerminalView {
             ime_marked: false,
             ime_preedit: String::new(),
             ime_mirror: String::new(),
+            typed_copies: ime::TypedCopies::default(),
             ctrl_click_position: None,
             context_link: None,
             highlight: HashMap::new(),
