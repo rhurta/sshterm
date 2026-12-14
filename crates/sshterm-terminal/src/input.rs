@@ -12,6 +12,28 @@ use gpui_kit::{
     ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window,
 };
+use sshterm_core::logger::{DebugEvent, append_debug_event, debug_logging_on};
+
+/// Record a key-down while native text input diagnostics are enabled. The
+/// strings are escaped by `Debug`, so control characters cannot break a line.
+/// Checked before cloning so the hot path is a single atomic load when off.
+fn log_key_down(event: &KeyDownEvent) {
+    if !debug_logging_on() {
+        return;
+    }
+    let keystroke = &event.keystroke;
+    let mods = &keystroke.modifiers;
+    let _ = append_debug_event(DebugEvent::InputKeyDown {
+        key: keystroke.key.clone(),
+        key_char: keystroke.key_char.clone(),
+        prefer_character_input: event.prefer_character_input,
+        control: mods.control,
+        alt: mods.alt,
+        shift: mods.shift,
+        platform: mods.platform,
+        function: mods.function,
+    });
+}
 
 /// A Windows dead key (acute, grave, circumflex, diaeresis, tilde...).
 ///
@@ -73,6 +95,7 @@ impl TerminalView {
     ) {
         let keystroke = &event.keystroke;
         let mods = &keystroke.modifiers;
+        log_key_down(event);
         if self.search_open {
             if keystroke.key == "escape" {
                 self.close_search(window, cx);

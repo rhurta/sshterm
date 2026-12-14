@@ -38,6 +38,7 @@ use gpui_kit::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
     Focusable, Pixels, Point, UTF16Selection, Window,
 };
+use sshterm_core::logger::{DebugEvent, append_debug_event, debug_logging_on};
 use std::ops::Range;
 
 /// Upper bound for the mirrored text (only ASCII is mirrored, so UTF-16 length
@@ -108,6 +109,13 @@ impl EntityInputHandler for TerminalView {
         // Read the composition state *before* clearing it: `consume_commit`
         // needs to know whether this write ends a composition.
         let composing = self.ime_marked;
+        if debug_logging_on() {
+            let _ = append_debug_event(DebugEvent::InputReplaceText {
+                range: range.clone().map(|r| (r.start, r.end)),
+                text: text.to_string(),
+                ime_marked: composing,
+            });
+        }
         self.ime_marked = false;
         self.clear_preedit(cx);
         self.consume_commit(range, text, composing, cx);
@@ -124,6 +132,11 @@ impl EntityInputHandler for TerminalView {
         // Non-empty: a composition is in progress, so a following result is
         // new text. Empty: the composing text was removed and nothing is
         // committed.
+        if debug_logging_on() {
+            let _ = append_debug_event(DebugEvent::InputReplaceAndMark {
+                new_text: new_text.to_string(),
+            });
+        }
         self.ime_marked = !new_text.is_empty();
         if self.ime_preedit != new_text {
             self.ime_preedit = new_text.to_string();

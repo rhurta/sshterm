@@ -101,46 +101,26 @@ const TEXT_STYLE: Flags = Flags::BOLD
     .union(Flags::ALL_UNDERLINES)
     .union(Flags::STRIKEOUT);
 
-/// Characters that extend the preceding grapheme cluster: combining marks,
-/// variation selectors and the zero-width joiner. Used to fold a cell into the
-/// previous run so its shaped text keeps the cluster together.
-fn is_continuation_mark(c: char) -> bool {
+/// Characters drawn from a symbol or emoji font. Their glyph advance is
+/// unrelated to the terminal cell width, so each one gets a run of its own
+/// (text after it cannot drift off the grid) and its glyph may overhang the
+/// cell instead of being clipped.
+fn is_emoji_like(c: char) -> bool {
     matches!(c,
-        '\u{0300}'..='\u{036f}'   // combining diacritical marks
-        | '\u{0483}'..='\u{0489}' // Cyrillic combining marks
-        | '\u{0591}'..='\u{05c7}' // Hebrew points
-        | '\u{0610}'..='\u{061a}'
-        | '\u{064b}'..='\u{065f}' // Arabic marks
-        | '\u{0e31}' | '\u{0e34}'..='\u{0e3a}' | '\u{0e47}'..='\u{0e4e}' // Thai
-        | '\u{1ab0}'..='\u{1aff}' // combining extended
-        | '\u{1dc0}'..='\u{1dff}'
-        | '\u{20d0}'..='\u{20ff}' // combining marks for symbols
-        | '\u{fe00}'..='\u{fe0f}' // variation selectors
-        | '\u{fe20}'..='\u{fe2f}' // combining half marks
-        | '\u{e0100}'..='\u{e01ef}' // variation selector supplement
-        | '\u{200d}'              // zero-width joiner
+        '\u{1f000}'..='\u{1faff}' // emoji, pictographs, flags
+        | '\u{2600}'..='\u{27bf}' // misc symbols & dingbats
+        | '\u{2b00}'..='\u{2bff}' // misc symbols and arrows
+        | '\u{e000}'..='\u{f8ff}' // private use: icon fonts, powerline
     )
 }
 
-/// Number of grid cells a run's text spans. An emoji cluster stored in a
-/// single cell — one that ends in a variation selector such as U+FE0F, or uses
-/// an emoji joiner sequence — renders as one double-width glyph, so it must be
-/// laid out on two cells or the glyph is clipped to one column.
-fn span_cells(text: &str, stored: usize) -> usize {
-    if stored >= 2 {
-        return stored;
-    }
-    let is_emoji_wide = text.chars().any(|c| c == '\u{fe0f}')
-        || (text.chars().count() > 1 && text.contains('\u{200d}'))
-        || text.chars().next().is_some_and(|c| {
-            matches!(c,
-                '\u{1f000}'..='\u{1faff}' // emoji & pictograph blocks (supplement, symbols, etc.)
-                | '\u{2600}'..='\u{27bf}' // misc symbols & dingbats
-                | '\u{2b00}'..='\u{2bff}'
-                | '\u{1f1e6}'..='\u{1f1ff}' // regional indicators (flags)
-            )
-        });
-    if is_emoji_wide { 2 } else { stored }
+/// A zero-width joiner stored on the cell means the next cell belongs to the
+/// same emoji sequence (`<emoji> ZWJ <emoji>`). The remote program counts each
+/// code point separately, so the grid keeps one cell per component; the cells
+/// are folded into one run only so the shaper can draw the joined glyph.
+fn ends_with_zwj(cell: &alacritty_terminal::term::cell::Cell) -> bool {
+    cell.zerowidth()
+        .is_some_and(|extra| extra.last() == Some(&'\u{200d}'))
 }
 
 /// Mutable row-construction buffer. Finished text is converted to SharedString
@@ -154,6 +134,8 @@ struct CellRenderBuilder {
     bg: Rgba,
     is_cursor: bool,
     style: Flags,
+    /// Holds a wide or emoji cluster: no other cell is appended to this run.
+    isolated: bool,
 }
 
 impl From<CellRenderBuilder> for super::CellRender {
@@ -236,27 +218,32 @@ impl TerminalView {
             let mut active_spans = std::collections::BinaryHeap::<(usize, usize)>::new();
             let mut char_idx = 0usize;
             let mut runs: Vec<CellRenderBuilder> = Vec::new();
-            // A column can join the previous cell (a combining mark or variation
-            // selector is stored in `cell.zerowidth()` of the cell it follows;
-            // alacritty never makes a separate spacer cell for them). Folding
-            // the continuation into the previous run keeps the whole grapheme
-            // in one shaped run, so the shaper composes it instead of drawing
-            // the base alone. A cell that starts a ZWJ continuation of an
-            // emoji (`<emoji> ZWJ <emoji>`) also joins the run, so the joined
-            // emoji is not taken apart into its separate glyphs.
-            let mut cluster_open = false;
+            // The grid keeps one cell per code point, exactly as the remote
+            // program counts them, so the runs mirror the grid. The one
+            // exception is an emoji joined by a zero-width joiner: the cell
+            // after a ZWJ is folded into the previous run so the shaper can
+            // draw the joined glyph, while the grid still reserves its column.
+            let mut pending_zwj = false;
             for col_idx in 0..cols {
                 let cell = &grid_ref[grid_line][Column(col_idx)];
+                // A wide character is a WIDE_CHAR cell followed by its spacer.
+                // Anything else is drawn as the single cell it is, so an
+                // erase that split a pair cannot leave a hole or an overlap.
+                let wide = cell.flags.contains(Flags::WIDE_CHAR)
+                    && col_idx + 1 < cols
+                    && grid_ref[grid_line][Column(col_idx + 1)]
+                        .flags
+                        .contains(Flags::WIDE_CHAR_SPACER);
                 // The right half of a wide character: covered by that character's run.
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                    && col_idx > 0
+                    && grid_ref[grid_line][Column(col_idx - 1)]
+                        .flags
+                        .contains(Flags::WIDE_CHAR)
+                {
                     continue;
                 }
-                let joins_previous = cluster_open
-                    && cell.c != ' '
-                    && cell
-                        .zerowidth()
-                        .is_some_and(|extra| extra.iter().any(|c| is_continuation_mark(*c)));
-                if joins_previous {
+                if pending_zwj && cell.c != ' ' {
                     if let Some(run) = runs.last_mut() {
                         run.text.push(cell.c);
                         let mut chars = 1;
@@ -265,12 +252,13 @@ impl TerminalView {
                             chars += extra.len();
                         }
                         char_idx += chars;
-                        run.cells += 1;
+                        run.cells += if wide { 2 } else { 1 };
                         run.chars += chars;
+                        pending_zwj = ends_with_zwj(cell);
                         continue;
                     }
                 }
-                let wide = cell.flags.contains(Flags::WIDE_CHAR);
+
                 let (mut fg, mut bg) = palette.fg_bg(cell, bold_is_bright);
                 let is_cursor = cursor.point.line == grid_line
                     && cursor.point.column == Column(col_idx)
@@ -323,10 +311,17 @@ impl TerminalView {
                     });
                 }
 
-                // Extend the current run when the style matches; wide characters
-                // always get a run of their own, exactly two cells wide.
+                // Extend the current run when the style matches; wide and emoji
+                // cells always get a run of their own, exactly as many cells
+                // wide as the grid says.
+                let isolated = wide
+                    || is_emoji_like(cell.c)
+                    || cell
+                        .zerowidth()
+                        .is_some_and(|extra| extra.contains(&'\u{fe0f}'));
                 let extends = runs.last().is_some_and(|run| {
-                    !wide
+                    !isolated
+                        && !run.isolated
                         && run.cells == run.chars
                         && run.fg == fg
                         && run.bg == bg
@@ -343,6 +338,7 @@ impl TerminalView {
                         bg,
                         is_cursor,
                         style,
+                        isolated,
                     });
                 }
                 let run = runs.last_mut().expect("a run was just ensured");
@@ -352,14 +348,11 @@ impl TerminalView {
                     run.text.extend(extra.iter());
                     chars += extra.len();
                 }
-                // A wide cluster stored in one cell (an emoji that ends in a
-                // variation selector measures width 1 in alacritty) is still
-                // laid out two cells wide, so its glyph is not clipped.
-                let span = span_cells(&run.text, if wide { 2 } else { 1 });
                 char_idx += chars;
-                run.cells += span;
+                // Exactly the grid's width: 2 for a wide character, else 1.
+                run.cells += if wide { 2 } else { 1 };
                 run.chars += chars;
-                cluster_open = true;
+                pending_zwj = ends_with_zwj(cell);
             }
             segments.push(runs.into_iter().map(Into::into).collect());
         }
@@ -607,15 +600,17 @@ impl Render for TerminalView {
                 } else {
                     (seg.fg, seg.bg)
                 };
+                // Emoji and symbol glyphs are wider than the cell they sit in.
+                // Clipping them cuts the glyph off, so they overhang instead;
+                // ordinary text is still clipped to its own cells.
+                let overhang = seg.text.chars().any(is_emoji_like);
                 div()
                     .absolute()
                     .top_0()
                     .left(px(seg.column as f32 * self.cell_width))
                     .w(px(seg.cells as f32 * self.cell_width))
                     .h(px(cell_height))
-                    // Each run owns an exact terminal-cell interval. Clip fallback
-                    // glyph overhang here so it cannot paint over the next run.
-                    .overflow_hidden()
+                    .when(!overhang, |this| this.overflow_hidden())
                     .when(
                         seg.style.contains(Flags::BOLD) && self.settings.bold_text.bold_font(),
                         |this| this.font_weight(FontWeight::BOLD),
@@ -1316,17 +1311,68 @@ mod tests {
         assert_eq!(prefix.len(), 8);
     }
 
+    fn snapshot_of(input: &str, columns: usize) -> BufferSnapshot {
+        let (tx, _rx) = mpsc::unbounded();
+        let mut term = Term::new(
+            Config::default(),
+            &SimpleDimensions::new(columns, DEFAULT_ROWS),
+            TerminalEventProxy { tx },
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, input.as_bytes());
+        TerminalView::buffer_segments_for_term(
+            &term,
+            ThemeChoice::HamiMelonDark,
+            false,
+            0.0,
+            0,
+            1,
+            None,
+            &std::collections::HashMap::new(),
+            None,
+        )
+    }
+
     #[test]
-    fn emoji_with_a_variation_selector_takes_two_cells() {
-        // U+1F642 (slightly smiling) is followed by U+FE0F, so alacritty
-        // stores it in a single cell even though it draws as a wide emoji.
-        assert_eq!(span_cells("\u{1f642}\u{fe0f}", 1), 2);
-        // A joined emoji cluster stays in a single run and gets two cells.
-        assert_eq!(span_cells("\u{1f9d1}\u{200d}\u{1f4bb}", 1), 2);
-        // Plain ASCII and lone combining marks keep the cell's own width.
-        assert_eq!(span_cells("a", 1), 1);
-        assert_eq!(span_cells("a\u{0301}", 1), 1);
-        assert_eq!(span_cells("月", 2), 2);
+    fn emoji_presentation_symbols_keep_the_grid_width_in_their_own_run() {
+        // A heart with VS16 is one cell for alacritty and for the remote
+        // program. It is drawn in that one cell (overhanging, not widened), in
+        // its own run, so the text after it stays on its column.
+        let snapshot = snapshot_of("a\u{2764}\u{fe0f}b", 16);
+        let runs: Vec<(usize, usize)> = snapshot.segments_by_line[0]
+            .iter()
+            .take(3)
+            .map(|run| (run.column, run.cells))
+            .collect();
+        assert_eq!(runs, vec![(0, 1), (1, 1), (2, 1)]);
+        let heart = &snapshot.segments_by_line[0][1];
+        assert!(heart.text.contains('\u{fe0f}'), "{:?}", heart.text);
+    }
+
+    #[test]
+    fn zwj_sequences_fold_into_one_run_but_keep_every_grid_cell() {
+        // man shrugging = shrug + ZWJ + male sign + VS16. The remote counts
+        // 2 + 0 + 1 + 0 = 3 cells, and the glyph is drawn as one run.
+        let snapshot = snapshot_of("\u{1f937}\u{200d}\u{2642}\u{fe0f}x", 16);
+        let runs = &snapshot.segments_by_line[0];
+        assert_eq!(runs[0].column, 0);
+        assert_eq!(runs[0].cells, 3);
+        assert_eq!(runs[0].text.as_str(), "\u{1f937}\u{200d}\u{2642}\u{fe0f}");
+        assert_eq!(runs[1].column, 3);
+        assert!(runs[1].text.starts_with('x'), "{:?}", runs[1].text);
+    }
+
+    #[test]
+    fn a_combining_mark_stays_with_its_own_cell() {
+        // The accent belongs to the `e` it follows, not to the cell before.
+        let snapshot = snapshot_of("ab e\u{301}", 16);
+        let runs = &snapshot.segments_by_line[0];
+        let accent = runs
+            .iter()
+            .find(|run| run.text.contains('\u{301}'))
+            .expect("run with the accent");
+        assert!(accent.text.contains("e\u{301}"), "{:?}", accent.text);
+        assert_eq!(accent.column + accent.cells, 4);
     }
 
     #[test]
