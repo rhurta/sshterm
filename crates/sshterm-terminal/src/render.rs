@@ -114,6 +114,43 @@ fn is_emoji_like(c: char) -> bool {
     )
 }
 
+/// Scale of an emoji drawn inside a single cell. Emoji fonts advance about two
+/// terminal cells per glyph, so half size fits one cell.
+const NARROW_EMOJI_SCALE: f32 = 0.5;
+
+/// Whether a one-cell emoji must be drawn reduced to fit its cell.
+///
+/// The remote program counts an emoji with a variation selector (`\u{26f1}\u{fe0f}`,
+/// `\u{2764}\u{fe0f}`) as one cell, but the emoji font draws it about two cells
+/// wide. If the cell to its right is blank the glyph may overhang into it;
+/// if that cell holds text, or the emoji sits in the last column, it would
+/// cover the neighbour (or be cut by the view edge), so it is reduced instead.
+fn shrinks_into_cell(
+    seg: &super::CellRender,
+    next: Option<&super::CellRender>,
+    columns: usize,
+) -> bool {
+    if seg.cells != 1 {
+        return false;
+    }
+    let emoji_presentation = seg.text.contains('\u{fe0f}')
+        || seg
+            .text
+            .chars()
+            .next()
+            .is_some_and(|c| ('\u{1f000}'..='\u{1faff}').contains(&c));
+    if !emoji_presentation {
+        return false;
+    }
+    if seg.column + seg.cells >= columns {
+        return true;
+    }
+    next.is_some_and(|next| {
+        next.column == seg.column + seg.cells
+            && next.text.chars().next().is_some_and(|c| c != ' ')
+    })
+}
+
 /// A zero-width joiner stored on the cell means the next cell belongs to the
 /// same emoji sequence (`<emoji> ZWJ <emoji>`). The remote program counts each
 /// code point separately, so the grid keeps one cell per component; the cells
@@ -594,7 +631,12 @@ impl Render for TerminalView {
 
             // Each run is placed at its column with its exact width, so the text
             // stays on the cell grid that selection, cursor and mouse use.
-            line_row = line_row.children(segments.into_iter().map(|seg| {
+            let shrink: Vec<bool> = segments
+                .iter()
+                .enumerate()
+                .map(|(i, seg)| shrinks_into_cell(seg, segments.get(i + 1), buffer.columns))
+                .collect();
+            line_row = line_row.children(segments.into_iter().zip(shrink).map(|(seg, shrink)| {
                 let (fg, bg) = if seg.is_cursor && block_cursor && self.cursor_visible {
                     (palette.cursor_color(), palette.cursor_bg())
                 } else {
@@ -611,6 +653,9 @@ impl Render for TerminalView {
                     .w(px(seg.cells as f32 * self.cell_width))
                     .h(px(cell_height))
                     .when(!overhang, |this| this.overflow_hidden())
+                    .when(shrink, |this| {
+                        this.text_size(px(self.font_size * NARROW_EMOJI_SCALE))
+                    })
                     .when(
                         seg.style.contains(Flags::BOLD) && self.settings.bold_text.bold_font(),
                         |this| this.font_weight(FontWeight::BOLD),
@@ -1745,5 +1790,41 @@ mod tests {
             range_segment_count,
             range_start
         );
+    }
+
+    #[test]
+    fn a_one_cell_emoji_shrinks_only_when_it_would_cover_a_neighbour() {
+        let columns = 16;
+        let shrinks = |input: &str| {
+            let snapshot = snapshot_of(input, columns);
+            let runs = &snapshot.segments_by_line[0];
+            let emoji = runs
+                .iter()
+                .position(|run| run.text.contains('\u{fe0f}'))
+                .expect("a run with the emoji");
+            shrinks_into_cell(&runs[emoji], runs.get(emoji + 1), columns)
+        };
+        // Text right after it: drawn reduced so it cannot cover that text.
+        assert!(shrinks("a\u{26f1}\u{fe0f}b"));
+        // Another emoji right after it.
+        assert!(shrinks("\u{26f1}\u{fe0f}\u{1f357}"));
+        // Blank cell after it: the glyph may overhang into the blank.
+        assert!(!shrinks("a\u{26f1}\u{fe0f} b"));
+        // Nothing after it.
+        assert!(!shrinks("a\u{26f1}\u{fe0f}"));
+    }
+
+    #[test]
+    fn an_emoji_in_the_last_column_is_reduced_and_text_symbols_never_are() {
+        let snapshot = snapshot_of("ab\u{26f1}\u{fe0f}", 3);
+        let runs = &snapshot.segments_by_line[0];
+        let emoji = runs.last().expect("emoji run");
+        assert!(shrinks_into_cell(emoji, None, 3));
+
+        // A text-style symbol is as wide as its cell: it is never reduced.
+        let snapshot = snapshot_of("a\u{2713}b", 16);
+        let runs = &snapshot.segments_by_line[0];
+        let check = runs.iter().position(|r| r.text.contains('\u{2713}')).unwrap();
+        assert!(!shrinks_into_cell(&runs[check], runs.get(check + 1), 16));
     }
 }
