@@ -870,6 +870,11 @@ impl TerminalView {
         self.io = Some(io);
     }
 
+    /// The error line currently shown above the terminal content, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// Show (or clear) an error line above the terminal content, e.g. the
     /// ssh failure text after a session dies.
     pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {

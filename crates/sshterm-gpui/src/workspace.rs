@@ -1527,10 +1527,12 @@ impl Workspace {
                             rt.clone(),
                             remote_session,
                         ));
+                        let write_errors = Arc::clone(&io);
                         panel.update(cx, |panel, cx| {
                             panel.set_session(id, io, cx);
                         });
                         pump(view.downgrade(), session_rx, sink, &rt, cx);
+                        write_errors.watch_write_errors(view.downgrade(), cx);
                     }
                     Err(message) => {
                         panel.update(cx, |panel, cx| panel.set_error(message, cx));

@@ -19,7 +19,46 @@ pub struct SessionIo {
     log_queue: Arc<Mutex<ScreenLogQueue>>,
     log_notify: Arc<Notify>,
     write_tx: tokio_mpsc::UnboundedSender<SessionOutput>,
+    /// Write failures for `watch_write_errors`, taken once by the view wiring.
+    notice_rx: Mutex<Option<futures::channel::mpsc::UnboundedReceiver<WriteNotice>>>,
     remote_session: bool,
+}
+
+/// What the input writer tells the user about the health of the connection.
+enum WriteNotice {
+    Show(String),
+    Clear,
+}
+
+/// Error codes meaning the session no longer exists, so no later write can
+/// succeed. Anything else (an OS write error) may be momentary.
+fn is_session_gone(code: &str) -> bool {
+    matches!(code, "session_not_found" | "session_closed")
+}
+
+/// Turns write results into at most one visible notice per failure streak:
+/// typed input that is silently discarded is the worst outcome for a terminal.
+#[derive(Default)]
+struct WriteHealth {
+    reported: bool,
+}
+
+impl WriteHealth {
+    fn on_failure(&mut self, code: &str) -> Option<WriteNotice> {
+        if self.reported {
+            return None;
+        }
+        self.reported = true;
+        Some(WriteNotice::Show(if is_session_gone(code) {
+            "sshterm: the session is closed; typed input is not being sent".to_string()
+        } else {
+            format!("sshterm: typed input could not be sent ({code}); some text was lost")
+        }))
+    }
+
+    fn on_success(&mut self) -> Option<WriteNotice> {
+        std::mem::take(&mut self.reported).then_some(WriteNotice::Clear)
+    }
 }
 
 enum SessionOutput {
@@ -102,8 +141,10 @@ impl SessionIo {
         let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel();
         let writer_sessions = Arc::clone(&sessions);
         let writer_id = id.clone();
+        let (notice_tx, notice_rx) = futures::channel::mpsc::unbounded();
         rt.spawn(async move {
             let mut pending = None;
+            let mut health = WriteHealth::default();
             loop {
                 let message = match pending.take() {
                     Some(message) => Some(message),
@@ -114,14 +155,26 @@ impl SessionIo {
                     SessionOutput::Write(bytes) => {
                         // Preserve FIFO ordering and split large pastes without
                         // allowing independent Tokio tasks to reorder chunks.
-                        let mut failed = false;
+                        let mut gone = false;
                         for chunk in bytes.chunks(8 * 1024) {
-                            if writer_sessions.write(&writer_id, chunk).await.is_err() {
-                                failed = true;
-                                break;
+                            match writer_sessions.write(&writer_id, chunk).await {
+                                Ok(()) => {
+                                    if let Some(notice) = health.on_success() {
+                                        let _ = notice_tx.unbounded_send(notice);
+                                    }
+                                }
+                                Err(code) => {
+                                    if let Some(notice) = health.on_failure(&code) {
+                                        let _ = notice_tx.unbounded_send(notice);
+                                    }
+                                    gone = is_session_gone(&code);
+                                    // The rest of this message follows the lost
+                                    // chunk; sending it would deliver garbled input.
+                                    break;
+                                }
                             }
                         }
-                        if failed {
+                        if gone {
                             // The session is gone; stop draining queued input
                             // rather than repeatedly issuing doomed writes.
                             break;
@@ -139,8 +192,15 @@ impl SessionIo {
                                 }
                             }
                         }
-                        if writer_sessions.resize(&writer_id, size.num_cols, size.num_lines).await.is_err() {
-                            break;
+                        if let Err(code) = writer_sessions
+                            .resize(&writer_id, size.num_cols, size.num_lines)
+                            .await
+                        {
+                            // A failed resize must not stop typing: only a
+                            // vanished session ends the writer.
+                            if is_session_gone(&code) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -177,8 +237,47 @@ impl SessionIo {
             log_queue,
             log_notify,
             write_tx,
+            notice_rx: Mutex::new(Some(notice_rx)),
             remote_session,
         }
+    }
+
+    /// Show input-write failures on `view` (and clear the message once input
+    /// flows again). Call once, after the view is wired to the session.
+    pub fn watch_write_errors(&self, view: WeakEntity<TerminalView>, cx: &mut App) {
+        let Some(mut notices) = self
+            .notice_rx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        else {
+            return;
+        };
+        cx.spawn(async move |cx| {
+            // The notice this task put on screen, so it never replaces or
+            // clears a different message (e.g. the ssh failure text).
+            let mut ours: Option<String> = None;
+            while let Some(notice) = notices.next().await {
+                let updated = view.update(cx, |view, cx| match notice {
+                    WriteNotice::Show(message) => {
+                        if view.error().is_none() || view.error() == ours.as_deref() {
+                            view.set_error(Some(message.clone()), cx);
+                            ours = Some(message);
+                        }
+                    }
+                    WriteNotice::Clear => {
+                        if ours.is_some() && view.error() == ours.as_deref() {
+                            view.set_error(None, cx);
+                        }
+                        ours = None;
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn finish_log(&self, text: &str) {
@@ -330,5 +429,47 @@ mod screen_log_queue_tests {
 
         queue.push_text("after finish".into());
         assert!(queue.pop().is_none());
+    }
+}
+
+#[cfg(test)]
+mod write_health_tests {
+    use super::{is_session_gone, WriteHealth, WriteNotice};
+
+    fn shown(notice: Option<WriteNotice>) -> String {
+        match notice {
+            Some(WriteNotice::Show(message)) => message,
+            _ => panic!("expected a visible notice"),
+        }
+    }
+
+    #[test]
+    fn only_a_vanished_session_is_permanent() {
+        assert!(is_session_gone("session_not_found"));
+        assert!(is_session_gone("session_closed"));
+        assert!(!is_session_gone("pty_write"));
+    }
+
+    #[test]
+    fn a_failure_streak_is_reported_once_and_cleared_on_recovery() {
+        let mut health = WriteHealth::default();
+        assert!(health.on_success().is_none(), "nothing to clear yet");
+
+        let first = shown(health.on_failure("pty_write"));
+        assert!(first.contains("pty_write"), "{first}");
+        assert!(health.on_failure("pty_write").is_none(), "no repeat while failing");
+
+        assert!(matches!(health.on_success(), Some(WriteNotice::Clear)));
+        assert!(health.on_success().is_none(), "cleared only once");
+
+        // A new streak is reported again.
+        assert!(health.on_failure("pty_write").is_some());
+    }
+
+    #[test]
+    fn a_closed_session_gets_its_own_message() {
+        let mut health = WriteHealth::default();
+        let message = shown(health.on_failure("session_closed"));
+        assert!(message.contains("closed"), "{message}");
     }
 }
