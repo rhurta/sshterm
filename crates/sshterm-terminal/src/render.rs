@@ -8,7 +8,7 @@ use crate::settings::ScrollbarVisibility;
 use crate::theme::ThemeChoice;
 use alacritty_terminal::{
     grid::Dimensions,
-    index::{Column, Line},
+    index::{Column, Direction, Line},
     term::Term,
     term::cell::{Flags, Hyperlink},
     vte::ansi,
@@ -21,7 +21,6 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::Focusable;
 use gpui_kit::{
     Bounds, Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Rgba,
