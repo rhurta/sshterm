@@ -97,14 +97,18 @@ impl TerminalView {
         let mods = &keystroke.modifiers;
         log_key_down(event);
         if self.search_open {
-            if keystroke.key == "escape" {
-                self.close_search(window, cx);
+            let search_focus = self.search_input.read(cx).focus_handle(cx);
+            if search_focus.is_focused(window) {
+                if keystroke.key == "escape" {
+                    self.close_search(window, cx);
+                }
+                // The search Input owns editing and Enter navigation. Stop its
+                // bubbled events here so query text never reaches the PTY.
+                cx.stop_propagation();
+                return;
             }
-            // The search Input handles text editing and Enter navigation itself.
-            // Never let bubbled key events reach the terminal encoder while the
-            // search overlay is open (otherwise the query is also sent remotely).
-            cx.stop_propagation();
-            return;
+            // Search may remain visible while the user works in the terminal.
+            // In that case, let the terminal receive its normal keyboard input.
         }
         // A Windows dead key is not text yet: it only arms the accent for the
         // next key. Do NOT stop propagation here. GPUI's message loop skips
@@ -138,8 +142,13 @@ impl TerminalView {
         {
             self.search_open = true;
             let focus = self.search_input.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
             cx.notify();
+            // The search input is conditionally rendered. Defer focus until
+            // this update completes so its focus handle is attached in the
+            // frame before keyboard input is routed to it.
+            window.defer(cx, move |window, cx| {
+                window.focus(&focus, cx);
+            });
             cx.stop_propagation();
             return;
         }
