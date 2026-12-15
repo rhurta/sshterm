@@ -138,6 +138,7 @@ impl TerminalView {
         if mods.control
             && !mods.shift
             && !mods.alt
+            && !self.cached_mode().contains(TermMode::ALT_SCREEN)
             && keystroke.key.eq_ignore_ascii_case("f")
         {
             self.search_open = true;
