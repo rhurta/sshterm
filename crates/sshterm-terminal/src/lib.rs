@@ -102,6 +102,7 @@ pub struct TerminalView {
     _focus_out_subscription: Subscription,
     search_open: bool,
     search_query: String,
+    search_regex_mode: bool,
     search_regex: Option<RegexSearch>,
     search_match: Option<std::ops::RangeInclusive<AlacPoint>>,
     search_origin: Option<AlacPoint>,
@@ -423,6 +424,7 @@ impl TerminalView {
             _focus_out_subscription: focus_out_subscription,
             search_open: false,
             search_query: String::new(),
+            search_regex_mode: false,
             search_regex: None,
             search_match: None,
             search_origin: None,
@@ -1108,7 +1110,14 @@ impl TerminalView {
             cx.notify();
             return;
         }
-        match RegexSearch::new(&self.search_query) {
+        // Literal matching is the safe, unsurprising default. Regex mode is
+        // explicitly opt-in from the search overlay.
+        let pattern = if self.search_regex_mode {
+            self.search_query.clone()
+        } else {
+            regex::escape(&self.search_query)
+        };
+        match RegexSearch::new(&pattern) {
             Ok(regex) => {
                 self.search_regex = Some(regex);
                 self.find_search_match(Direction::Right, cx);
@@ -1119,6 +1128,12 @@ impl TerminalView {
                 cx.notify();
             }
         }
+    }
+
+    /// Switch between literal and regular-expression matching and rerun the query.
+    pub(crate) fn toggle_search_regex_mode(&mut self, cx: &mut Context<Self>) {
+        self.search_regex_mode = !self.search_regex_mode;
+        self.set_search_query(self.search_query.clone(), cx);
     }
 
     /// Find the next or previous match, wrapping through the retained scrollback.
