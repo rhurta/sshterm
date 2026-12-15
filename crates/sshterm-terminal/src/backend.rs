@@ -583,7 +583,7 @@ impl ModifyOtherKeysParser {
                 ModifyOtherKeysState::StringEscape => match byte {
                     b'\\' => ModifyOtherKeysState::Ground,
                     0x1b => ModifyOtherKeysState::StringEscape,
-                    _ => ModifyOtherKeysState::Ground,
+                    _ => ModifyOtherKeysState::String,
                 },
                 ModifyOtherKeysState::Csi(mut params) => {
                     if byte == 0x1b {
