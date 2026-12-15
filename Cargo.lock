@@ -8046,6 +8046,7 @@ dependencies = [
  "alacritty_terminal",
  "futures",
  "gpui-kit",
+ "regex",
  "serde",
  "sshterm-core",
  "url",
