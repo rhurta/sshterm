@@ -14,6 +14,12 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.18"
 rust-i18n = "4.2"
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [target.'cfg(windows)'.dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"

@@ -890,6 +890,17 @@ impl Workspace {
             .and_then(|panel| panel.read(cx).session_id().map(str::to_string))
     }
 
+    /// Open scrollback search in the last active terminal pane.
+    pub fn find_in_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locking || self.lock_screen.is_some() {
+            return;
+        }
+        let Some(panel) = self.active_panel.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        panel.update(cx, |panel, cx| panel.open_search(window, cx));
+    }
+
     pub fn set_active_panel(&mut self, panel: WeakEntity<TerminalPanel>, cx: &mut Context<Self>) {
         self.apply_active(Some(panel), cx);
     }
@@ -2138,6 +2149,7 @@ impl Render for Workspace {
         let tunnel_vault = Arc::clone(&self.vault);
         let tunnel_manager = Arc::clone(&self.tunnels);
         let settings_workspace = cx.entity().downgrade();
+        let find_workspace = cx.entity().downgrade();
         let settings_button = Button::new("settings")
             .ghost()
             .small()
@@ -2212,6 +2224,21 @@ impl Render for Workspace {
                             .items_center()
                             .gap_1()
                             .px_2()
+                            .when(!self.locking && self.lock_screen.is_none(), |this| {
+                                this.child(
+                                    Button::new("title-find")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::Search)
+                                        .label(i18n::tr("terminal.find"))
+                                        .tooltip("Find in active terminal (Ctrl+F)")
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            let _ = find_workspace.update(cx, |workspace, cx| {
+                                                workspace.find_in_active_terminal(window, cx);
+                                            });
+                                        }),
+                                )
+                            })
                             .when(!self.locking && self.lock_screen.is_none(), |this| {
                                 let vault = Arc::clone(&tunnel_vault);
                                 let manager = Arc::clone(&tunnel_manager);

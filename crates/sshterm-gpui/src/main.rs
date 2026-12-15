@@ -8,6 +8,8 @@
 // macro used by every `rust_i18n::t!` call below.
 rust_i18n::i18n!("locales", fallback = "en");
 
+#[cfg(target_os = "linux")]
+mod app_icon;
 mod appearance;
 mod connection_dialog;
 mod connection_tree;
@@ -83,6 +85,10 @@ fn main() {
                 config.appearance.window_backdrop,
             );
             let mut options = TitleBar::window_options();
+            #[cfg(target_os = "linux")]
+            {
+                options.icon = app_icon::window_icon();
+            }
             options.titlebar = Some(TitlebarOptions {
                 title: Some("SSHTerm".into()),
                 ..TitleBar::title_bar_options()

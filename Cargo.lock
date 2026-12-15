@@ -8025,6 +8025,7 @@ name = "sshterm-gpui"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "embed-resource",
  "futures",
  "gpui-kit",
  "image",

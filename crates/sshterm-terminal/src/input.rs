@@ -162,23 +162,7 @@ impl TerminalView {
             && !self.cached_mode().contains(TermMode::ALT_SCREEN)
             && keystroke.key.eq_ignore_ascii_case("f")
         {
-            self.search_open = true;
-            let search_input = self.search_input.clone();
-            let terminal_focus = self.focus_handle.clone();
-            cx.notify();
-            // The search input is conditionally rendered. Defer its own focus
-            // operation until the overlay has been attached, so the input can
-            // initialize its caret/blink state as well as receive focus.
-            window.defer(cx, move |window, cx| {
-                search_input.update(cx, |state, cx| state.focus(window, cx));
-                if debug_logging_on() {
-                    let _ = append_debug_event(DebugEvent::SearchInputFocus {
-                        source: "ctrl-f-deferred",
-                        search_focused: search_input.read(cx).focus_handle(cx).is_focused(window),
-                        terminal_focused: terminal_focus.is_focused(window),
-                    });
-                }
-            });
+            self.open_search(window, cx);
             cx.stop_propagation();
             return;
         }

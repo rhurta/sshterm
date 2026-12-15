@@ -117,6 +117,11 @@ impl TerminalPanel {
         &self.view
     }
 
+    /// Open scrollback search for this panel.
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view.update(cx, |view, cx| view.open_search(window, cx));
+    }
+
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }

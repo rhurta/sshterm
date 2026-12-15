@@ -1249,6 +1249,32 @@ impl TerminalView {
         self.search_input.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    /// Open the scrollback search UI and focus its input. Shared by Ctrl+F
+    /// and the workspace title-bar Find action.
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cached_mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+
+        self.search_open = true;
+        let search_input = self.search_input.clone();
+        let terminal_focus = self.focus_handle.clone();
+        cx.notify();
+
+        // The input is conditionally rendered, so focus it after the overlay
+        // has been attached and its caret/blink state has initialized.
+        window.defer(cx, move |window, cx| {
+            search_input.update(cx, |state, cx| state.focus(window, cx));
+            if debug_logging_on() {
+                let _ = append_debug_event(DebugEvent::SearchInputFocus {
+                    source: "search-open-deferred",
+                    search_focused: search_input.read(cx).focus_handle(cx).is_focused(window),
+                    terminal_focused: terminal_focus.is_focused(window),
+                });
+            }
+        });
+    }
+
     /// Find the next or previous match, wrapping through the retained scrollback.
     pub(crate) fn find_search_match(
         &mut self,
