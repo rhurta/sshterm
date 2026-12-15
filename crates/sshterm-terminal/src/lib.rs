@@ -38,7 +38,7 @@ use gpui_kit::{
 use gpui_kit::component::input::{InputEvent, InputState};
 pub use render::DEFAULT_FONT_SIZE;
 pub use settings::{AppSettings, BoldText, ScrollbarVisibility};
-use sshterm_core::logger::{DebugEvent, append_debug_event};
+use sshterm_core::logger::{DebugEvent, append_debug_event, debug_logging_on};
 
 /// Frame-level layout metrics: bounded to numbers so debug logging never
 /// captures terminal text. `source` is a fixed tag, never user data.
@@ -372,9 +372,14 @@ impl TerminalView {
         let search_subscription = cx.subscribe_in(
             &search_input,
             window,
-            |view, state, event, _window, cx| match event {
+            |view, state, event, window, cx| match event {
                 InputEvent::Change => {
                     let query = state.read(cx).value().to_string();
+                    if debug_logging_on() {
+                        let _ = append_debug_event(DebugEvent::SearchInputChange {
+                            chars: query.chars().count(),
+                        });
+                    }
                     view.set_search_query(query, cx);
                 }
                 InputEvent::PressEnter { shift, .. } => {
@@ -383,7 +388,15 @@ impl TerminalView {
                         cx,
                     );
                 }
-                InputEvent::Focus | InputEvent::Blur => {}
+                InputEvent::Focus | InputEvent::Blur => {
+                    if debug_logging_on() {
+                        let _ = append_debug_event(DebugEvent::SearchInputFocus {
+                            source: if matches!(event, InputEvent::Focus) { "focus-event" } else { "blur-event" },
+                            search_focused: state.read(cx).focus_handle(cx).is_focused(window),
+                            terminal_focused: view.focus_handle.is_focused(window),
+                        });
+                    }
+                }
             },
         );
         // Track focus across the terminal and its descendants (including the

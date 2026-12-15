@@ -98,13 +98,25 @@ impl TerminalView {
         log_key_down(event);
         if self.search_open {
             let search_focus = self.search_input.read(cx).focus_handle(cx);
-            if search_focus.is_focused(window) {
+            let search_focused = search_focus.is_focused(window);
+            if debug_logging_on() {
+                let _ = append_debug_event(DebugEvent::SearchKeyRouting {
+                    key: keystroke.key.clone(),
+                    search_focused,
+                    terminal_focused: self.focus_handle.is_focused(window),
+                });
+            }
+            if search_focused {
                 if keystroke.key == "escape" {
                     self.close_search(window, cx);
+                    // Escape is owned by the search overlay; do not let it
+                    // trigger an action in the terminal or an ancestor.
+                    cx.stop_propagation();
                 }
-                // The search Input owns editing and Enter navigation. Stop its
-                // bubbled events here so query text never reaches the PTY.
-                cx.stop_propagation();
+                // Do not stop propagation for ordinary keys. This handler is
+                // on the terminal ancestor; the focused Input child still
+                // needs its key event to edit the query. Returning here keeps
+                // those keys out of the PTY without swallowing the Input event.
                 return;
             }
             // Search may remain visible while the user works in the terminal.
@@ -142,13 +154,21 @@ impl TerminalView {
             && keystroke.key.eq_ignore_ascii_case("f")
         {
             self.search_open = true;
-            let focus = self.search_input.read(cx).focus_handle(cx);
+            let search_input = self.search_input.clone();
+            let terminal_focus = self.focus_handle.clone();
             cx.notify();
-            // The search input is conditionally rendered. Defer focus until
-            // this update completes so its focus handle is attached in the
-            // frame before keyboard input is routed to it.
+            // The search input is conditionally rendered. Defer its own focus
+            // operation until the overlay has been attached, so the input can
+            // initialize its caret/blink state as well as receive focus.
             window.defer(cx, move |window, cx| {
-                window.focus(&focus, cx);
+                search_input.update(cx, |state, cx| state.focus(window, cx));
+                if debug_logging_on() {
+                    let _ = append_debug_event(DebugEvent::SearchInputFocus {
+                        source: "ctrl-f-deferred",
+                        search_focused: search_input.read(cx).focus_handle(cx).is_focused(window),
+                        terminal_focused: terminal_focus.is_focused(window),
+                    });
+                }
             });
             cx.stop_propagation();
             return;

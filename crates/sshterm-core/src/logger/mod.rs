@@ -129,6 +129,20 @@ pub enum DebugEvent {
     },
     /// A platform composition update (`replace_and_mark_text_in_range`).
     InputReplaceAndMark { new_text: String },
+    /// Focus transitions for the scrollback-search child input. No query text is recorded.
+    SearchInputFocus {
+        source: &'static str,
+        search_focused: bool,
+        terminal_focused: bool,
+    },
+    /// Key-down events observed by the terminal ancestor while search is open.
+    SearchKeyRouting {
+        key: String,
+        search_focused: bool,
+        terminal_focused: bool,
+    },
+    /// Only the query length is recorded, never its contents.
+    SearchInputChange { chars: usize },
 }
 
 impl DebugEvent {
@@ -195,6 +209,13 @@ impl DebugEvent {
             Self::InputReplaceAndMark { new_text } => {
                 format!("input.replace_and_mark text={new_text:?}")
             }
+            Self::SearchInputFocus { source, search_focused, terminal_focused } => format!(
+                "search.input.focus source={source} search_focused={search_focused} terminal_focused={terminal_focused}"
+            ),
+            Self::SearchKeyRouting { key, search_focused, terminal_focused } => format!(
+                "search.key.route key={key:?} search_focused={search_focused} terminal_focused={terminal_focused}"
+            ),
+            Self::SearchInputChange { chars } => format!("search.input.change chars={chars}"),
         }
     }
 }
