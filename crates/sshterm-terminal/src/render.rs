@@ -850,7 +850,6 @@ impl Render for TerminalView {
             .child(content)
             .when(self.search_open, |this| {
                 let status = self.search_error.clone();
-                let search_focus = self.search_input.read(cx).focus_handle(cx);
                 this.child(
                     v_flex()
                         .absolute()
@@ -864,13 +863,6 @@ impl Render for TerminalView {
                         .border_color(cx.theme().border)
                         .rounded_md()
                         .shadow_lg()
-                        // Clicking anywhere in the search panel (including the
-                        // input after focus moved elsewhere) restores input focus
-                        // and keeps the click away from terminal mouse handling.
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            window.focus(&search_focus, cx);
-                            cx.stop_propagation();
-                        })
                         .child(
                             h_flex()
                                 .items_center()
