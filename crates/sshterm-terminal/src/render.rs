@@ -867,6 +867,29 @@ impl Render for TerminalView {
                             h_flex()
                                 .items_center()
                                 .gap_1()
+                                .child({
+                                    let view = view.clone();
+                                    div()
+                                        .id("toggle-scrollback-regex")
+                                        .flex_none()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(if self.search_regex_mode {
+                                            cx.theme().foreground
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .hover(|style| style.bg(cx.theme().muted))
+                                        .child(".*")
+                                        .on_click(move |_, _, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.toggle_search_regex_mode(cx);
+                                            });
+                                        })
+                                })
                                 .child(Input::new(&self.search_input).small().flex_1())
                                 .child({
                                     let view = view.clone();
