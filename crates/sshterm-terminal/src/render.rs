@@ -15,6 +15,7 @@ use alacritty_terminal::{
 };
 use gpui_kit::component::{
     ActiveTheme, Sizable, h_flex,
+    button::{Button, ButtonVariants as _},
     kbd::Kbd,
     menu::{ContextMenuExt, PopupMenuItem},
     v_flex,
@@ -27,6 +28,7 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Window, canvas, div, px, relative,
 };
 use gpui_kit::component::input::Input;
+use gpui_kit::component::Selectable as _;
 
 /// A zero-size marker whose paint pass knows the terminal's bounds. It exists
 /// only to register the native text-input (IME) handler: `Window::handle_input`
@@ -850,6 +852,11 @@ impl Render for TerminalView {
             .child(content)
             .when(self.search_open, |this| {
                 let status = self.search_error.clone();
+                let match_status = match (self.search_match_index, self.search_match_count) {
+                    (Some(index), Some(total)) => Some(format!("{index}/{total}")),
+                    (_, Some(0)) => Some("0/0".to_string()),
+                    _ => None,
+                };
                 this.child(
                     v_flex()
                         .absolute()
@@ -864,8 +871,8 @@ impl Render for TerminalView {
                         .rounded_md()
                         .shadow_lg()
                         .on_any_mouse_down(|_, _, cx| {
-                            // Do not let the terminal's parent mouse handler take focus
-                            // or start a text selection for clicks inside this popover.
+                            // Keep clicks inside the popover away from the terminal's
+                            // selection/focus handler; child controls still receive them.
                             cx.stop_propagation();
                         })
                         .child(
@@ -874,40 +881,62 @@ impl Render for TerminalView {
                                 .gap_1()
                                 .child({
                                     let view = view.clone();
-                                    div()
-                                        .id("toggle-scrollback-regex")
-                                        .flex_none()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(if self.search_regex_mode {
-                                            cx.theme().foreground
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        })
-                                        .hover(|style| style.bg(cx.theme().muted))
-                                        .child(".*")
-                                        .on_click(move |_, _, cx| {
+                                    Button::new("toggle-scrollback-regex")
+                                        .ghost()
+                                        .small()
+                                        .selected(self.search_regex_mode)
+                                        .label(".*")
+                                        .tooltip("Regular expression (Alt+R)")
+                                        .on_click(move |_, window, cx| {
                                             view.update(cx, |view, cx| {
-                                                view.toggle_search_regex_mode(cx);
+                                                view.toggle_search_regex_mode(window, cx);
                                             });
                                         })
                                 })
                                 .child(Input::new(&self.search_input).small().flex_1())
+                                .when_some(match_status, |this, label| {
+                                    this.child(
+                                        div()
+                                            .flex_none()
+                                            .px_1()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(label),
+                                    )
+                                })
                                 .child({
                                     let view = view.clone();
-                                    div()
-                                        .id("close-scrollback-search")
-                                        .flex_none()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .hover(|style| style.bg(cx.theme().muted))
-                                        .child("×")
+                                    Button::new("search-previous")
+                                        .ghost()
+                                        .small()
+                                        .label("↑")
+                                        .tooltip("Previous match (Shift+Enter)")
+                                        .on_click(move |_, window, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.navigate_search(Direction::Left, window, cx);
+                                            });
+                                        })
+                                })
+                                .child({
+                                    let view = view.clone();
+                                    Button::new("search-next")
+                                        .ghost()
+                                        .small()
+                                        .label("↓")
+                                        .tooltip("Next match (Enter)")
+                                        .on_click(move |_, window, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.navigate_search(Direction::Right, window, cx);
+                                            });
+                                        })
+                                })
+                                .child({
+                                    let view = view.clone();
+                                    Button::new("close-scrollback-search")
+                                        .ghost()
+                                        .small()
+                                        .label("×")
+                                        .tooltip("Close search (Esc)")
                                         .on_click(move |_, window, cx| {
                                             view.update(cx, |view, cx| {
                                                 view.close_search(window, cx);

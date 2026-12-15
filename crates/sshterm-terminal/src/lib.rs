@@ -21,9 +21,9 @@ pub use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
-    index::{Column, Direction, Point as AlacPoint, Side},
+    index::{Column, Direction, Line, Point as AlacPoint, Side},
     sync::FairMutex,
-    term::{ClipboardType, Config, Term, TermMode, search::RegexSearch},
+    term::{ClipboardType, Config, Term, TermMode, search::{RegexIter, RegexSearch}},
     vte::ansi,
 };
 pub use backend::{OutputSink, TerminalIo};
@@ -102,9 +102,13 @@ pub struct TerminalView {
     _focus_out_subscription: Subscription,
     search_open: bool,
     search_query: String,
+    search_applied_query: Option<String>,
+    search_debounce_task: Option<Task<()>>,
     search_regex_mode: bool,
     search_regex: Option<RegexSearch>,
     search_match: Option<std::ops::RangeInclusive<AlacPoint>>,
+    search_match_index: Option<usize>,
+    search_match_count: Option<usize>,
     search_origin: Option<AlacPoint>,
     search_error: Option<String>,
     /// Shared with the output pump, which parses session bytes into it (see
@@ -311,6 +315,40 @@ impl EventEmitter<TerminalPathRequested> for TerminalView {}
 /// Bells closer together than this are dropped (e.g. `cat` on a binary file).
 const BELL_MIN_INTERVAL: Duration = Duration::from_millis(100);
 const BELL_FLASH_DURATION: Duration = Duration::from_millis(150);
+const SEARCH_DEBOUNCE_DURATION: Duration = Duration::from_millis(160);
+
+/// Count retained-scrollback matches once per applied query and identify the
+/// active match. The navigation buttons then update the ordinal without
+/// rescanning the entire buffer on every click.
+fn count_search_matches(
+    term: &Term<TerminalEventProxy>,
+    regex: &mut RegexSearch,
+    active_match: Option<&std::ops::RangeInclusive<AlacPoint>>,
+) -> (usize, Option<usize>) {
+    let grid = term.grid();
+    let screen_lines = grid.screen_lines();
+    let columns = grid.columns();
+    if screen_lines == 0 || columns == 0 {
+        return (0, None);
+    }
+
+    let history = grid.total_lines().saturating_sub(screen_lines);
+    let start = AlacPoint::new(Line(-(history as i32)), Column(0));
+    let end = AlacPoint::new(Line(screen_lines as i32 - 1), Column(columns - 1));
+    let mut count = 0usize;
+    let mut active_index = None;
+
+    for found in RegexIter::new(start, end, Direction::Right, term, regex) {
+        count += 1;
+        if active_match.is_some_and(|active| {
+            active.start() == found.start() && active.end() == found.end()
+        }) {
+            active_index = Some(count);
+        }
+    }
+
+    (count, active_index)
+}
 
 pub(crate) struct BufferSnapshot {
     segments_by_line: Vec<Vec<CellRender>>,
@@ -383,8 +421,9 @@ impl TerminalView {
                     view.set_search_query(query, cx);
                 }
                 InputEvent::PressEnter { shift, .. } => {
-                    view.find_search_match(
+                    view.navigate_search(
                         if *shift { Direction::Left } else { Direction::Right },
+                        window,
                         cx,
                     );
                 }
@@ -437,9 +476,13 @@ impl TerminalView {
             _focus_out_subscription: focus_out_subscription,
             search_open: false,
             search_query: String::new(),
+            search_applied_query: None,
+            search_debounce_task: None,
             search_regex_mode: false,
             search_regex: None,
             search_match: None,
+            search_match_index: None,
+            search_match_count: None,
             search_origin: None,
             search_error: None,
             term,
@@ -1112,19 +1155,52 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Replace the active scrollback query and immediately select its first match.
+    /// Debounce search as the query is edited. Navigation flushes this task and
+    /// applies the latest query immediately, so Enter never feels delayed.
     pub(crate) fn set_search_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.search_query = query;
+        self.search_debounce_task.take();
+        self.search_applied_query = None;
         self.search_origin = None;
         self.search_match = None;
+        self.search_match_index = None;
+        self.search_match_count = None;
         self.search_error = None;
+
         if self.search_query.is_empty() {
             self.search_regex = None;
             cx.notify();
             return;
         }
-        // Literal matching is the safe, unsurprising default. Regex mode is
-        // explicitly opt-in from the search overlay.
+
+        let query = self.search_query.clone();
+        self.search_debounce_task = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE_DURATION).await;
+            let _ = view.update(cx, |view, cx| {
+                if view.search_query == query {
+                    view.apply_search_query(Direction::Right, cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Apply the current input value. Literal matching is the safe default;
+    /// regex mode is explicitly opt-in from the search overlay.
+    fn apply_search_query(&mut self, direction: Direction, cx: &mut Context<Self>) {
+        self.search_applied_query = Some(self.search_query.clone());
+        self.search_origin = None;
+        self.search_match = None;
+        self.search_match_index = None;
+        self.search_match_count = None;
+        self.search_error = None;
+
+        if self.search_query.is_empty() {
+            self.search_regex = None;
+            cx.notify();
+            return;
+        }
+
         let pattern = if self.search_regex_mode {
             self.search_query.clone()
         } else {
@@ -1133,7 +1209,7 @@ impl TerminalView {
         match RegexSearch::new(&pattern) {
             Ok(regex) => {
                 self.search_regex = Some(regex);
-                self.find_search_match(Direction::Right, cx);
+                self.find_search_match(direction, cx);
             }
             Err(error) => {
                 self.search_regex = None;
@@ -1143,10 +1219,34 @@ impl TerminalView {
         }
     }
 
-    /// Switch between literal and regular-expression matching and rerun the query.
-    pub(crate) fn toggle_search_regex_mode(&mut self, cx: &mut Context<Self>) {
+    /// Navigate, applying a query immediately when its debounce is still pending.
+    pub(crate) fn navigate_search(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search_applied_query.as_deref() != Some(self.search_query.as_str()) {
+            self.search_debounce_task.take();
+            self.apply_search_query(direction, cx);
+        } else {
+            self.find_search_match(direction, cx);
+        }
+        // Keep keyboard search shortcuts available after clicking a control.
+        self.search_input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Switch literal/regex mode and rerun the query. Alt+R is handled by the
+    /// search-focused key route; clicking the button keeps the input focused too.
+    pub(crate) fn toggle_search_regex_mode(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.search_regex_mode = !self.search_regex_mode;
-        self.set_search_query(self.search_query.clone(), cx);
+        self.search_debounce_task.take();
+        self.apply_search_query(Direction::Right, cx);
+        self.search_input.update(cx, |state, cx| state.focus(window, cx));
     }
 
     /// Find the next or previous match, wrapping through the retained scrollback.
@@ -1155,6 +1255,8 @@ impl TerminalView {
         direction: Direction,
         cx: &mut Context<Self>,
     ) {
+        let previous_index = self.search_match_index;
+        let previous_count = self.search_match_count;
         let Some(regex) = self.search_regex.as_mut() else {
             return;
         };
@@ -1169,6 +1271,15 @@ impl TerminalView {
                 grid.display_offset(),
             )
         };
+        if columns == 0 || screen_lines == 0 {
+            self.search_match = None;
+            self.search_match_index = None;
+            self.search_match_count = Some(0);
+            self.search_error = Some("No matches".to_string());
+            cx.notify();
+            return;
+        }
+
         let side = if direction == Direction::Right { Side::Right } else { Side::Left };
         let found = term.search_next(regex, origin, direction, side, None);
         if let Some(found) = found {
@@ -1213,16 +1324,35 @@ impl TerminalView {
             }
             self.search_match = Some(start..=end);
             self.search_error = None;
+
+            if previous_count.is_some_and(|count| count > 0) {
+                if let (Some(count), Some(index)) = (previous_count, previous_index) {
+                    self.search_match_index = Some(match direction {
+                        Direction::Right => index % count + 1,
+                        Direction::Left if index <= 1 => count,
+                        Direction::Left => index - 1,
+                    });
+                }
+            } else if let Some(mut count_regex) = self.search_regex.clone() {
+                let (count, index) = count_search_matches(&term, &mut count_regex, self.search_match.as_ref());
+                self.search_match_count = Some(count);
+                self.search_match_index = index;
+            }
         } else {
             self.search_match = None;
+            self.search_match_index = None;
+            self.search_match_count = Some(0);
             self.search_error = Some("No matches".to_string());
         }
         cx.notify();
     }
 
     pub(crate) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_debounce_task.take();
         self.search_open = false;
         self.search_match = None;
+        self.search_match_index = None;
+        self.search_match_count = None;
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }

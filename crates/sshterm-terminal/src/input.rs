@@ -112,11 +112,20 @@ impl TerminalView {
                     // Escape is owned by the search overlay; do not let it
                     // trigger an action in the terminal or an ancestor.
                     cx.stop_propagation();
+                    return;
                 }
-                // Do not stop propagation for ordinary keys. This handler is
-                // on the terminal ancestor; the focused Input child still
-                // needs its key event to edit the query. Returning here keeps
-                // those keys out of the PTY without swallowing the Input event.
+                if keystroke.key.eq_ignore_ascii_case("r")
+                    && mods.alt
+                    && !mods.control
+                    && !mods.shift
+                {
+                    self.toggle_search_regex_mode(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                // Do not stop propagation for ordinary keys. The focused Input
+                // child still needs its editing events; returning here keeps
+                // those keys out of the PTY.
                 return;
             }
             // Search may remain visible while the user works in the terminal.
