@@ -10,5 +10,6 @@ sshterm-core = { path = "../sshterm-core" }
 gpui-kit.workspace = true
 alacritty_terminal = "0.25.1"
 futures = "0.3"
+regex = "1"
 serde.workspace = true
 url = "2"
