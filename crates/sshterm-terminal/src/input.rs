@@ -265,14 +265,28 @@ impl TerminalView {
         let mode = self.cached_mode();
         let app_cursor = mode.contains(TermMode::APP_CURSOR);
         let app_keypad = mode.contains(TermMode::APP_KEYPAD);
+        let modify_other_keys = self.modify_other_keys_cache.load(std::sync::atomic::Ordering::Acquire);
         if let Some(bytes) = keystroke_to_bytes_with_modify_other_keys(
             keystroke,
             app_cursor,
             app_keypad,
             mode,
             event.prefer_character_input,
-            self.modify_other_keys_cache.load(std::sync::atomic::Ordering::Acquire),
+            modify_other_keys,
         ) {
+            if debug_logging_on() && (mods.control || mods.alt) && keystroke.key.chars().count() == 1 {
+                let bytes_hex = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+                let _ = append_debug_event(DebugEvent::TerminalKeyEncoding {
+                    key: keystroke.key.clone(),
+                    control: mods.control,
+                    alt: mods.alt,
+                    alternate_screen: mode.contains(TermMode::ALT_SCREEN),
+                    modify_other_keys,
+                    kitty_disambiguation: mode.contains(TermMode::DISAMBIGUATE_ESC_CODES),
+                    kitty_report_all: mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC),
+                    bytes_hex,
+                });
+            }
             self.cursor_visible = true;
             self.scroll_to_bottom_for_input(cx);
             self.write_typed(&bytes);

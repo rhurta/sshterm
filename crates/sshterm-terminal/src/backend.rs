@@ -8,6 +8,7 @@
 //! upstream; the UI only locks the shared `Term` to render.
 
 use super::{ShellPromptMark, TerminalEventProxy};
+use sshterm_core::logger::{DebugEvent, append_debug_event, debug_logging_on};
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     sync::FairMutex,
@@ -380,21 +381,59 @@ mod log_capture_tests {
     #[test]
     fn observes_modify_other_keys_modes_across_chunks_and_reset() {
         let mut parser = ModifyOtherKeysParser::default();
-        assert_eq!(parser.feed(b"prefix\x1b[>4;"), None);
-        assert_eq!(parser.feed(b"2mtext"), Some(2));
-        assert_eq!(parser.feed(b"\x1b[>4m"), Some(0));
-        assert_eq!(parser.feed(b"\x1b[>4;1m"), Some(1));
-        assert_eq!(parser.feed(b"\x1bc"), Some(0));
+        assert!(parser.feed(b"prefix\x1b[>4;").is_empty());
+        let update = parser.feed(b"2mtext");
+        assert_eq!(update.len(), 1);
+        assert_eq!(update[0].level, 2);
+        assert!(!update[0].alternate_screen);
+        assert_eq!(parser.feed(b"\x1b[>4m").last().map(|update| update.level), Some(0));
+        assert_eq!(parser.feed(b"\x1b[>4;1m").last().map(|update| update.level), Some(1));
+        assert_eq!(parser.feed(b"\x1bc").last().map(|update| update.level), Some(0));
+    }
+
+    #[test]
+    fn alternate_screen_does_not_inherit_shell_modify_other_keys_mode() {
+        let mut parser = ModifyOtherKeysParser::default();
+        assert_eq!(parser.feed(b"\x1b[>4;2m").last().unwrap().level, 2);
+
+        let enter = parser.feed(b"\x1b[?1049h");
+        assert_eq!(enter.last().unwrap().source, "alternate-screen-enter");
+        assert_eq!(enter.last().unwrap().level, 0);
+        assert!(enter.last().unwrap().alternate_screen);
+
+        // An alternate-screen application can still explicitly enable it.
+        assert_eq!(parser.feed(b"\x1b[>4;1m").last().unwrap().level, 1);
+        let exit = parser.feed(b"\x1b[?1049l");
+        assert_eq!(exit.last().unwrap().source, "alternate-screen-exit");
+        assert_eq!(exit.last().unwrap().level, 2);
+        assert!(!exit.last().unwrap().alternate_screen);
+    }
+
+    #[test]
+    fn alternate_screen_mode_changes_do_not_leak_back_to_the_shell() {
+        let mut parser = ModifyOtherKeysParser::default();
+        assert_eq!(parser.feed(b"\x1b[>4;1m").last().unwrap().level, 1);
+        parser.feed(b"\x1b[?47h");
+        assert_eq!(parser.feed(b"\x1b[>4;2m").last().unwrap().level, 2);
+        assert_eq!(parser.feed(b"\x1b[?47l").last().unwrap().level, 1);
+    }
+
+    #[test]
+    fn recognizes_alternate_screen_modes_in_a_combined_private_mode() {
+        let mut parser = ModifyOtherKeysParser::default();
+        parser.feed(b"\x1b[>4;2m");
+        let update = parser.feed(b"\x1b[?25;1049h");
+        assert_eq!(update.last().unwrap().level, 0);
+        assert!(update.last().unwrap().alternate_screen);
     }
 
     #[test]
     fn ignores_unrelated_or_invalid_private_modes() {
         let mut parser = ModifyOtherKeysParser::default();
-        assert_eq!(parser.feed(b"\x1b[?1;2h\x1b[>5;2m\x1b[>4;3m"), None);
-        assert_eq!(parser.feed(b"\x1b]title contains \x1b[>4;2m but is only text\x07"), None);
+        assert!(parser.feed(b"\x1b[?1;2h\x1b[>5;2m\x1b[>4;3m").is_empty());
+        assert!(parser.feed(b"\x1b]title contains \x1b[>4;2m but is only text\x07").is_empty());
         assert_eq!(parser.level, 0);
     }
-
     #[test]
     fn preserves_final_unterminated_line() {
         let mut capture = PlainTextCapture::default();
@@ -430,13 +469,17 @@ mod log_capture_tests {
 }
 
 
-/// Incremental observer for xterm's modifyOtherKeys private mode.
-/// It watches the raw stream independently of Alacritty so sequences split
-/// across transport chunks are still recognized.
+/// Effective xterm modifyOtherKeys state, kept separately for the primary
+/// and alternate screens. Some shells enable this mode for their line editor;
+/// full-screen programs such as nano may not understand its escape sequences.
+/// Starting the alternate screen therefore starts clean, while the primary
+/// screen's setting is restored when the full-screen program exits.
 #[derive(Default)]
 struct ModifyOtherKeysParser {
     state: ModifyOtherKeysState,
     level: u8,
+    primary_level: u8,
+    alternate_screen: bool,
 }
 
 #[derive(Default)]
@@ -449,9 +492,70 @@ enum ModifyOtherKeysState {
     StringEscape,
 }
 
+#[derive(Clone, Copy)]
+struct ModifyOtherKeysUpdate {
+    source: &'static str,
+    level: u8,
+    alternate_screen: bool,
+}
+
 impl ModifyOtherKeysParser {
-    fn feed(&mut self, bytes: &[u8]) -> Option<u8> {
-        let mut changed = None;
+    fn update(&self, source: &'static str) -> ModifyOtherKeysUpdate {
+        ModifyOtherKeysUpdate {
+            source,
+            level: self.level,
+            alternate_screen: self.alternate_screen,
+        }
+    }
+
+    fn set_level(
+        &mut self,
+        level: u8,
+        source: &'static str,
+        updates: &mut Vec<ModifyOtherKeysUpdate>,
+    ) {
+        if level != self.level {
+            self.level = level;
+            updates.push(self.update(source));
+        }
+    }
+
+    fn set_alternate_screen(
+        &mut self,
+        alternate: bool,
+        updates: &mut Vec<ModifyOtherKeysUpdate>,
+    ) {
+        if alternate == self.alternate_screen {
+            return;
+        }
+
+        if alternate {
+            // Keep the shell's line-editor mode, but do not leak it into a
+            // full-screen app which may not implement modifyOtherKeys.
+            self.primary_level = self.level;
+            self.alternate_screen = true;
+            self.level = 0;
+            updates.push(self.update("alternate-screen-enter"));
+        } else {
+            // Discard the full-screen app's mode on exit and restore the shell.
+            self.alternate_screen = false;
+            self.level = self.primary_level;
+            self.primary_level = 0;
+            updates.push(self.update("alternate-screen-exit"));
+        }
+    }
+
+    fn reset(&mut self, updates: &mut Vec<ModifyOtherKeysUpdate>) {
+        if self.level != 0 || self.primary_level != 0 || self.alternate_screen {
+            self.level = 0;
+            self.primary_level = 0;
+            self.alternate_screen = false;
+            updates.push(self.update("terminal-reset"));
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Vec<ModifyOtherKeysUpdate> {
+        let mut updates = Vec::new();
         for &byte in bytes {
             let state = std::mem::take(&mut self.state);
             self.state = match state {
@@ -465,7 +569,7 @@ impl ModifyOtherKeysParser {
                     b'[' => ModifyOtherKeysState::Csi(Vec::new()),
                     b']' | b'P' | b'X' | b'^' | b'_' => ModifyOtherKeysState::String,
                     b'c' => {
-                        if self.level != 0 { self.level = 0; changed = Some(0); }
+                        self.reset(&mut updates);
                         ModifyOtherKeysState::Ground
                     }
                     0x1b => ModifyOtherKeysState::Escape,
@@ -479,7 +583,7 @@ impl ModifyOtherKeysParser {
                 ModifyOtherKeysState::StringEscape => match byte {
                     b'\\' => ModifyOtherKeysState::Ground,
                     0x1b => ModifyOtherKeysState::StringEscape,
-                    _ => ModifyOtherKeysState::String,
+                    _ => ModifyOtherKeysState::Ground,
                 },
                 ModifyOtherKeysState::Csi(mut params) => {
                     if byte == 0x1b {
@@ -487,11 +591,10 @@ impl ModifyOtherKeysParser {
                     } else if (0x40..=0x7e).contains(&byte) {
                         if byte == b'm' {
                             if let Some(level) = parse_modify_other_keys(&params) {
-                                if level != self.level {
-                                    self.level = level;
-                                    changed = Some(level);
-                                }
+                                self.set_level(level, "modify-other-keys", &mut updates);
                             }
+                        } else if let Some(alternate) = parse_alternate_screen(&params, byte) {
+                            self.set_alternate_screen(alternate, &mut updates);
                         }
                         ModifyOtherKeysState::Ground
                     } else if (0x20..=0x3f).contains(&byte) && params.len() < 32 {
@@ -503,7 +606,7 @@ impl ModifyOtherKeysParser {
                 }
             };
         }
-        changed
+        updates
     }
 }
 
@@ -517,6 +620,16 @@ fn parse_modify_other_keys(params: &[u8]) -> Option<u8> {
     }
 }
 
+fn parse_alternate_screen(params: &[u8], final_byte: u8) -> Option<bool> {
+    if !matches!(final_byte, b'h' | b'l') {
+        return None;
+    }
+    let modes = params.strip_prefix(b"?")?;
+    let contains_alternate_screen = modes
+        .split(|byte| *byte == b';')
+        .any(|mode| mode == b"47" || mode == b"1047" || mode == b"1049");
+    contains_alternate_screen.then_some(final_byte == b'h')
+}
 
 /// Parsed shell-integration metadata, delivered on the UI event loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -683,8 +796,15 @@ impl OutputSink {
                 self.shell_updates.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
                     .extend(updates);
             }
-            if let Some(level) = self.modify_other_keys.feed(chunk) {
-                self.modify_other_keys_cache.store(level, Ordering::Release);
+            for update in self.modify_other_keys.feed(chunk) {
+                self.modify_other_keys_cache.store(update.level, Ordering::Release);
+                if debug_logging_on() {
+                    let _ = append_debug_event(DebugEvent::TerminalKeyboardMode {
+                        source: update.source,
+                        level: update.level,
+                        alternate_screen: update.alternate_screen,
+                    });
+                }
             }
             self.log_capture.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).feed(chunk);
             let mut term = self.term.lock();

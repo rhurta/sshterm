@@ -143,6 +143,23 @@ pub enum DebugEvent {
     },
     /// Only the query length is recorded, never its contents.
     SearchInputChange { chars: usize },
+    /// Effective modifyOtherKeys state as the terminal enters or leaves the alternate screen.
+    TerminalKeyboardMode {
+        source: &'static str,
+        level: u8,
+        alternate_screen: bool,
+    },
+    /// Actual bytes produced for Ctrl/Alt+printable input; useful for diagnosing TUI key handling.
+    TerminalKeyEncoding {
+        key: String,
+        control: bool,
+        alt: bool,
+        alternate_screen: bool,
+        modify_other_keys: u8,
+        kitty_disambiguation: bool,
+        kitty_report_all: bool,
+        bytes_hex: String,
+    },
 }
 
 impl DebugEvent {
@@ -216,6 +233,15 @@ impl DebugEvent {
                 "search.key.route key={key:?} search_focused={search_focused} terminal_focused={terminal_focused}"
             ),
             Self::SearchInputChange { chars } => format!("search.input.change chars={chars}"),
+            Self::TerminalKeyboardMode { source, level, alternate_screen } => format!(
+                "terminal.keyboard.mode source={source} modify_other_keys={level} alternate_screen={alternate_screen}"
+            ),
+            Self::TerminalKeyEncoding {
+                key, control, alt, alternate_screen, modify_other_keys,
+                kitty_disambiguation, kitty_report_all, bytes_hex,
+            } => format!(
+                "terminal.key.encode key={key:?} ctrl={control} alt={alt} alternate_screen={alternate_screen} modify_other_keys={modify_other_keys} kitty_disambiguation={kitty_disambiguation} kitty_report_all={kitty_report_all} bytes={bytes_hex}"
+            ),
         }
     }
 }

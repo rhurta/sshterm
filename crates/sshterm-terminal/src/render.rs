@@ -863,6 +863,11 @@ impl Render for TerminalView {
                         .border_color(cx.theme().border)
                         .rounded_md()
                         .shadow_lg()
+                        .on_any_mouse_down(|_, _, cx| {
+                            // Do not let the terminal's parent mouse handler take focus
+                            // or start a text selection for clicks inside this popover.
+                            cx.stop_propagation();
+                        })
                         .child(
                             h_flex()
                                 .items_center()
