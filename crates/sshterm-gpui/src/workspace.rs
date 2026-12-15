@@ -2230,7 +2230,7 @@ impl Render for Workspace {
                                         .ghost()
                                         .small()
                                         .icon(IconName::Search)
-                                        .label(i18n::tr("terminal.find"))
+                                        .label(i18n::tr("terminal.search"))
                                         .tooltip("Find in active terminal (Ctrl+F)")
                                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             let _ = find_workspace.update(cx, |workspace, cx| {
