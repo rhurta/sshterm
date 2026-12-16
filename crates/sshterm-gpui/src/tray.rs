@@ -8,6 +8,7 @@ use tray_icon::{
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
 
+use crate::app_icon;
 use crate::i18n;
 use crate::workspace::Workspace;
 
@@ -86,11 +87,9 @@ pub fn install(cx: &mut App, main_window: AnyWindowHandle, workspace: WeakEntity
     })
     .detach();
 
-    let icon_image = image::load_from_memory(include_bytes!("../../../src-tauri/icons/32x32.png"))
-        .expect("failed to decode the system tray icon")
-        .into_rgba8();
+    let icon_image = app_icon::window_icon().expect("failed to decode the system tray icon");
     let (width, height) = icon_image.dimensions();
-    let icon = Icon::from_rgba(icon_image.into_raw(), width, height)
+    let icon = Icon::from_rgba(icon_image.as_raw().clone(), width, height)
         .expect("failed to create the system tray icon");
     let open_item = MenuItem::with_id("open", i18n::tr("tray.open"), true, None);
     let lock_item = MenuItem::with_id("lock", i18n::tr("tray.lock"), true, None);

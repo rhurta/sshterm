@@ -138,8 +138,8 @@ run-extend comparison; when spans overlap, later rules win
   Tunnels / SFTP / Highlight / Colors; the Auth section is an explicit method
   combobox (no inference from filled fields) that shows the password field or the
   key file with a Browse action; jump-hop rows with disable/reorder/remove;
-  add-hop dropdown lists other saved connections (self excluded); SFTP port and
-  start folder are edited here as well.
+  add-hop searchable combobox lists other saved connections (self excluded); SFTP
+  port and start folder are edited here as well.
 - `terminal_panel.rs` — wraps `TerminalView`, owns the `HighlightLayer`
   (snapshot-compare cache: re-matches only when the visible buffer changes)
   and hex-color parsing for rule colors.

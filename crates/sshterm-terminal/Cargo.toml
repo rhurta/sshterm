@@ -13,3 +13,9 @@ futures = "0.3"
 regex = "1"
 serde.workspace = true
 url = "2"
+
+[dev-dependencies]
+# The paste-confirmation focus tests drive a real headless GPUI window through
+# `#[gpui_kit::test]` / `TestAppContext`, which GPUI only exposes behind this
+# feature. It also pulls in gpui-component's dialog layer for the tests.
+gpui-kit = { workspace = true, features = ["test-support"] }

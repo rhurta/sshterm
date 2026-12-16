@@ -577,6 +577,13 @@ impl TerminalView {
             let description = crate::i18n::tr("paste.description")
                 .to_string()
                 .replace("%{lines}", &lines.to_string());
+            // The dialog remembers the focused handle when it opens and focuses it
+            // again after the exit animation. A paste from the context menu runs
+            // while the popup menu still holds focus, so without this the dialog
+            // would hand focus back to the dismissed menu instead of the terminal.
+            // Claim it first: both the immediate restore in `on_close` and the one
+            // after the animation then land on the terminal.
+            window.focus(&self.focus_handle, cx);
             let view = cx.entity().downgrade();
             let confirm_view = view.clone();
             window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -1551,5 +1558,246 @@ mod tests {
             Some(b"\x1b[1;6C".to_vec())
         );
         assert_eq!(bytes("shift-pageup", false), Some(b"\x1b[5;2~".to_vec()));
+    }
+}
+
+/// Focus hand-off between the multi-line paste confirmation and the terminal,
+/// driven through a real headless GPUI window. gpui-component's dialog restores
+/// the handle that was focused when it opened: once as soon as the dialog blurs
+/// and again after its exit animation. A paste from the context menu runs while
+/// the popup menu still holds focus, so these tests check that the terminal owns
+/// focus before the dialog opens and keeps it through the animation.
+#[cfg(test)]
+mod paste_confirmation_focus_tests {
+    use crate::theme::ThemeChoice;
+    use crate::{AppSettings, TerminalIo, TerminalView, WindowSize};
+    use gpui_kit::component::{Root, WindowExt as _, dialog::ANIMATION_DURATION};
+    use gpui_kit::prelude::*;
+    use gpui_kit::{Entity, FocusHandle, TestAppContext, VisualTestContext, Window, div, px, size};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const MULTILINE_PASTE: &str = "one\ntwo";
+
+    /// Records what the terminal would send to the PTY, so a confirmed paste is
+    /// observable without a session.
+    struct RecordingIo {
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl TerminalIo for RecordingIo {
+        fn write(&self, bytes: &[u8]) {
+            self.written
+                .lock()
+                .expect("the paste recorder is not poisoned")
+                .extend_from_slice(bytes);
+        }
+
+        fn resize(&self, _: WindowSize) {}
+    }
+
+    /// The terminal beside a focus handle that stands in for the context menu's
+    /// popup, which still owns focus while a menu Paste runs.
+    struct PasteHost {
+        terminal: Entity<TerminalView>,
+        menu_focus: FocusHandle,
+    }
+
+    impl Render for PasteHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.terminal.clone()).child(
+                div()
+                    .id("paste-menu-focus")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(1.))
+                    .h(px(1.))
+                    .track_focus(&self.menu_focus),
+            )
+        }
+    }
+
+    struct PasteWindow {
+        cx: VisualTestContext,
+        terminal: Entity<TerminalView>,
+        /// Stands in for the dismissed context menu's focus handle.
+        menu_focus: FocusHandle,
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    fn open(cx: &mut TestAppContext) -> PasteWindow {
+        cx.update(gpui_kit::init);
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let io_written = written.clone();
+        let settings = AppSettings::default();
+        let mut built: Option<(Entity<TerminalView>, FocusHandle)> = None;
+        let (_, visual) = cx.add_window_view(|window, cx| {
+            let io: Arc<dyn TerminalIo> = Arc::new(RecordingIo {
+                written: io_written,
+            });
+            let terminal = cx.new(|cx| {
+                TerminalView::new(
+                    window,
+                    cx,
+                    &settings,
+                    ThemeChoice::Dracula,
+                    Some(io),
+                    "test",
+                )
+            });
+            let menu_focus = cx.focus_handle();
+            built = Some((terminal.clone(), menu_focus.clone()));
+            let host = cx.new(|_| PasteHost {
+                terminal,
+                menu_focus,
+            });
+            Root::new(host, window, cx)
+        });
+        let (terminal, menu_focus) = built.expect("the test window built a terminal");
+        let mut cx = (*visual).clone();
+        cx.simulate_resize(size(px(1000.), px(800.)));
+        draw(&mut cx);
+        draw(&mut cx);
+        PasteWindow {
+            cx,
+            terminal,
+            menu_focus,
+            written,
+        }
+    }
+
+    impl PasteWindow {
+        fn focus_menu(&mut self) {
+            let menu = self.menu_focus.clone();
+            self.cx.update(|window, cx| {
+                window.focus(&menu, cx);
+            });
+        }
+
+        fn terminal_focused(&mut self) -> bool {
+            let terminal = self.terminal.clone();
+            self.cx
+                .update(|window, cx| terminal.read(cx).focus_handle.is_focused(window))
+        }
+
+        fn menu_focused(&mut self) -> bool {
+            let menu = self.menu_focus.clone();
+            self.cx.update(|window, _| menu.is_focused(window))
+        }
+
+        fn paste(&mut self) -> bool {
+            let terminal = self.terminal.clone();
+            let opened = self.cx.update(|window, cx| {
+                terminal.update(cx, |view, cx| {
+                    view.paste_text_with_confirmation(MULTILINE_PASTE.to_string(), window, cx)
+                })
+            });
+            self.cx.run_until_parked();
+            draw(&mut self.cx);
+            opened
+        }
+
+        fn confirmation_open(&mut self) -> bool {
+            self.cx.update(|window, cx| window.has_active_dialog(cx))
+        }
+
+        /// Runs the dialog's exit animation to completion, including the focus
+        /// restore it schedules when it closes.
+        fn finish_exit_animation(&mut self) {
+            self.cx
+                .background_executor
+                .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
+            self.cx.run_until_parked();
+            draw(&mut self.cx);
+        }
+
+        fn written(&self) -> Vec<u8> {
+            self.written
+                .lock()
+                .expect("the paste recorder is not poisoned")
+                .clone()
+        }
+    }
+
+    /// Enter/Paste: focus returns as soon as the dialog closes and stays with
+    /// the terminal after the exit animation restores the remembered handle.
+    #[gpui_kit::test]
+    fn confirming_a_multiline_paste_keeps_terminal_focus(cx: &mut TestAppContext) {
+        let mut window = open(cx);
+        window.focus_menu();
+        assert!(
+            !window.terminal_focused(),
+            "the stand-in context menu should hold focus before the paste"
+        );
+
+        assert!(
+            window.paste(),
+            "a multi-line paste must ask for confirmation"
+        );
+        assert!(
+            window.confirmation_open(),
+            "the paste confirmation dialog did not open"
+        );
+        assert!(
+            !window.terminal_focused(),
+            "the dialog owns focus while it is open"
+        );
+
+        window.cx.simulate_keystrokes("enter");
+        assert!(
+            window.terminal_focused(),
+            "focus must return to the terminal when the confirmation closes"
+        );
+        assert_eq!(
+            window.written(),
+            b"one\rtwo".to_vec(),
+            "the confirmed paste reached the PTY"
+        );
+
+        window.finish_exit_animation();
+        assert!(
+            window.terminal_focused(),
+            "the dialog's exit animation stole focus back from the terminal"
+        );
+        assert!(
+            !window.menu_focused(),
+            "focus must not return to the dismissed context menu"
+        );
+    }
+
+    /// Escape/Cancel: nothing is pasted, and focus still returns to the terminal
+    /// and survives the exit animation.
+    #[gpui_kit::test]
+    fn cancelling_a_multiline_paste_keeps_terminal_focus(cx: &mut TestAppContext) {
+        let mut window = open(cx);
+        window.focus_menu();
+
+        assert!(
+            window.paste(),
+            "a multi-line paste must ask for confirmation"
+        );
+        assert!(window.confirmation_open());
+
+        window.cx.simulate_keystrokes("escape");
+        assert!(
+            window.terminal_focused(),
+            "focus must return to the terminal when the confirmation is cancelled"
+        );
+        assert!(
+            window.written().is_empty(),
+            "cancelling the confirmation must not paste"
+        );
+
+        window.finish_exit_animation();
+        assert!(
+            window.terminal_focused(),
+            "the dialog's exit animation stole focus back from the terminal"
+        );
     }
 }

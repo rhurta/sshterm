@@ -14,7 +14,7 @@ use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::searchable_list::SearchableVec;
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, IconName, IndexPath, Selectable as _, Sizable as _, WindowExt,
     h_flex, v_flex,
@@ -150,6 +150,51 @@ struct JumpRow {
     disabled: Rc<Cell<bool>>,
 }
 
+/// A connection that can still become a jump host. The value is the connection
+/// id, so two connections that share a display name stay distinct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct JumpCandidate {
+    id: String,
+    name: String,
+}
+
+impl SearchableListItem for JumpCandidate {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(self.name.clone())
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.id
+    }
+}
+
+/// The connections that are not jump hosts yet, in tree order.
+fn jump_candidates(connections: &[(String, String)], jumps: &[JumpRow]) -> Vec<JumpCandidate> {
+    connections
+        .iter()
+        .filter(|(id, _)| !jumps.iter().any(|row| &row.id == id))
+        .map(|(id, name)| JumpCandidate {
+            id: id.clone(),
+            name: name.clone(),
+        })
+        .collect()
+}
+
+/// Append a jump host unless it is already listed, so repeated picks can never
+/// add the same connection twice.
+fn add_jump_row(jumps: &mut Vec<JumpRow>, id: &str) -> bool {
+    if jumps.iter().any(|row| row.id == id) {
+        return false;
+    }
+    jumps.push(JumpRow {
+        id: id.to_string(),
+        disabled: Rc::new(Cell::new(false)),
+    });
+    true
+}
+
 struct TunnelRow {
     /// 0 = local, 1 = remote, 2 = dynamic.
     kind: Rc<Cell<u8>>,
@@ -176,6 +221,9 @@ struct Editor {
     /// are shown and what is saved.
     auth: Rc<Cell<AuthKind>>,
     auth_picker: Entity<ComboboxState<SearchableVec<String>>>,
+    /// Searchable list of the connections that are not jump hosts yet. It is
+    /// rebuilt whenever a jump row is added or removed.
+    jump_picker: Entity<ComboboxState<SearchableVec<JumpCandidate>>>,
     /// Secrets already in the vault, restored when the method is switched so a
     /// passphrase never appears as a password (or the other way round).
     saved_password: String,
@@ -292,6 +340,27 @@ fn build_dialog(
             cx,
         )
     });
+    let jumps: Vec<JumpRow> = existing
+        .as_ref()
+        .map(|conn| {
+            conn.jump
+                .iter()
+                .map(|id| JumpRow {
+                    id: id.clone(),
+                    disabled: Rc::new(Cell::new(conn.jump_disabled.contains(id))),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let jump_picker = cx.new(|cx| {
+        ComboboxState::new(
+            SearchableVec::new(jump_candidates(&connections, &jumps)),
+            Vec::new(),
+            window,
+            cx,
+        )
+        .searchable(true)
+    });
     let secret_default = match saved_auth {
         AuthKind::Password => saved_password.clone(),
         AuthKind::Key => saved_passphrase.clone(),
@@ -402,20 +471,7 @@ fn build_dialog(
         identity: Rc::new(RefCell::new(
             existing.as_ref().and_then(|c| c.identity_color.clone()),
         )),
-        jumps: Rc::new(RefCell::new(
-            existing
-                .as_ref()
-                .map(|conn| {
-                    conn.jump
-                        .iter()
-                        .map(|id| JumpRow {
-                            id: id.clone(),
-                            disabled: Rc::new(Cell::new(conn.jump_disabled.contains(id))),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        )),
+        jumps: Rc::new(RefCell::new(jumps)),
         tunnels: Rc::new(RefCell::new(
             existing
                 .as_ref()
@@ -467,6 +523,7 @@ fn build_dialog(
         )),
         auth,
         auth_picker,
+        jump_picker,
         saved_password,
         saved_passphrase,
         subscriptions: RefCell::new(Vec::new()),
@@ -509,6 +566,37 @@ fn build_dialog(
         editor.subscriptions.borrow_mut().push(subscription);
     }
 
+    // Picking a candidate appends it as a jump row. The picker is reset from a
+    // deferred callback: updating the entity inside its own Change event would
+    // re-enter it.
+    {
+        let editor_jump = editor.clone();
+        let picker = editor.jump_picker.clone();
+        let handle = window.window_handle();
+        let subscription = cx.subscribe(
+            &editor.jump_picker,
+            move |_, event: &ComboboxEvent<SearchableVec<JumpCandidate>>, cx| {
+                // The event carries the picked id; reading the combobox here
+                // would re-enter the entity emitting it.
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let Some(id) = values.first() else {
+                    return;
+                };
+                add_jump_row(&mut editor_jump.jumps.borrow_mut(), id);
+                let editor_reset = editor_jump.clone();
+                let picker = picker.clone();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        sync_jump_candidates(&editor_reset, &picker, window, cx);
+                    });
+                });
+                refresh(&editor_jump, cx);
+            },
+        );
+        editor.subscriptions.borrow_mut().push(subscription);
+    }
     // The builder is Fn and re-runs on every render; focusing inside it would
     // yank focus back to Name on each keystroke and defeat Tab traversal.
     let focused_once = Rc::new(Cell::new(false));
@@ -797,6 +885,34 @@ fn connection_name(editor: &Editor, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
+/// Rebuild the picker's candidates from the current jump rows. The selection is
+/// cleared without emitting, so this cannot re-enter the Change handler.
+fn sync_jump_candidates(
+    editor: &Editor,
+    picker: &Entity<ComboboxState<SearchableVec<JumpCandidate>>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let candidates = jump_candidates(&editor.connections, &editor.jumps.borrow());
+    set_jump_candidates(candidates, picker, window, cx);
+}
+
+/// Replace the picker's candidate list and drop any picked value. The reset
+/// emits no `Change`, so the add/remove handlers cannot loop back into
+/// themselves through the combobox subscription.
+fn set_jump_candidates(
+    candidates: Vec<JumpCandidate>,
+    picker: &Entity<ComboboxState<SearchableVec<JumpCandidate>>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    picker.update(cx, |state, cx| {
+        state.set_selected_indices(Vec::new(), window, cx);
+        state.set_items(SearchableVec::new(candidates), window, cx);
+        state.set_query("", window, cx);
+    });
+}
+
 fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement as _;
     let mut body = v_flex().gap_2();
@@ -807,6 +923,7 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
         let editor_down = editor.clone();
         let editor_remove = editor.clone();
         let editor_check = editor.clone();
+        let picker_remove = editor.jump_picker.clone();
         let name = connection_name(editor, &row.id);
         body = body.child(
             h_flex()
@@ -868,8 +985,10 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                         .icon(gpui_kit::assets::IconName::X)
                         .tooltip(i18n::tr("settings.appearance.remove"))
                         .accessibility_label(i18n::tr("settings.appearance.remove"))
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             editor_remove.jumps.borrow_mut().remove(index);
+                            // The removed connection is a candidate again.
+                            sync_jump_candidates(&editor_remove, &picker_remove, window, cx);
                             refresh(&editor_remove, cx);
                         }),
                 ),
@@ -884,40 +1003,26 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                 .child(i18n::tr("editor.jump_none")),
         );
     }
-    let picker_editor = editor.clone();
-    let candidates: Vec<(String, String)> = editor
-        .connections
-        .iter()
-        .filter(|(id, _)| !editor.jumps.borrow().iter().any(|row| &row.id == id))
-        .cloned()
-        .collect();
+    let has_candidates = !jump_candidates(&editor.connections, &editor.jumps.borrow()).is_empty();
     body = body.child(
-        DropdownButton::new("add-jump")
-            .button(
-                Button::new("add-jump-button")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .label(i18n::tr("editor.jump_add")),
-            )
-            .dropdown_menu(move |mut menu, _, _| {
-                if candidates.is_empty() {
-                    return menu.item(
-                        PopupMenuItem::new(i18n::tr("editor.jump_no_candidates")).disabled(true),
-                    );
-                }
-                for (id, name) in &candidates {
-                    let editor = picker_editor.clone();
-                    let id = id.clone();
-                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
-                        editor.jumps.borrow_mut().push(JumpRow {
-                            id: id.clone(),
-                            disabled: Rc::new(Cell::new(false)),
-                        });
-                        refresh(&editor, cx);
-                    }));
-                }
-                menu
+        Combobox::new(&editor.jump_picker)
+            .small()
+            .menu_width(px(260.))
+            // With no candidates left the trigger must not open an empty popup.
+            .disabled(!has_candidates)
+            .placeholder(if has_candidates {
+                i18n::tr("editor.jump_add")
+            } else {
+                i18n::tr("editor.jump_no_candidates")
+            })
+            .search_placeholder(i18n::tr("editor.jump_search"))
+            .empty(|_, cx| {
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(theme::text::META))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(i18n::tr("editor.jump_no_match"))
             }),
     );
     body.into_any_element()
@@ -1336,5 +1441,145 @@ fn save(
             cx,
             i18n::tr_with("editor.error.save", "code", code),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::component::searchable_list::SearchableListDelegate as _;
+
+    fn jump_row(id: &str) -> JumpRow {
+        JumpRow {
+            id: id.to_string(),
+            disabled: Rc::new(Cell::new(false)),
+        }
+    }
+
+    /// Two connections deliberately share a display name: the picker has to
+    /// tell them apart by id.
+    fn connections() -> Vec<(String, String)> {
+        [("c1", "bastion"), ("c2", "bastion"), ("c3", "web-01")]
+            .into_iter()
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn candidates_exclude_existing_jumps() {
+        let candidates = jump_candidates(&connections(), &[jump_row("c1")]);
+        let ids: Vec<&str> = candidates.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["c2", "c3"]);
+        // A jump picker offers only the connections that are still free.
+        assert!(!candidates.iter().any(|item| item.id == "c1"));
+    }
+
+    #[test]
+    fn candidates_keep_shared_names_distinct() {
+        let candidates = jump_candidates(&connections(), &[]);
+        let bastions: Vec<&JumpCandidate> = candidates
+            .iter()
+            .filter(|item| item.title() == "bastion")
+            .collect();
+        assert_eq!(bastions.len(), 2);
+        assert_eq!(bastions[0].value().as_str(), "c1");
+        assert_eq!(bastions[1].value().as_str(), "c2");
+    }
+
+    #[test]
+    fn candidates_filter_by_name() {
+        let candidates = jump_candidates(&connections(), &[jump_row("c1")]);
+        let matches: Vec<&str> = candidates
+            .iter()
+            .filter(|item| item.matches("BAST"))
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(matches, ["c2"]);
+        assert!(candidates.iter().all(|item| !item.matches("missing")));
+    }
+
+    #[test]
+    fn adding_a_jump_never_duplicates_it() {
+        let mut jumps = Vec::new();
+        assert!(add_jump_row(&mut jumps, "c1"));
+        assert!(add_jump_row(&mut jumps, "c2"));
+        assert!(!add_jump_row(&mut jumps, "c1"));
+        let ids: Vec<&str> = jumps.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["c1", "c2"]);
+    }
+
+    #[test]
+    fn removing_a_jump_restores_it_to_the_candidates() {
+        let mut jumps = vec![jump_row("c1"), jump_row("c2")];
+        assert!(
+            jump_candidates(&connections(), &jumps)
+                .iter()
+                .all(|item| item.id != "c2")
+        );
+
+        jumps.remove(1);
+        let candidates = jump_candidates(&connections(), &jumps);
+        assert!(candidates.iter().any(|item| item.id == "c2"));
+        // The remaining row is still filtered out.
+        assert!(!candidates.iter().any(|item| item.id == "c1"));
+    }
+
+    #[gpui_kit::test]
+    fn picker_reset_clears_the_selection_without_emitting(cx: &mut gpui_kit::TestAppContext) {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let picker = cx.new(|cx| {
+                ComboboxState::new(
+                    SearchableVec::new(jump_candidates(&connections(), &[])),
+                    vec![IndexPath::new(0)],
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            });
+            let changes = Rc::new(Cell::new(0));
+            let counter = changes.clone();
+            // Keep the subscription alive for the whole test.
+            let _subscription = cx.subscribe(
+                &picker,
+                move |_, event: &ComboboxEvent<SearchableVec<JumpCandidate>>, _| {
+                    if matches!(event, ComboboxEvent::Change(_)) {
+                        counter.set(counter.get() + 1);
+                    }
+                },
+            );
+
+            // Adding a jump removes it from the candidates and resets the picker.
+            set_jump_candidates(
+                jump_candidates(&connections(), &[jump_row("c1")]),
+                &picker,
+                window,
+                cx,
+            );
+
+            assert!(picker.read(cx).selected_value().is_none());
+            assert!(picker.read(cx).query(cx).is_empty());
+            assert_eq!(changes.get(), 0);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn picker_delegate_filters_candidates(cx: &mut gpui_kit::TestAppContext) {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let mut items = SearchableVec::new(jump_candidates(&connections(), &[jump_row("c1")]));
+            _ = items.perform_search("web", window, cx);
+            assert_eq!(items.items_count(0), 1);
+            assert_eq!(
+                items.item(IndexPath::new(0)).map(|item| item.id.as_str()),
+                Some("c3")
+            );
+
+            _ = items.perform_search("nope", window, cx);
+            assert_eq!(items.items_count(0), 0);
+
+            _ = items.perform_search("", window, cx);
+            assert_eq!(items.items_count(0), 2);
+        });
     }
 }

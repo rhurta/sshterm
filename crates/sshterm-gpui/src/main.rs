@@ -8,7 +8,7 @@
 // macro used by every `rust_i18n::t!` call below.
 rust_i18n::i18n!("locales", fallback = "en");
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod app_icon;
 mod appearance;
 mod connection_dialog;
