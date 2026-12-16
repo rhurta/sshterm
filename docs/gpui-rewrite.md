@@ -298,6 +298,19 @@ stopping releases the SSH process and allows a later restart.
   accent color; the full route is the tab-menu tooltip.
 - Opening WSL asks which distribution to use when more than one is installed.
 
+### Tree selection and shared chrome tokens
+
+- `Workspace::active_connection_id` derives the saved connection behind the
+  focused pane (terminal panel, or the active SFTP tab when no terminal holds the
+  flag) and `Workspace::sync_tree_selection` is the single writer of the tree
+  highlight, called from every open, activate, move and close path.
+- `ConnectionTree::rebuild` restores the selected id across rebuilds, and
+  `select_connection` expands only the node's ancestors and scrolls it into
+  view; a row's identity colour is a left border so it cannot hide the selection.
+- Dialogs size from `theme::dialog_size(window.viewport_size())` and text uses
+  `theme::text::{HERO, SECTION, BODY, CONTROL, META}`; icons use
+  `theme::ICON_ROW` or `theme::ICON_TOOLBAR`.
+
 ## Testing
 
 ### Unit suites (most recently verified)

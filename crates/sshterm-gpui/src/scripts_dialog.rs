@@ -32,7 +32,7 @@ use tokio::sync::oneshot;
 use crate::console::{ConsolePanel, LoadedScript};
 use crate::i18n;
 use crate::scripts_tree;
-use crate::theme::opaque_surface;
+use crate::theme::{self, opaque_surface};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -185,7 +185,13 @@ fn build(
 
     let is_load = mode == Mode::Load;
     let window_handle = window.window_handle();
+    let focused_once = Rc::new(Cell::new(false));
     window.open_dialog(cx, move |dialog, window, cx| {
+        if !focused_once.replace(true) {
+            let primary = if is_load { &state.search } else { &state.name };
+            primary.update(cx, |input, cx| input.focus(window, cx));
+        }
+        let (width, height) = theme::dialog_size(window.viewport_size());
         let state = state.clone();
         let ready = script_store::status(&state.scripts).state == "ready";
         let tree = if ready {
@@ -247,32 +253,34 @@ fn build(
                 i18n::tr("scripts.title.save")
             })
             .bg(opaque_surface(cx.theme().popover))
-            .width(px(620.))
+            .width(width)
+            .h(height)
+            .centered()
             .footer(
                 DialogFooter::new()
                     .child(
-                        DialogClose::new()
-                            .trigger(|button| button.label(i18n::tr("scripts.cancel"))),
+                        DialogClose::new().trigger(|button| {
+                            button.small().label(i18n::tr("scripts.cancel"))
+                        }),
                     )
                     .when(!is_load && state.loaded.is_some(), |footer| {
                         let state = state.clone();
                         footer.child(
-                            div().size_full().child(
-                                Button::new("scripts-save-as-new")
-                                    .w_full()
-                                    .label(i18n::tr("scripts.save_as_new"))
-                                    .disabled(!primary_enabled)
-                                    .on_click(move |_, window, cx| {
-                                        if save(&state, true, false, cx) {
-                                            window.close_dialog(cx);
-                                        }
-                                    }),
-                            ),
+                            Button::new("scripts-save-as-new")
+                                .small()
+                                .label(i18n::tr("scripts.save_as_new"))
+                                .disabled(!primary_enabled)
+                                .on_click(move |_, window, cx| {
+                                    if save(&state, true, false, cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                }),
                         )
                     })
                     .child(
                         DialogAction::new().child(
                             Button::new("scripts-primary")
+                                .small()
                                 .label(primary)
                                 .primary()
                                 .disabled(!primary_enabled),
@@ -319,7 +327,11 @@ fn body_view(
     let theme = cx.theme().clone();
     let is_load = state.mode == Mode::Load;
 
-    let mut content = v_flex().gap_2();
+    let mut content = v_flex()
+        .flex_1()
+        .min_h_0()
+        .gap_2()
+        .overflow_y_scrollbar();
 
     if !ready {
         let status = script_store::status(&state.scripts);
@@ -331,18 +343,25 @@ fn body_view(
                 .py_2()
                 .rounded(px(6.))
                 .bg(theme.warning.opacity(0.12))
-                .child(Icon::new(IconName::TriangleAlert).size_4().text_color(theme.warning))
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .with_size(px(theme::ICON_ROW))
+                        .text_color(theme.warning),
+                )
                 .child(
                     v_flex()
                         .flex_1()
                         .gap_2()
-                        .child(div().text_size(px(12.)).text_color(theme.warning).child(
-                            match status.state {
-                                "needs_password" => i18n::tr("scripts.needs_password"),
-                                "closed" => i18n::tr("scripts.locked"),
-                                _ => i18n::tr("scripts.unavailable"),
-                            },
-                        ))
+                        .child(
+                            div()
+                                .text_size(px(theme::text::CONTROL))
+                                .text_color(theme.warning)
+                                .child(match status.state {
+                                    "needs_password" => i18n::tr("scripts.needs_password"),
+                                    "closed" => i18n::tr("scripts.locked"),
+                                    _ => i18n::tr("scripts.unavailable"),
+                                }),
+                        )
                         .when(status.state == "needs_password", |this| {
                             let state = state.clone();
                             let handle = window_handle.clone();
@@ -378,7 +397,7 @@ fn body_view(
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::CONTROL))
                             .text_color(theme.muted_foreground)
                             .child(i18n::tr("scripts.name")),
                     )
@@ -410,7 +429,7 @@ fn body_view(
     if let Some((message, is_error)) = state.message.borrow().clone() {
         content = content.child(
             div()
-                .text_size(px(11.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(if is_error {
                     theme.danger
                 } else {
@@ -566,14 +585,14 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .child(
                     Button::new("scripts-prompt-ok")
                         .primary()
-                        .xsmall()
+                        .small()
                         .label(i18n::tr("scripts.ok"))
                         .on_click(move |_, _, cx| confirm_prompt(&ok_state, cx)),
                 )
                 .child(
                     Button::new("scripts-prompt-cancel")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(i18n::tr("scripts.cancel"))
                         .on_click(move |_, _, cx| cancel_prompt(&cancel_state, cx)),
                 );
@@ -596,7 +615,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
             prompt_row = prompt_row
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .child(i18n::tr("scripts.move_to_label")),
                 )
                 .child(
@@ -677,14 +696,14 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
             prompt_row = prompt_row
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.warning)
                         .child(i18n::tr_with("scripts.delete_confirm", "name", label)),
                 )
                 .child(
                     Button::new("scripts-delete-confirm")
                         .danger()
-                        .xsmall()
+                        .small()
                         .label(i18n::tr("scripts.delete"))
                         .on_click(move |_, _, cx| {
                             match script_store::delete(&delete_state.scripts, &id) {
@@ -704,7 +723,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .child(
                     Button::new("scripts-delete-cancel")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(i18n::tr("scripts.cancel"))
                         .on_click(move |_, _, cx| cancel_prompt(&cancel_state, cx)),
                 );
@@ -716,14 +735,14 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
             prompt_row = prompt_row
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.warning)
                         .child(i18n::tr_with("scripts.replace_confirm", "name", name)),
                 )
                 .child(
                     Button::new("scripts-overwrite-confirm")
                         .danger()
-                        .xsmall()
+                        .small()
                         .label(i18n::tr("scripts.replace"))
                         .on_click(move |_, window, cx| {
                             *save_state.prompt.borrow_mut() = Prompt::None;
@@ -736,7 +755,7 @@ fn toolbar(state: &Rc<State>, prompt: &Prompt, ready: bool, cx: &mut App) -> imp
                 .child(
                     Button::new("scripts-overwrite-cancel")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(i18n::tr("scripts.cancel"))
                         .on_click(move |_, _, cx| cancel_prompt(&cancel_state, cx)),
                 );
@@ -760,8 +779,6 @@ fn tree_view(
     let selected = state.selected.borrow().clone();
     let mut list = div()
         .id("scripts-tree")
-        .w(if is_load { px(240.) } else { px(588.) })
-        .max_h(px(320.))
         .min_h(px(120.))
         .py_1()
         .overflow_y_scrollbar()
@@ -770,13 +787,18 @@ fn tree_view(
         .border_color(theme.border)
         .bg(theme.background)
         .pl(px(0.));
+    list = if is_load {
+        list.w(px(240.))
+    } else {
+        list.w_full()
+    };
 
     if rows.is_empty() {
         list = list.child(
             div()
                 .px_3()
                 .py_2()
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(theme.muted_foreground)
                 .child(if is_load {
                     i18n::tr("scripts.no_match")
@@ -798,7 +820,7 @@ fn tree_view(
             .rounded(px(4.))
             .mx_1()
             .cursor_pointer()
-            .text_size(px(12.))
+            .text_size(px(theme::text::CONTROL))
             .pl(px(8. + row.depth as f32 * 14.));
         if is_selected {
             item = item.bg(theme.accent.opacity(0.18));
@@ -810,11 +832,11 @@ fn tree_view(
                 } else {
                     IconName::ChevronRight
                 })
-                .size_3()
+                .with_size(px(theme::ICON_ROW))
                 .text_color(theme.muted_foreground),
             );
         } else {
-            item = item.child(div().w(px(12.)));
+            item = item.child(div().w(px(theme::ICON_ROW)));
         }
         item = item.child(
             Icon::new(if is_folder {
@@ -822,7 +844,7 @@ fn tree_view(
             } else {
                 IconName::FileText
             })
-            .size_3()
+            .with_size(px(theme::ICON_ROW))
             .text_color(if is_folder {
                 theme.muted_foreground
             } else {
@@ -830,7 +852,11 @@ fn tree_view(
             }),
         );
         if row.favorite {
-            item = item.child(Icon::new(IconName::Star).size_3().text_color(theme.warning));
+            item = item.child(
+                Icon::new(IconName::Star)
+                    .with_size(px(theme::ICON_ROW))
+                    .text_color(theme.warning),
+            );
         }
         item = item.child(
             div()
@@ -867,15 +893,13 @@ fn preview_view(detail: Option<&ScriptDetail>, cx: &mut App) -> impl IntoElement
     let mut panel = div()
         .flex_1()
         .min_w_0()
-        .max_h(px(320.))
         .min_h(px(120.))
         .p_2()
-        .overflow_y_scrollbar()
         .rounded(px(6.))
         .border_1()
         .border_color(theme.border)
         .bg(theme.secondary)
-        .text_size(px(12.));
+        .text_size(px(theme::text::CONTROL));
     panel = match detail {
         Some(detail) => panel.child(detail.body.clone()),
         None => panel.child(

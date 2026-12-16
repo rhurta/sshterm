@@ -14,7 +14,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tree::{Tree, TreeEvent, TreeItem, TreeState};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _,
@@ -27,7 +27,7 @@ use sshterm_core::vault_service::{self, VaultState};
 
 use crate::connection_dialog;
 use crate::i18n;
-use crate::theme::opaque_surface;
+use crate::theme::{ICON_ROW, dialog_size, opaque_surface, text};
 use crate::workspace::{LocalShell, OpenRequest, Workspace};
 
 /// Floating label following a connection row dragged onto the dock.
@@ -160,7 +160,68 @@ impl ConnectionTree {
         self.search.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    /// Highlight `id` as the focused connection without taking keyboard focus.
+    pub fn select_connection(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let Some(id) = id else {
+            // No pane owns a connection: keep the last row, which `rebuild`
+            // drops on its own once the node is gone.
+            return;
+        };
+        let selected = self
+            .tree_state
+            .read(cx)
+            .selected_item()
+            .is_some_and(|item| item.id.as_ref() == id.as_str());
+        if selected {
+            return;
+        }
+        let key = SharedString::from(id.as_str());
+        if self.tree_state.read(cx).index_of(&key).is_none() && !self.reveal_selection(&id, cx) {
+            return;
+        }
+        let Some(ix) = self.tree_state.read(cx).index_of(&key) else {
+            return;
+        };
+        self.tree_state.update(cx, |state, cx| {
+            state.set_selected_index(Some(ix), cx);
+            state.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
+        });
+        cx.notify();
+    }
+
+    /// Opens only the folders that hide `id`, then rebuilds; false when the node is gone.
+    fn reveal_selection(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let ancestors = {
+            let guard = vault_service::lock_state(&self.vault);
+            let Some(vault) = guard.as_ref() else {
+                return false;
+            };
+            match ancestor_folders(&vault.data.tree, id) {
+                Some(ancestors) => ancestors,
+                None => return false,
+            }
+        };
+        let mut changed = false;
+        for ancestor in ancestors {
+            if self.expanded.get(&ancestor).is_some_and(|open| !open) {
+                self.expanded.insert(ancestor, true);
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild(cx);
+        }
+        true
+    }
+
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
+        // `set_items` drops the tree's selection; remember the row so a refresh
+        // (session events, vault edits) keeps it highlighted.
+        let selected = self
+            .tree_state
+            .read(cx)
+            .selected_item()
+            .map(|item| item.id.to_string());
         let mut meta = BTreeMap::new();
         let vault_items = {
             let guard = vault_service::lock_state(&self.vault);
@@ -204,8 +265,15 @@ impl ConnectionTree {
             .collect();
         items.extend(vault_items);
         self.meta = meta;
-        self.tree_state
-            .update(cx, |state, cx| state.set_items(items, cx));
+        self.tree_state.update(cx, |state, cx| {
+            state.set_items(items, cx);
+            if let Some(ix) = selected
+                .as_deref()
+                .and_then(|id| state.index_of(&SharedString::from(id)))
+            {
+                state.set_selected_index(Some(ix), cx);
+            }
+        });
     }
 }
 
@@ -308,10 +376,12 @@ fn prompt_dialog(
         }
         let input = input.clone();
         let on_ok = on_ok.clone();
+        let (width, _) = dialog_size(window.viewport_size());
         dialog
             .title(title.clone())
             .bg(opaque_surface(cx.theme().popover))
-            .width(px(380.))
+            .centered()
+            .width(width)
             .footer(
                 DialogFooter::new()
                     .child(
@@ -341,24 +411,36 @@ fn confirm_dialog(
     let on_ok = std::rc::Rc::new(on_ok);
     let title = title.into();
     let ok_label = ok_label.into();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    let ok_focus = cx.focus_handle();
+    let focused_once = std::rc::Rc::new(std::cell::Cell::new(false));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if !focused_once.get() {
+            focused_once.set(true);
+            ok_focus.focus(window, cx);
+        }
         let on_ok = on_ok.clone();
         let message = message.clone();
+        let (width, _) = dialog_size(window.viewport_size());
         dialog
             .title(title.clone())
             .bg(opaque_surface(cx.theme().popover))
-            .width(px(420.))
+            .centered()
+            .width(width)
             .footer(
                 DialogFooter::new()
                     .child(
                         DialogClose::new().trigger(|button| button.label(i18n::tr("tree.cancel"))),
                     )
                     .child(
-                        DialogAction::new()
-                            .child(Button::new("ok").label(ok_label.clone()).danger()),
+                        DialogAction::new().child(
+                            Button::new("ok")
+                                .label(ok_label.clone())
+                                .danger()
+                                .track_focus(&ok_focus),
+                        ),
                     ),
             )
-            .child(div().text_size(px(13.)).child(message))
+            .child(div().text_size(px(text::BODY)).child(message))
             .on_ok(move |_, window, cx| on_ok(window, cx))
     });
 }
@@ -607,6 +689,24 @@ fn folder_name(node: &TreeNode, id: &str) -> Option<String> {
     }
 }
 
+/// Folder ids holding `id`, innermost first; `None` when `id` is not in the tree.
+fn ancestor_folders(tree: &[TreeNode], id: &str) -> Option<Vec<String>> {
+    if !store::tree::contains_id(tree, id) {
+        return None;
+    }
+    let mut chain = Vec::new();
+    let mut current = id.to_string();
+    // Bounded so a malformed tree cannot spin here.
+    while chain.len() < 64 {
+        let Some(Some(parent)) = store::tree::parent_of(tree, &current) else {
+            break;
+        };
+        chain.push(parent.clone());
+        current = parent;
+    }
+    Some(chain)
+}
+
 /// Copies a connection next to the original, including root-level ones.
 fn duplicate_connection(vault: &mut sshterm_core::vault::Vault, id: &str) -> Result<(), String> {
     let mut conn = store::find(vault, id).ok_or("connection_not_found")?;
@@ -676,6 +776,8 @@ impl Render for ConnectionTree {
                     .workspace
                     .update(cx, |ws, cx| ws.select_node(id, window, cx));
             }
+        } else {
+            *self.reported_selection.borrow_mut() = None;
         }
 
         let theme = cx.theme();
@@ -706,19 +808,22 @@ impl Render for ConnectionTree {
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(px(text::SECTION))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(i18n::tr("tree.connections")),
             )
             .child(
+                // Glyph is a child, so the kit treats this as a normal button and pads it by size*0.2;
+                // px_0 keeps the full square for the icon.
                 h_flex()
                     .items_center()
                     .gap_1()
                     .child(
                         Button::new("tree-new-connection")
                             .ghost()
-                            .small()
-                            .icon(IconName::Plus)
+                            .size(px(24.))
+                            .px_0()
+                            .child(Icon::new(IconName::Plus).size(px(ICON_ROW)))
                             .tooltip(i18n::tr("tree.new_connection"))
                             .on_click(move |_, window, cx| {
                                 let _ = new_conn_workspace
@@ -728,8 +833,9 @@ impl Render for ConnectionTree {
                     .child(
                         Button::new("tree-new-folder")
                             .ghost()
-                            .small()
-                            .icon(IconName::Folder)
+                            .size(px(24.))
+                            .px_0()
+                            .child(Icon::new(IconName::Folder).size(px(ICON_ROW)))
                             .tooltip(i18n::tr("tree.new_folder"))
                             .on_click(move |_, window, cx| {
                                 let _ = new_folder_workspace
@@ -739,8 +845,9 @@ impl Render for ConnectionTree {
                     .child(
                         Button::new("tree-import")
                             .ghost()
-                            .small()
-                            .icon(IconName::ArrowDown)
+                            .size(px(24.))
+                            .px_0()
+                            .child(Icon::new(IconName::ArrowDown).size(px(ICON_ROW)))
                             .tooltip(i18n::tr("tree.import"))
                             .on_click(move |_, window, cx| {
                                 crate::import_dialog::open(
@@ -755,8 +862,9 @@ impl Render for ConnectionTree {
                     .child(
                         Button::new("tree-export")
                             .ghost()
-                            .small()
-                            .icon(IconName::ArrowUp)
+                            .size(px(24.))
+                            .px_0()
+                            .child(Icon::new(IconName::ArrowUp).size(px(ICON_ROW)))
                             .tooltip(i18n::tr("tree.export"))
                             .on_click(move |_, window, cx| {
                                 crate::export_dialog::open(
@@ -838,7 +946,7 @@ impl Render for ConnectionTree {
                     .px_4()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(text::CONTROL))
                             .text_color(theme.muted_foreground)
                             .text_center()
                             .child(i18n::tr("tree.no_matches")),
@@ -888,7 +996,7 @@ impl Render for ConnectionTree {
                                 },
                             )
                             .child(
-                        Tree::new(&self.tree_state, move |ix, entry, _, _, cx| {
+                        Tree::new(&self.tree_state, move |ix, entry, selected, _, cx| {
                             let id = entry.item().id.to_string();
                             let expanded = entry.is_expanded();
                             let depth = entry.depth();
@@ -915,7 +1023,16 @@ impl Render for ConnectionTree {
                                 // row's height; two-line connection rows need
                                 // the same fixed height or they overlap.
                                 .h(px(40.))
-                                .when_some(row.color, |item, color| item.bg(color.opacity(0.14)))
+                                // The identity color is an edge marker, never a
+                                // row fill, so it cannot cover the selection.
+                                .when(selected, |item| {
+                                    item.border_l_2().border_color(
+                                        row.color.unwrap_or_else(|| cx.theme().accent),
+                                    )
+                                })
+                                .when_some(row.color.filter(|_| !selected), |item, color| {
+                                    item.border_l_2().border_color(color.opacity(0.7))
+                                })
                                 .on_click(move |_, window, cx| {
                                     // A single click selects the row for the
                                     // properties pane; a double click opens it.
@@ -1025,7 +1142,7 @@ impl Render for ConnectionTree {
                                                         .gap_1()
                                                         .child(
                                                             div()
-                                                                .text_size(px(12.))
+                                                                .text_size(px(text::CONTROL))
                                                                 .truncate()
                                                                 .child(label),
                                                         )
@@ -1041,7 +1158,7 @@ impl Render for ConnectionTree {
                                                 .when_some(row.detail, |this, detail| {
                                                     this.child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(text::META))
                                                             .text_color(cx.theme().muted_foreground)
                                                             .truncate()
                                                             .child(detail),
@@ -1051,7 +1168,7 @@ impl Render for ConnectionTree {
                                         .when_some(row.count, |this, count| {
                                             this.child(
                                                 div()
-                                                    .text_size(px(11.))
+                                                    .text_size(px(text::META))
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child(count.to_string()),
                                             )
@@ -1207,7 +1324,7 @@ impl Render for ConnectionTree {
                             div()
                                 .px_3()
                                 .py_2()
-                                .text_size(px(12.))
+                                .text_size(px(text::CONTROL))
                                 .text_color(theme.muted_foreground)
                                 .child(i18n::tr("tree.empty_vault")),
                         )
@@ -1219,8 +1336,44 @@ impl Render for ConnectionTree {
 
 #[cfg(test)]
 mod tests {
-    use super::is_type_to_search_character;
+    use super::{ancestor_folders, is_type_to_search_character};
     use gpui_kit::Keystroke;
+    use sshterm_core::vault::TreeNode;
+
+    fn folder(id: &str, children: Vec<TreeNode>) -> TreeNode {
+        TreeNode::Folder {
+            id: id.to_string(),
+            name: id.to_string(),
+            children,
+            highlight: Vec::new(),
+            color: None,
+        }
+    }
+
+    #[test]
+    fn ancestor_folders_walk_every_hiding_folder() {
+        let tree = vec![
+            folder(
+                "outer",
+                vec![folder("inner", vec![TreeNode::Connection { id: "c1".into() }])],
+            ),
+            TreeNode::Connection { id: "root".into() },
+        ];
+        assert_eq!(
+            ancestor_folders(&tree, "c1"),
+            Some(vec!["inner".to_string(), "outer".to_string()])
+        );
+        // A row at the root opens nothing and still counts as found.
+        assert_eq!(ancestor_folders(&tree, "root"), Some(Vec::new()));
+        assert_eq!(ancestor_folders(&tree, "outer"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn ancestor_folders_report_a_missing_node() {
+        assert_eq!(ancestor_folders(&[], "gone"), None);
+        let tree = vec![folder("only", Vec::new())];
+        assert_eq!(ancestor_folders(&tree, "gone"), None);
+    }
 
     #[test]
     fn plain_characters_start_type_to_search() {

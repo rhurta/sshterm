@@ -27,7 +27,7 @@ use tokio::runtime::Handle;
 use crate::console::ConsoleSession;
 use crate::i18n;
 use crate::terminal_session::SessionIo;
-use crate::theme::background_with_opacity;
+use crate::theme::{self, background_with_opacity};
 use crate::workspace::Workspace;
 
 pub struct TerminalPanel {
@@ -311,7 +311,7 @@ impl Panel for TerminalPanel {
             let entity = cx.entity_id();
             div()
                 .id(("tab-jump", entity))
-                .text_size(px(10.))
+                .text_size(px(theme::text::META))
                 .text_color(theme.accent)
                 .child(SharedString::from(label))
                 .tooltip(move |_, cx| {
@@ -324,32 +324,30 @@ impl Panel for TerminalPanel {
             let connection_id = self.connection_id.clone();
             let protected = self.protected;
             let entity = cx.entity_id();
-            div()
-                .id(("tab-protect", entity))
-                .cursor_pointer()
-                .text_color(if protected {
-                    theme.warning
-                } else {
-                    theme.muted_foreground
-                })
+            let label = if protected {
+                i18n::tr("terminal.allow")
+            } else {
+                i18n::tr("terminal.protect")
+            };
+            Button::new(("tab-protect", entity))
+                .ghost()
+                .xsmall()
+                .toggled(protected)
+                .tooltip(label.clone())
+                .accessibility_label(label)
                 .child(
                     Icon::new(if protected {
                         gpui_kit::assets::IconName::Lock
                     } else {
                         gpui_kit::assets::IconName::LockOpen
                     })
-                    .size_3(),
+                    .size(px(theme::ICON_ROW))
+                    .text_color(if protected {
+                        theme.warning
+                    } else {
+                        theme.muted_foreground
+                    }),
                 )
-                .tooltip(move |_, cx| {
-                    cx.new(|_| {
-                        gpui_kit::component::tooltip::Tooltip::new(if protected {
-                            i18n::tr("terminal.allow")
-                        } else {
-                            i18n::tr("terminal.protect")
-                        })
-                    })
-                    .into()
-                })
                 .on_click(move |_, _, cx| {
                     let Some(connection_id) = connection_id.clone() else {
                         return;
@@ -594,14 +592,14 @@ impl Render for EmptyPanel {
                     )
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(px(theme::text::SECTION))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .child(i18n::tr("terminal.empty")),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::CONTROL))
                             .text_color(theme.muted_foreground)
                             .text_center()
                             .child(i18n::tr("terminal.empty_hint")),

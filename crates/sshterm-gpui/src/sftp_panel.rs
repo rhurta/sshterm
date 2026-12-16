@@ -36,7 +36,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use crate::i18n;
-use crate::theme::{background_with_opacity, opaque_surface};
+use crate::theme::{self, background_with_opacity, opaque_surface};
 use crate::workspace::Workspace;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -803,23 +803,24 @@ impl SftpPanel {
         let conflicts = prompt.conflicts.clone();
         let sources = prompt.sources.clone();
         let destination = prompt.destination.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let weak = weak.clone();
             let direction = direction.clone();
             let sources = sources.clone();
             let destination = destination.clone();
+            let (width, _) = theme::dialog_size(window.viewport_size());
             let mut list = v_flex()
                 .gap_1()
                 .max_h(px(240.))
                 .id("sftp-conflict-list")
                 .overflow_y_scroll();
             for name in conflicts.iter().take(10) {
-                list = list.child(div().text_size(px(12.)).child(name.clone()));
+                list = list.child(div().text_size(px(theme::text::CONTROL)).child(name.clone()));
             }
             if conflicts.len() > 10 {
                 list = list.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::META))
                         .text_color(cx.theme().muted_foreground)
                         .child(i18n::tr_with(
                             "sftp.conflict_more",
@@ -831,7 +832,8 @@ impl SftpPanel {
             dialog
                 .title(i18n::tr("sftp.overwrite_title"))
                 .bg(opaque_surface(cx.theme().popover))
-                .width(px(460.))
+                .width(width)
+                .centered()
                 .footer(
                     DialogFooter::new()
                         .child(
@@ -851,7 +853,7 @@ impl SftpPanel {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(theme::text::CONTROL))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(i18n::tr("sftp.existing")),
                         )
@@ -914,10 +916,12 @@ impl SftpPanel {
             let weak = weak.clone();
             let input = input.clone();
             let target = target.clone();
+            let (width, _) = theme::dialog_size(window.viewport_size());
             dialog
                 .title(title.clone())
                 .bg(opaque_surface(cx.theme().popover))
-                .width(px(420.))
+                .width(width)
+                .centered()
                 .footer(
                     DialogFooter::new()
                         .child(
@@ -1015,21 +1019,22 @@ impl SftpPanel {
         }
         let weak = cx.entity().downgrade();
         let count = targets.len();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let weak = weak.clone();
             let targets = targets.clone();
+            let (width, _) = theme::dialog_size(window.viewport_size());
             let mut list = v_flex()
                 .gap_1()
                 .max_h(px(240.))
                 .id("sftp-delete-list")
                 .overflow_y_scroll();
             for path in targets.iter().take(10) {
-                list = list.child(div().text_size(px(12.)).child(path.clone()));
+                list = list.child(div().text_size(px(theme::text::CONTROL)).child(path.clone()));
             }
             if targets.len() > 10 {
                 list = list.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::META))
                         .text_color(cx.theme().muted_foreground)
                         .child(i18n::tr_with(
                             "sftp.conflict_more",
@@ -1041,7 +1046,8 @@ impl SftpPanel {
             dialog
                 .title(i18n::tr_with("sftp.delete_title", "count", count))
                 .bg(opaque_surface(cx.theme().popover))
-                .width(px(460.))
+                .width(width)
+                .centered()
                 .footer(
                     DialogFooter::new()
                         .child(
@@ -1061,7 +1067,7 @@ impl SftpPanel {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(theme::text::CONTROL))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(i18n::tr("sftp.delete_warning")),
                         )
@@ -1150,6 +1156,7 @@ impl SftpPanel {
         let drives = self.drives.clone();
         let weak = cx.entity().downgrade();
         DropdownButton::new("sftp-drive-picker")
+            .small()
             .button(Button::new("sftp-drive-button").ghost().label(label))
             .dropdown_menu(move |mut menu, _, _| {
                 for drive in drives.clone() {
@@ -1210,7 +1217,7 @@ impl SftpPanel {
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SECTION))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(label),
             )
@@ -1299,7 +1306,7 @@ impl SftpPanel {
             .flex()
             .items_center()
             .gap_1()
-            .text_size(px(11.))
+            .text_size(px(theme::text::META))
             .text_color(color)
             .on_click(move |_, _, cx| {
                 let _ = weak.update(cx, |panel, cx| panel.set_sort(which, key, cx));
@@ -1317,13 +1324,18 @@ impl SftpPanel {
                     } else {
                         IconName::ChevronUp
                     })
-                    .size_3(),
+                    .size(px(theme::ICON_ROW)),
                 )
             })
             .into_any_element()
     }
 
-    fn pane_view(&mut self, which: Which, cx: &mut Context<Self>) -> AnyElement {
+    fn pane_view(
+        &mut self,
+        which: Which,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let visible = self.pane(which).visible(cx);
         let loading = self.pane(which).loading;
@@ -1340,7 +1352,7 @@ impl SftpPanel {
                 .justify_center()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.muted_foreground)
                         .child(i18n::tr("sftp.loading")),
                 )
@@ -1354,7 +1366,7 @@ impl SftpPanel {
                 .px_4()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.danger)
                         .text_center()
                         .child(message),
@@ -1368,7 +1380,7 @@ impl SftpPanel {
                 .justify_center()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.muted_foreground)
                         .child(i18n::tr("sftp.empty")),
                 )
@@ -1422,15 +1434,22 @@ impl SftpPanel {
                                     .gap_2()
                                     .w_full()
                                     .px_2()
-                                    .child(Icon::new(icon).size_4().text_color(icon_color))
+                                    .child(
+                                        Icon::new(icon)
+                                            .size(px(theme::ICON_ROW))
+                                            .text_color(icon_color),
+                                    )
                                     .child(v_flex().flex_1().min_w_0().child(
-                                        div().truncate().text_size(px(12.)).child(row.name.clone()),
+                                        div()
+                                            .truncate()
+                                            .text_size(px(theme::text::CONTROL))
+                                            .child(row.name.clone()),
                                     ))
                                     .child(
                                         div()
                                             .w(px(70.))
                                             .text_right()
-                                            .text_size(px(11.))
+                                            .text_size(px(theme::text::META))
                                             .text_color(cx.theme().muted_foreground)
                                             .child(row.size.map(human_size).unwrap_or_default()),
                                     )
@@ -1438,7 +1457,7 @@ impl SftpPanel {
                                         div()
                                             .w(px(110.))
                                             .text_right()
-                                            .text_size(px(11.))
+                                            .text_size(px(theme::text::META))
                                             .text_color(cx.theme().muted_foreground)
                                             .child(
                                                 row.modified.map(format_time).unwrap_or_default(),
@@ -1456,6 +1475,11 @@ impl SftpPanel {
         };
 
         let list_focus = self.pane(which).list_focus.clone();
+        let list_focus_color = if list_focus.is_focused(window) {
+            theme.accent
+        } else {
+            theme.transparent
+        };
         let key_panel = cx.entity().downgrade();
         let key_search = self.pane(which).search.clone();
 
@@ -1483,6 +1507,7 @@ impl SftpPanel {
                     .child(
                         Button::new(("sftp-up", which as usize))
                             .ghost()
+                            .small()
                             .icon(IconName::ArrowUp)
                             .tooltip(i18n::tr("sftp.parent"))
                             .disabled(parent_none)
@@ -1493,6 +1518,7 @@ impl SftpPanel {
                     .child(
                         Button::new(("sftp-refresh", which as usize))
                             .ghost()
+                            .small()
                             .icon(IconName::RotateCw)
                             .tooltip(i18n::tr("sftp.refresh"))
                             .on_click(move |_, _, cx| {
@@ -1505,11 +1531,12 @@ impl SftpPanel {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&path_input)),
+                            .child(Input::new(&path_input).small()),
                     )
                     .child(
                         Button::new(("sftp-go", which as usize))
                             .ghost()
+                            .small()
                             .label(i18n::tr("sftp.go"))
                             .on_click(move |_, _, cx| {
                                 let _ =
@@ -1549,7 +1576,7 @@ impl SftpPanel {
                     })
                     .child(
                         Input::new(&self.pane(which).search)
-                            .prefix(Icon::new(IconName::Search).size_4())
+                            .prefix(Icon::new(IconName::Search).size(px(theme::ICON_ROW)))
                             .cleanable(true),
                     ),
             )
@@ -1563,7 +1590,7 @@ impl SftpPanel {
                     .border_color(theme.border)
                     // Matches the row's leading file-type icon so the Name
                     // column lines up with the rows beneath it.
-                    .child(div().w(px(16.)))
+                    .child(div().w(px(theme::ICON_ROW)))
                     .child(self.sort_cell(
                         which,
                         SortKey::Name,
@@ -1598,6 +1625,11 @@ impl SftpPanel {
                     .min_h_0()
                     .overflow_hidden()
                     .track_focus(&list_focus)
+                    // The list owns the arrow and type-ahead keys, so it rings
+                    // itself while it holds focus (constant 2 px inset: the
+                    // border only changes colour, never geometry).
+                    .border_2()
+                    .border_color(list_focus_color)
                     // Type-ahead jumps to the filter; arrows walk the list and
                     // Enter opens the selected folder.
                     .on_key_down(move |event, window, cx| {
@@ -1659,7 +1691,7 @@ impl SftpPanel {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SECTION))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(i18n::tr("sftp.transfers")),
                     )
@@ -1667,7 +1699,7 @@ impl SftpPanel {
                     .when_some(self.transfer_error.clone(), |this, error| {
                         this.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(theme::text::META))
                                 .text_color(theme.danger)
                                 .child(error),
                         )
@@ -1734,20 +1766,24 @@ impl SftpPanel {
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(Icon::new(icon).size_3().text_color(theme.muted_foreground))
+                    .child(
+                        Icon::new(icon)
+                            .size(px(theme::ICON_ROW))
+                            .text_color(theme.muted_foreground),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(theme::text::CONTROL))
                                     .truncate()
                                     .child(transfer.current_file.clone()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(theme::text::META))
                                     .text_color(status_color)
                                     .truncate()
                                     .child(status_text),
@@ -1932,23 +1968,23 @@ impl Render for SftpPanel {
                     .items_center()
                     .gap_2()
                     .px_3()
-                    .py_2()
+                    .h(px(32.))
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
                         Icon::new(IconName::FolderOpen)
-                            .size_4()
+                            .size(px(theme::ICON_ROW))
                             .text_color(theme.primary),
                     )
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(px(theme::text::SECTION))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(self.name.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::CONTROL))
                             .text_color(theme.muted_foreground)
                             .child(status),
                     ),
@@ -1958,7 +1994,7 @@ impl Render for SftpPanel {
                     div()
                         .px_3()
                         .py_2()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::META))
                         .text_color(theme.danger)
                         .child(error),
                 )
@@ -1975,13 +2011,13 @@ impl Render for SftpPanel {
                         .border_color(theme.warning)
                         .child(
                             Icon::new(IconName::TriangleAlert)
-                                .size_3()
+                                .size(px(theme::ICON_ROW))
                                 .text_color(theme.warning),
                         )
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.))
+                                .text_size(px(theme::text::META))
                                 .text_color(theme.warning)
                                 .child(notice),
                         )
@@ -2005,8 +2041,14 @@ impl Render for SftpPanel {
                     .child(
                         resizable_panel().child(
                             h_resizable("sftp-panes")
-                                .child(resizable_panel().child(self.pane_view(Which::Local, cx)))
-                                .child(resizable_panel().child(self.pane_view(Which::Remote, cx))),
+                                .child(
+                                    resizable_panel()
+                                        .child(self.pane_view(Which::Local, window, cx)),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .child(self.pane_view(Which::Remote, window, cx)),
+                                ),
                         ),
                     )
                     .child(

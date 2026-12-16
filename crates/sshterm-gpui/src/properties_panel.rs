@@ -38,6 +38,7 @@ use crate::connection_dialog::{
 };
 use crate::file_picker;
 use crate::i18n;
+use crate::theme;
 use crate::workspace::Workspace;
 
 /// Width of the label column, matching the reference 100px label / flexible
@@ -814,6 +815,21 @@ fn hex_from_hsla(color: Hsla) -> String {
     )
 }
 
+/// Whichever theme ink (foreground or background) contrasts more with `fill`,
+/// so a check mark stays legible on every preset swatch in every theme.
+fn ink_on(fill: Hsla, theme: &Theme) -> Hsla {
+    let luminance = |color: Hsla| {
+        let rgba = Rgba::from(color);
+        0.2126 * rgba.r + 0.7152 * rgba.g + 0.0722 * rgba.b
+    };
+    let base = luminance(fill);
+    if (luminance(theme.foreground) - base).abs() >= (luminance(theme.background) - base).abs() {
+        theme.foreground
+    } else {
+        theme.background
+    }
+}
+
 /// The SFTP overrides, or the message shown when the port is not a port.
 fn next_sftp(port: &str, start_dir: &str) -> Result<Option<SftpOptions>, String> {
     let port = port.trim();
@@ -1250,7 +1266,7 @@ impl Render for PropertiesPanel {
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(px(theme::text::SECTION))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(i18n::tr("props.title")),
             );
@@ -1263,7 +1279,7 @@ impl Render for PropertiesPanel {
                 Button::new("properties-edit")
                     .ghost()
                     .small()
-                    .icon(IconName::Settings2)
+                    .icon(gpui_kit::assets::IconName::SquarePen)
                     .label(i18n::tr("props.edit"))
                     .tooltip(i18n::tr("props.edit_tooltip"))
                     .on_click(move |_, window, cx| {
@@ -1316,7 +1332,7 @@ impl Render for PropertiesPanel {
                 div()
                     .px_2()
                     .pb_1()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::META))
                     .text_color(theme.danger)
                     .child(error),
             );
@@ -1355,7 +1371,7 @@ fn label_cell(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
         .w(px(LABEL_WIDTH))
         .px_2()
         .py_1()
-        .text_size(px(12.))
+        .text_size(px(theme::text::CONTROL))
         .bg(theme.description_list_label)
         .text_color(theme.description_list_label_foreground)
         .child(label.into())
@@ -1440,7 +1456,7 @@ fn property_row(
             .min_w_0()
             .px_2()
             .py_1()
-            .text_size(px(12.))
+            .text_size(px(theme::text::CONTROL))
             .bg(theme.background)
             .text_color(theme.foreground)
             .border_1()
@@ -1541,11 +1557,21 @@ fn color_cell(
     for (index, preset) in IDENTITY_PRESETS.into_iter().enumerate() {
         let color = parse_hex(preset).unwrap_or_else(gpui_kit::transparent_black);
         let selected = effective.as_deref() == Some(preset);
+        // Colour alone cannot carry the active choice for a colour-blind user,
+        // so the selected swatch also carries a check mark.
+        let mark = selected.then(|| {
+            Icon::new(gpui_kit::assets::IconName::Check)
+                .size(px(theme::ICON_ROW))
+                .text_color(ink_on(color, theme))
+        });
         let value = preset.to_string();
         swatches = swatches.child(
             div()
                 .id(("properties-swatch", index))
                 .size_4()
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded_full()
                 .bg(color)
                 .border_2()
@@ -1554,7 +1580,11 @@ fn color_cell(
                 } else {
                     gpui_kit::transparent_black()
                 })
+                .when(!selected, |this| {
+                    this.hover(|style| style.border_color(theme.accent))
+                })
                 .cursor_pointer()
+                .children(mark)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let color = parse_hex(&value).unwrap_or_else(gpui_kit::transparent_black);
                     if this.persist_identity_color(Some(value.clone()), cx) {
@@ -1579,7 +1609,7 @@ fn color_cell(
         .border_color(theme.border)
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(theme::text::META))
                 .text_color(theme.muted_foreground)
                 .child(note),
         )
@@ -1605,7 +1635,7 @@ fn color_cell(
                         .rounded(px(4.))
                         .border_1()
                         .border_color(theme.border)
-                        .text_size(px(11.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.muted_foreground)
                         .when(explicit.is_some(), |this| {
                             this.cursor_pointer().hover(|style| {
@@ -1643,7 +1673,12 @@ fn state_line(text: SharedString, color: Hsla, background: Hsla) -> AnyElement {
         .px_3()
         .py_2()
         .bg(background)
-        .child(div().text_size(px(12.)).text_color(color).child(text))
+        .child(
+            div()
+                .text_size(px(theme::text::CONTROL))
+                .text_color(color)
+                .child(text),
+        )
         .into_any_element()
 }
 

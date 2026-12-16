@@ -52,6 +52,12 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
   dialogs such as the multi-line paste confirmation.
 - Adding a theme touches `AppTheme` (core), `palette_for` in `theme.rs`, the Svelte
   side and both guides. Theme ids are persisted: never rename them.
+- **Text and icon sizes are tokens too, never literals**: `theme::text::{HERO,
+  SECTION, BODY, CONTROL, META}` (28 / 14 / 13 / 12 / 11 px) and
+  `theme::ICON_ROW` (16 px) / `theme::ICON_TOOLBAR` (20 px). HERO is the
+  lock-screen wordmark only; SECTION titles a panel or dialog, BODY is
+  descriptive copy, CONTROL covers inputs, buttons, labels and dense rows, META
+  covers hints and errors. Nothing renders below 11 px.
 
 
 ## 3. Layout
@@ -61,13 +67,15 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
 - Panels sit in `h_resizable` / `v_resizable` slots: tree 200–400 px, properties
   250–450 px, console 110–400 px with `.flex_none()`.
 - Panel header: 32 px tall — the same height as the dock's tab strip and the
-  command-console header — `px_3`, 14 px semibold title, 1 px bottom border
-  (`theme.border`). Keep the tree, properties and console headers identical.
+  command-console header — `px_3`, `theme::text::SECTION` semibold title, 1 px
+  bottom border (`theme.border`). Keep the tree, properties and console headers
+  identical.
 - Property grid: label column 104 px (`LABEL_WIDTH`), value column `flex_1()` with
-  `min_w_0()`, 1 px gap between cells, 2 px between rows, 12 px values, 11 px
-  hints, everything on the 4 px spacing grid.
-- Dialogs are fixed or proportional to the viewport (the settings dialog resizes,
-  the connection editor is 560 px wide) and they scroll their own body.
+  `min_w_0()`, 1 px gap between cells, 2 px between rows,
+  `theme::text::CONTROL` values, `theme::text::META` hints, everything on the
+  4 px spacing grid.
+- Dialog size: `theme::dialog_size(window.viewport_size())` (see Dialogs below);
+  the connection editor is a dialog too, not a one-off width.
 - Settings sections are sorted (Language, Appearance, Terminal, Keyboard,
   Behavior, Diagnostics) and joined with `Separator::horizontal()`. Keep the
   search box; every section/row label must be searchable. Use gpui-kit `Label`,
@@ -75,6 +83,19 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
   clickable controls so they have visible borders.
 - Layout-related debug events (`terminal.metrics`, `layout.bounds`) are typed
   numbers only and deduplicated by size per source; do not log terminal text.
+
+### Dialogs
+
+- Size from `theme::dialog_size(window.viewport_size())`: 46 % of the viewport
+  width and 74 % of its height, clamped to 380–820 px wide / 360–820 px tall and
+  never more than 96 % of the viewport. `.centered()`, head and footer pinned,
+  only the body scrolls.
+- Surface: `.bg(theme::opaque_surface(cx.theme().popover))` — a dialog is never
+  see-through, even over a backdrop image. Title via `dialog.title(...)`,
+  actions through `DialogFooter`.
+- Focus the primary input on open and hand focus back to the opener on close;
+  Escape closes only while nothing is in flight (guard while a save, import or
+  transfer is running).
 
 ## 4. Controls
 

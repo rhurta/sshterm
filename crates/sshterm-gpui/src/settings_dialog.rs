@@ -152,49 +152,62 @@ pub fn open(
         if !focused_once.replace(true) {
             search.update(cx, |input, cx| input.focus(window, cx));
         }
-        let viewport = window.viewport_size();
-        let viewport_width: f32 = viewport.width.into();
-        let viewport_height: f32 = viewport.height.into();
-        let width = (viewport_width * 0.46)
-            .clamp(380., 820.)
-            .min(viewport_width * 0.96);
-        let height = (viewport_height * 0.76)
-            .clamp(360., 820.)
-            .min(viewport_height * 0.96);
-        let search_for_key = search.clone();
+        let (width, height) = theme::dialog_size(window.viewport_size());
+        let search_for_body = search.clone();
+        let search_for_footer = search.clone();
         dialog
             .title(i18n::tr("settings.title"))
             .bg(theme::opaque_surface(cx.theme().popover))
-            .width(px(width))
+            .width(width)
+            .h(height)
             .centered()
             .keyboard(false)
             .footer(
-                DialogFooter::new().child(
-                    DialogClose::new().trigger(|button| {
-                        button.outline().small().label(i18n::tr("settings.close"))
-                    }),
-                ),
+                div()
+                    .w_full()
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        settings_escape(event, window, cx, &search_for_footer)
+                    })
+                    .child(DialogFooter::new().child(DialogClose::new().trigger(
+                        |button| button.outline().small().label(i18n::tr("settings.close")),
+                    ))),
             )
             .child(
                 v_flex()
                     .id("settings-content")
-                    .h(px((height - 120.).max(180.)))
+                    .flex_1()
+                    .min_h_0()
                     .gap_3()
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key != "escape" {
-                            return;
-                        }
-                        if search_for_key.read(cx).value().is_empty() {
-                            window.close_dialog(cx);
-                        } else {
-                            search_for_key.update(cx, |input, cx| input.set_value("", window, cx));
-                        }
-                        cx.stop_propagation();
+                        settings_escape(event, window, cx, &search_for_body)
                     })
-                    .child(Input::new(&search).cleanable(true))
+                    .child(
+                        Input::new(&search)
+                            .text_size(px(theme::text::CONTROL))
+                            .cleanable(true),
+                    )
                     .child(settings_body(&state, cx)),
             )
     });
+}
+
+/// Escape clears the search first and closes the dialog on the next press, no
+/// matter which part of the dialog holds focus.
+fn settings_escape(
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+    search: &Entity<InputState>,
+) {
+    if event.keystroke.key != "escape" {
+        return;
+    }
+    if search.read(cx).value().is_empty() {
+        window.close_dialog(cx);
+    } else {
+        search.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+    cx.stop_propagation();
 }
 
 fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
@@ -213,7 +226,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
     if let Some(error) = state.borrow().save_error.clone() {
         body = body.child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::META))
                 .text_color(cx.theme().danger)
                 .child(error),
         );
@@ -616,14 +629,20 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                     .child(
                         Label::new(i18n::tr("settings.terminal.scrollback_label"))
                             .id("settings-scrollback-label")
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::CONTROL))
                             .text_color(cx.theme().muted_foreground),
                     )
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().w(px(120.)).child(Input::new(&scrollback).small())),
+                            .child(
+                                div().w(px(120.)).child(
+                                    Input::new(&scrollback)
+                                        .small()
+                                        .text_size(px(theme::text::CONTROL)),
+                                ),
+                            ),
                     )
                     .child(hint(i18n::tr("settings.terminal.scrollback_hint"), cx))
                     .into_any_element(),
@@ -646,7 +665,7 @@ fn settings_body(state: &Rc<RefCell<DialogState>>, cx: &mut App) -> AnyElement {
                 .w_full()
                 .py_6()
                 .text_center()
-                .text_size(px(14.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground)
                 .child(i18n::tr_with("settings.no_match", "query", query.trim())),
         );
@@ -677,7 +696,7 @@ fn section(title: impl Into<String>, rows: Vec<AnyElement>) -> AnyElement {
         .child(
             Label::new(title.clone())
                 .id(title)
-                .text_size(px(14.))
+                .text_size(px(theme::text::SECTION))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD),
         )
         .children(rows)
@@ -688,7 +707,7 @@ fn hint(text: impl Into<String>, cx: &App) -> AnyElement {
     let text: SharedString = text.into().into();
     Label::new(text.clone())
         .id(text)
-        .text_size(px(12.))
+        .text_size(px(theme::text::META))
         .text_color(cx.theme().muted_foreground)
         .into_any_element()
 }
@@ -704,6 +723,7 @@ fn toggle_row(
     let label: SharedString = label.into();
     Checkbox::new(id)
         .label(label)
+        .text_size(px(theme::text::CONTROL))
         .checked(checked)
         .on_click(move |checked, window, cx| {
             let mut next = state.borrow().config.clone();
@@ -735,7 +755,7 @@ fn choice_row<T: Copy + PartialEq + 'static, S: Into<SharedString> + Clone + 'st
         .child(
             Label::new(label.clone())
                 .id(label)
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground),
         )
         .child(
@@ -785,7 +805,7 @@ fn language_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
         .child(
             Label::new(t!("settings.language.label").to_string())
                 .id("settings-language-label")
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground),
         )
         .child(
@@ -843,10 +863,10 @@ fn opacity_row(state: &Rc<RefCell<DialogState>>, terminal: bool, cx: &App) -> An
         .child(
             h_flex()
                 .justify_between()
-                .child(div().text_size(px(12.)).child(label.clone()))
+                .child(div().text_size(px(theme::text::CONTROL)).child(label.clone()))
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(cx.theme().muted_foreground)
                         .child(i18n::tr_with("settings.percent", "value", value as u8)),
                 ),
@@ -863,7 +883,7 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
         .gap_1()
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground)
                 .child(i18n::tr("settings.appearance.background_image")),
         )
@@ -874,7 +894,10 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&state.borrow().background)),
+                        .child(
+                            Input::new(&state.borrow().background)
+                                .text_size(px(theme::text::CONTROL)),
+                        ),
                 )
                 .child(
                     Button::new("settings-background-apply")
@@ -900,7 +923,7 @@ fn background_row(state: &Rc<RefCell<DialogState>>, cx: &App) -> AnyElement {
         )
         .children(error.map(|error| {
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::META))
                 .text_color(cx.theme().danger)
                 .child(error)
                 .into_any_element()

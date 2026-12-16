@@ -30,7 +30,7 @@ use sshterm_core::vault_service::{self, VaultState};
 use sshterm_core::{paths, store};
 
 use crate::i18n;
-use crate::theme::opaque_surface;
+use crate::theme::{self, opaque_surface};
 use crate::workspace::Workspace;
 
 /// Muted identity tints, same order as src/lib/identityColors.ts. Shared with
@@ -522,6 +522,7 @@ fn build_dialog(
         let editor = editor.clone();
         let vault = vault.clone();
         let workspace = workspace.clone();
+        let (_, height) = theme::dialog_size(window.viewport_size());
         dialog
             .title(if is_edit {
                 i18n::tr("editor.title.edit")
@@ -530,28 +531,36 @@ fn build_dialog(
             })
             .bg(opaque_surface(cx.theme().popover))
             .width(px(560.))
+            .h(height)
+            .centered()
             .footer(
                 DialogFooter::new()
-                    .child(
-                        DialogClose::new()
-                            .trigger(|button| button.label(i18n::tr("editor.cancel"))),
-                    )
+                    .child(DialogClose::new().trigger(|button| {
+                        button.small().label(i18n::tr("editor.cancel"))
+                    }))
                     .child(
                         DialogAction::new().child(
                             Button::new("save")
+                                .small()
                                 .label(i18n::tr("editor.save"))
                                 .primary(),
                         ),
                     ),
             )
             .child(
-                v_flex().gap_3().child(section_nav(&editor, cx)).child(
-                    div()
-                        .id("connection-editor-body")
-                        .max_h(px(420.))
-                        .overflow_y_scroll()
-                        .child(section_body(&editor, window, cx)),
-                ),
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_3()
+                    .child(section_nav(&editor, cx))
+                    .child(
+                        div()
+                            .id("connection-editor-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(section_body(&editor, window, cx)),
+                    ),
             )
             .on_ok(move |_, window, cx| save(&editor, &vault, &workspace, window, cx))
     });
@@ -589,7 +598,7 @@ fn field(label: impl Into<SharedString>, input: &Entity<InputState>, cx: &App) -
         .gap_1()
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground)
                 .child(label.into()),
         )
@@ -671,7 +680,7 @@ fn auth_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::CONTROL))
                     .text_color(cx.theme().muted_foreground)
                     .child(i18n::tr("editor.auth_method")),
             )
@@ -707,7 +716,7 @@ fn key_file_row(editor: &Rc<Editor>, cx: &App) -> impl IntoElement {
         .gap_1()
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground)
                 .child(i18n::tr("editor.key_file")),
         )
@@ -750,7 +759,7 @@ fn key_file_row(editor: &Rc<Editor>, cx: &App) -> impl IntoElement {
 /// A muted one-line hint under the auth fields.
 fn note(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     div()
-        .text_size(px(11.))
+        .text_size(px(theme::text::META))
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
@@ -772,7 +781,7 @@ fn sftp_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
         ))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(theme::text::META))
                 .text_color(cx.theme().muted_foreground)
                 .child(i18n::tr("editor.sftp_note")),
         )
@@ -806,7 +815,7 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .child(format!("{}. {name}", index + 1)),
                 )
                 .child(
@@ -823,6 +832,8 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                         .ghost()
                         .small()
                         .icon(IconName::ChevronUp)
+                        .tooltip(i18n::tr("tree.move"))
+                        .accessibility_label(i18n::tr("tree.move"))
                         .disabled(index == 0)
                         .on_click(move |_, _, cx| {
                             let mut jumps = editor_up.jumps.borrow_mut();
@@ -838,6 +849,8 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                         .ghost()
                         .small()
                         .icon(IconName::ChevronDown)
+                        .tooltip(i18n::tr("tree.move"))
+                        .accessibility_label(i18n::tr("tree.move"))
                         .disabled(index + 1 == jumps.len())
                         .on_click(move |_, _, cx| {
                             let mut jumps = editor_down.jumps.borrow_mut();
@@ -853,6 +866,8 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                         .ghost()
                         .small()
                         .icon(gpui_kit::assets::IconName::X)
+                        .tooltip(i18n::tr("settings.appearance.remove"))
+                        .accessibility_label(i18n::tr("settings.appearance.remove"))
                         .on_click(move |_, _, cx| {
                             editor_remove.jumps.borrow_mut().remove(index);
                             refresh(&editor_remove, cx);
@@ -864,7 +879,7 @@ fn jumps_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
     if editor.jumps.borrow().is_empty() {
         body = body.child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground)
                 .child(i18n::tr("editor.jump_none")),
         );
@@ -977,6 +992,8 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
                                 .ghost()
                                 .small()
                                 .icon(gpui_kit::assets::IconName::X)
+                                .tooltip(i18n::tr("settings.appearance.remove"))
+                                .accessibility_label(i18n::tr("settings.appearance.remove"))
                                 .on_click(move |_, _, cx| {
                                     editor_remove.tunnels.borrow_mut().remove(index);
                                     refresh(&editor_remove, cx);
@@ -998,7 +1015,7 @@ fn tunnels_body(editor: &Rc<Editor>, window: &mut Window, cx: &mut App) -> gpui_
     if editor.tunnels.borrow().is_empty() {
         body = body.child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground)
                 .child(i18n::tr("editor.tunnel_none")),
         );
@@ -1050,7 +1067,7 @@ fn highlight_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
     if editor.available_sets.is_empty() {
         body = body.child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .text_color(cx.theme().muted_foreground)
                 .child(i18n::tr("editor.highlight_none")),
         );
@@ -1079,7 +1096,7 @@ fn highlight_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
     }
     body = body.child(
         div()
-            .text_size(px(11.))
+            .text_size(px(theme::text::META))
             .text_color(cx.theme().muted_foreground)
             .child(i18n::tr("editor.highlight_note")),
     );
@@ -1113,7 +1130,7 @@ fn colors_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
         swatches = swatches.child(
             div()
                 .id(("identity-swatch", index))
-                .size_5()
+                .size_4()
                 .rounded_full()
                 .bg(color)
                 .border_2()
@@ -1135,7 +1152,7 @@ fn colors_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(cx.theme().muted_foreground)
                         .child(i18n::tr("editor.identity_label")),
                 )
@@ -1153,7 +1170,7 @@ fn colors_body(editor: &Rc<Editor>, cx: &mut App) -> gpui_kit::AnyElement {
         ))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(theme::text::META))
                 .text_color(cx.theme().muted_foreground)
                 .child(i18n::tr("editor.colors_note")),
         )

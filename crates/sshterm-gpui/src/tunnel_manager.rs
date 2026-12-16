@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -48,7 +48,13 @@ pub fn open(
         }
     });
 
-    window.open_dialog(cx, move |dialog, _window, cx| {
+    let focused_once = Rc::new(Cell::new(false));
+
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if !focused_once.replace(true) {
+            search.update(cx, |input, cx| input.focus(window, cx));
+        }
+        let (width, height) = theme::dialog_size(window.viewport_size());
         let query = search.read(cx).value().trim().to_lowercase();
         let summaries = {
             let guard = vault_service::lock_state(&state.vault);
@@ -57,7 +63,11 @@ pub fn open(
         let statuses = state.manager.list();
         let error = state.error.borrow().clone();
 
-        let mut list = v_flex().gap_1().max_h(px(360.)).overflow_y_scrollbar();
+        let mut list = v_flex()
+            .gap_1()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar();
         let mut visible = 0;
         for (index, connection) in summaries
             .iter()
@@ -169,14 +179,19 @@ pub fn open(
                                 .child(
                                     div()
                                         .w(px(96.))
-                                        .text_size(px(11.))
+                                        .text_size(px(theme::text::META))
                                         .text_color(cx.theme().muted_foreground)
                                         .child(kind),
                                 )
-                                .child(div().flex_1().text_size(px(12.)).child(value))
                                 .child(
                                     div()
-                                        .text_size(px(11.))
+                                        .flex_1()
+                                        .text_size(px(theme::text::CONTROL))
+                                        .child(value),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(theme::text::META))
                                         .text_color(if enabled {
                                             cx.theme().foreground
                                         } else {
@@ -189,7 +204,7 @@ pub fn open(
                             this.child(
                                 div()
                                     .pl(px(104.))
-                                    .text_size(px(11.))
+                                    .text_size(px(theme::text::META))
                                     .text_color(cx.theme().muted_foreground)
                                     .child(description.clone()),
                             )
@@ -199,7 +214,7 @@ pub fn open(
             if connection.tunnel_count == 0 {
                 forwards = forwards.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(theme::text::META))
                         .text_color(cx.theme().muted_foreground)
                         .child(i18n::tr("tunnels.all_disabled")),
                 );
@@ -208,7 +223,7 @@ pub fn open(
                 if let Some(message) = &status.error {
                     forwards = forwards.child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(theme::text::CONTROL))
                             .text_color(cx.theme().danger)
                             .child(message.clone()),
                     );
@@ -232,13 +247,13 @@ pub fn open(
                                     .gap_1()
                                     .child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(px(theme::text::SECTION))
                                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                             .child(connection.name.clone()),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(px(theme::text::META))
                                             .text_color(cx.theme().muted_foreground)
                                             .child(format!(
                                                 "{}@{}:{}",
@@ -248,7 +263,7 @@ pub fn open(
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(theme::text::META))
                                     .text_color(if running {
                                         cx.theme().accent
                                     } else {
@@ -297,7 +312,7 @@ pub fn open(
         if visible == 0 {
             list = list.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::CONTROL))
                     .text_color(cx.theme().muted_foreground)
                     .child(if query.is_empty() {
                         i18n::tr("tunnels.none_configured")
@@ -312,56 +327,64 @@ pub fn open(
         let stop_all_error = Rc::clone(&state.error);
         let search_update_start_all = search.clone();
         let search_update_stop_all = search.clone();
-        let body = v_flex().gap_2().w(px(620.)).child(
-            h_flex()
-                .gap_2()
-                .child(div().flex_1().child(Input::new(&search)))
-                .child(
-                    Button::new("tunnels-start-all")
-                        .ghost()
-                        .small()
-                        .label(i18n::tr("tunnels.start_all"))
-                        .on_click({
-                            let state = Rc::clone(&state);
-                            move |_, _, cx| {
-                                let guard = vault_service::lock_state(&state.vault);
-                                if let Some(vault) = guard.as_ref() {
-                                    let mut errors = Vec::new();
-                                    for connection in store::conn_list(vault)
-                                        .into_iter()
-                                        .filter(|connection| connection.tunnel_count > 0)
-                                    {
-                                        if let Err(error) =
-                                            state.manager.start(vault, &connection.id)
+        let body = v_flex()
+            .gap_2()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&search)))
+                    .child(
+                        Button::new("tunnels-start-all")
+                            .ghost()
+                            .small()
+                            .label(i18n::tr("tunnels.start_all"))
+                            .on_click({
+                                let state = Rc::clone(&state);
+                                move |_, _, cx| {
+                                    let guard = vault_service::lock_state(&state.vault);
+                                    if let Some(vault) = guard.as_ref() {
+                                        let mut errors = Vec::new();
+                                        for connection in store::conn_list(vault)
+                                            .into_iter()
+                                            .filter(|connection| connection.tunnel_count > 0)
                                         {
-                                            errors.push(format!("{}: {error}", connection.name));
+                                            if let Err(error) =
+                                                state.manager.start(vault, &connection.id)
+                                            {
+                                                errors.push(format!(
+                                                    "{}: {error}",
+                                                    connection.name,
+                                                ));
+                                            }
                                         }
+                                        *start_all_error.borrow_mut() =
+                                            (!errors.is_empty()).then(|| errors.join("\n"));
+                                    } else {
+                                        *start_all_error.borrow_mut() =
+                                            Some(i18n::tr("tunnels.vault_locked"));
                                     }
-                                    *start_all_error.borrow_mut() =
-                                        (!errors.is_empty()).then(|| errors.join("\n"));
-                                } else {
-                                    *start_all_error.borrow_mut() =
-                                        Some(i18n::tr("tunnels.vault_locked"));
+                                    search_update_start_all.update(cx, |_, cx| cx.notify());
                                 }
-                                search_update_start_all.update(cx, |_, cx| cx.notify());
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("tunnels-stop-all")
-                        .ghost()
-                        .small()
-                        .label(i18n::tr("tunnels.stop_all"))
-                        .on_click(move |_, _, cx| {
-                            *stop_all_error.borrow_mut() = stop_all_manager.stop_all().err();
-                            search_update_stop_all.update(cx, |_, cx| cx.notify());
-                        }),
-                ),
-        );
+                            }),
+                    )
+                    .child(
+                        Button::new("tunnels-stop-all")
+                            .ghost()
+                            .small()
+                            .label(i18n::tr("tunnels.stop_all"))
+                            .on_click(move |_, _, cx| {
+                                *stop_all_error.borrow_mut() = stop_all_manager.stop_all().err();
+                                search_update_stop_all.update(cx, |_, cx| cx.notify());
+                            }),
+                    ),
+            );
         let body = if let Some(message) = error {
             body.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::CONTROL))
                     .text_color(cx.theme().danger)
                     .child(message),
             )
@@ -373,11 +396,15 @@ pub fn open(
         dialog
             .title(i18n::tr("tunnels.title"))
             .bg(theme::opaque_surface(cx.theme().popover))
-            .width(px(660.))
+            .width(width)
+            .h(height)
+            .centered()
             .child(body)
             .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label(i18n::tr("tunnels.close")))),
+                DialogFooter::new().child(
+                    DialogClose::new()
+                        .trigger(|button| button.small().label(i18n::tr("tunnels.close"))),
+                ),
             )
     });
 

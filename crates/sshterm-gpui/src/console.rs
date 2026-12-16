@@ -29,6 +29,7 @@ use sshterm_core::vault::scripts::{FavoriteScript, ScriptDetail};
 
 use crate::i18n;
 use crate::scripts_dialog;
+use crate::theme;
 use crate::workspace::Workspace;
 
 gpui_kit::actions!(console, [SendCurrentLine]);
@@ -594,7 +595,7 @@ impl Render for ConsolePanel {
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::CONTROL))
                     .text_color(theme.muted_foreground)
                     .child(i18n::tr("console.send_to")),
             );
@@ -614,7 +615,7 @@ impl Render for ConsolePanel {
         header = header
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::META))
                     .text_color(if target_count == 0 {
                         theme.danger
                     } else {
@@ -678,7 +679,7 @@ impl Render for ConsolePanel {
                 div()
                     .px_3()
                     .py_2()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::CONTROL))
                     .text_color(theme.muted_foreground)
                     .child(i18n::tr("console.no_sessions")),
             );
@@ -695,7 +696,7 @@ impl Render for ConsolePanel {
                 .py_1()
                 .rounded(px(4.))
                 .cursor_pointer()
-                .text_size(px(12.));
+                .text_size(px(theme::text::CONTROL));
             if checked {
                 row = row.bg(theme.accent.opacity(0.15));
             }
@@ -708,7 +709,7 @@ impl Render for ConsolePanel {
             row = row
                 .child(
                     Icon::new(if checked { IconName::Check } else { IconName::SquareTerminal })
-                        .size_3()
+                        .size(px(theme::ICON_ROW))
                         .text_color(if checked { theme.accent } else { theme.muted_foreground }),
                 )
                 .child(
@@ -725,7 +726,7 @@ impl Render for ConsolePanel {
             if session.protected {
                 row = row.child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(theme::text::META))
                         .text_color(theme.warning)
                         .child(i18n::tr("console.protected_badge")),
                 );
@@ -750,7 +751,7 @@ impl Render for ConsolePanel {
                     Textarea::new(&self.editor)
                         .flex_1()
                         .min_h_0()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .aria_label(i18n::tr("console.aria_input")),
                 ),
             )
@@ -766,7 +767,7 @@ impl Render for ConsolePanel {
                     .gap_1()
                     .h(px(28.))
                     .px_2()
-                    .text_size(px(11.))
+                    .text_size(px(theme::text::META))
                     .child(
                         div()
                             .flex_1()
@@ -845,11 +846,15 @@ impl Render for ConsolePanel {
                         .bg(theme.warning.opacity(0.12))
                         .border_t_1()
                         .border_color(theme.warning)
-                        .child(Icon::new(IconName::TriangleAlert).size_3().text_color(theme.warning))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(theme::ICON_ROW))
+                                .text_color(theme.warning),
+                        )
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.))
+                                .text_size(px(theme::text::CONTROL))
                                 .text_color(theme.warning)
                                 .child(message),
                         )
@@ -885,13 +890,17 @@ impl Render for ConsolePanel {
                     .bg(theme.accent.opacity(0.12))
                     .border_t_1()
                     .border_color(theme.accent)
-                    .child(Icon::new(IconName::FileText).size_3().text_color(theme.accent))
+                    .child(
+                        Icon::new(IconName::FileText)
+                            .size(px(theme::ICON_ROW))
+                            .text_color(theme.accent),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::CONTROL))
                             .text_color(theme.foreground)
                             .child(i18n::tr_with("console.confirm.load", "name", &name)),
                     )
@@ -960,7 +969,6 @@ impl Render for ConsolePanel {
             )
             .children((!self.favorites.is_empty()).then(|| {
                 let carousel = self.favorites_carousel.clone();
-                let visible_count = self.favorites_visible_count.max(1).min(self.favorites.len());
                 let item_basis = self.favorites_item_basis;
                 let items = self.favorites.iter().enumerate().map(|(ix, favorite)| {
                     let id = favorite.id.clone();
@@ -975,7 +983,7 @@ impl Render for ConsolePanel {
                         .child(
                             Button::new(("console-favorite-button", ix))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .w_full()
                                 .label(favorite.name.clone())
                                 .tooltip(tip)
@@ -988,7 +996,7 @@ impl Render for ConsolePanel {
                 let next_state = self.favorites_carousel.clone();
                 let previous = Button::new("console-favorites-previous")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::ChevronLeft)
                     .tooltip(i18n::tr("console.favorite.previous"))
                     .on_click(move |_, _, cx| {
@@ -996,7 +1004,7 @@ impl Render for ConsolePanel {
                     });
                 let next = Button::new("console-favorites-next")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::ChevronRight)
                     .tooltip(i18n::tr("console.favorite.next"))
                     .on_click(move |_, _, cx| {
@@ -1044,7 +1052,11 @@ impl Render for ConsolePanel {
                     .px_2()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().text_size(px(11.)).text_color(theme.warning).child("★"))
+                    .child(
+                        Icon::new(IconName::Star)
+                            .size(px(theme::ICON_ROW))
+                            .text_color(theme.warning),
+                    )
                     .child(previous)
                     .child(carousel_view)
                     .child(next)

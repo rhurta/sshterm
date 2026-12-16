@@ -21,6 +21,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use crate::i18n;
+use crate::theme;
 
 pub struct LockScreenEvent;
 
@@ -204,14 +205,14 @@ impl Render for LockScreen {
                     )
                     .child(
                         div()
-                            .text_size(px(28.))
+                            .text_size(px(theme::text::HERO))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .child("SSHTerm"),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(theme::text::BODY))
                             .text_color(theme.muted_foreground)
                             .text_center()
                             .child(if creating {
@@ -232,7 +233,7 @@ impl Render for LockScreen {
                     .when_some(error, |this, error| {
                         this.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(theme::text::META))
                                 .text_color(theme.danger)
                                 .child(error),
                         )

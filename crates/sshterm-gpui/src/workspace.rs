@@ -13,15 +13,15 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Placement, Sizable as _, Theme, TitleBar, WindowExt, h_flex,
+    ActiveTheme, Icon, IconName, Placement, Sizable as _, Size, Theme, TitleBar, WindowExt, h_flex,
     h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement as _,
-    Render, Rgba, SharedString, Styled, StyledImage as _, Subscription, Task, WeakEntity, Window,
-    canvas, div, img, px,
+    Render, Rgba, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _,
+    Subscription, Task, WeakEntity, Window, canvas, div, img, px,
 };
 use sshterm_core::config::{AppBehaviorSettings, AppTheme, Config, WindowBackdrop};
 use sshterm_core::logger::{DebugEvent, append_debug_event};
@@ -890,6 +890,47 @@ impl Workspace {
             .and_then(|panel| panel.read(cx).session_id().map(str::to_string))
     }
 
+    /// The saved connection behind the focused pane, or `None` for a local shell.
+    fn active_connection_id(&self, cx: &App) -> Option<String> {
+        if let Some(panel) = self.active_panel.as_ref().and_then(WeakEntity::upgrade) {
+            return panel.read(cx).connection_id().map(str::to_string);
+        }
+        // No terminal holds the active flag: a focused SFTP browser owns it.
+        let dock = self.dock.as_ref()?.read(cx);
+        let tree = dock.layout(DockPlacement::Center)?;
+        let mut ids: Vec<String> = Vec::new();
+        tree.root().walk(&mut |node| {
+            let PaneRef::Tabs { panels, active_ix } = node.kind() else {
+                return;
+            };
+            let Some(displayed) = panels.get(active_ix) else {
+                return;
+            };
+            let sftp = self
+                .sftp_panels
+                .iter()
+                .filter_map(WeakEntity::upgrade)
+                .find(|panel| PanelId::from(panel.entity_id()) == *displayed);
+            if let Some(panel) = sftp {
+                ids.push(panel.read(cx).connection_id().to_string());
+            }
+        });
+        match ids.len() {
+            1 => ids.pop(),
+            _ => None,
+        }
+    }
+
+    /// The one writer of the tree highlight: the focused pane's connection.
+    fn sync_tree_selection(&self, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let tree = tree.clone();
+        let next = self.active_connection_id(cx);
+        tree.update(cx, |tree, cx| tree.select_connection(next, cx));
+    }
+
     /// Open scrollback search in the last active terminal pane.
     pub fn find_in_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.locking || self.lock_screen.is_some() {
@@ -932,6 +973,7 @@ impl Workspace {
         }
         self.active_panel = next;
         self.console_refresh(cx);
+        self.sync_tree_selection(cx);
     }
 
     pub fn console_refresh(&self, cx: &mut Context<Self>) {
@@ -1073,14 +1115,21 @@ impl Workspace {
                 }
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let workspace = workspace.clone();
-                    window.open_dialog(cx, move |dialog, _window, cx| {
+                    let picker_focus = cx.focus_handle();
+                    let focused_once = std::rc::Rc::new(std::cell::Cell::new(false));
+                    window.open_dialog(cx, move |dialog, window, cx| {
+                        if !focused_once.get() {
+                            focused_once.set(true);
+                            picker_focus.focus(window, cx);
+                        }
                         let workspace = workspace.clone();
                         let distros = distros.clone();
                         let mut body = v_flex().gap_2().child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(theme::text::BODY))
                                 .child(i18n::tr("workspace.wsl.choose")),
                         );
+                        let mut first = true;
                         for distro in distros {
                             let workspace = workspace.clone();
                             let label = distro.clone();
@@ -1089,6 +1138,7 @@ impl Workspace {
                                     .ghost()
                                     .small()
                                     .label(label)
+                                    .when(first, |button| button.track_focus(&picker_focus))
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let _ = workspace.update(cx, |ws, cx| {
@@ -1101,15 +1151,19 @@ impl Workspace {
                                         });
                                     }),
                             );
+                            first = false;
                         }
+                        let (width, _) = theme::dialog_size(window.viewport_size());
                         dialog
                             .title(i18n::tr("workspace.wsl.open"))
                             .bg(theme::opaque_surface(cx.theme().popover))
-                            .width(px(420.))
+                            .centered()
+                            .width(width)
                             .footer(
                                 gpui_kit::component::dialog::DialogFooter::new().child(
-                                    gpui_kit::component::dialog::DialogClose::new()
-                                        .trigger(|button| button.label("Cancel")),
+                                    gpui_kit::component::dialog::DialogClose::new().trigger(
+                                        |button| button.label(i18n::tr("tree.cancel")),
+                                    ),
                                 ),
                             )
                             .child(body)
@@ -1317,6 +1371,7 @@ impl Workspace {
 
         self.apply_active(Some(panel.downgrade()), cx);
         self.start_open(panel, request, cx);
+        self.sync_tree_selection(cx);
     }
 
     /// Open a remote path in a new SFTP tab for the originating connection.
@@ -1405,6 +1460,7 @@ impl Workspace {
             );
         });
         self.sync_welcome_visibility(window, cx);
+        self.sync_tree_selection(cx);
         let prepared = match prepared {
             Some(Ok(prepared)) => prepared,
             Some(Err(code)) => {
@@ -1841,6 +1897,7 @@ impl Workspace {
         {
             self.apply_active(None, cx);
         }
+        self.sync_tree_selection(cx);
         self.console_refresh(cx);
     }
 
@@ -1951,6 +2008,7 @@ impl Workspace {
             return;
         };
         window.defer(cx, move |window, cx| handle.focus(window, cx));
+        self.sync_tree_selection(cx);
         cx.notify();
     }
 
@@ -2014,6 +2072,7 @@ impl Workspace {
         self.apply_active(Some(active.downgrade()), cx);
         let handle = active.read(cx).focus_handle(cx);
         window.defer(cx, move |window, cx| handle.focus(window, cx));
+        self.sync_tree_selection(cx);
         cx.notify();
     }
 
@@ -2099,6 +2158,7 @@ impl Workspace {
         {
             self.apply_active(None, cx);
         }
+        self.sync_tree_selection(cx);
         self.console_refresh(cx);
     }
 }
@@ -2150,11 +2210,14 @@ impl Render for Workspace {
         let tunnel_manager = Arc::clone(&self.tunnels);
         let settings_workspace = cx.entity().downgrade();
         let find_workspace = cx.entity().downgrade();
+        // Glyph is a child, so the kit treats this as a normal button and pads it by size*0.2;
+        // px_0 keeps the full square for the icon.
         let settings_button = Button::new("settings")
             .ghost()
-            .small()
-            .icon(IconName::Settings)
+            .size(px(32.))
+            .px_0()
             .tooltip(i18n::tr("settings.title"))
+            .child(Icon::new(IconName::Settings).size(px(theme::ICON_TOOLBAR)))
             .on_click(move |_, window, cx| {
                 let workspace = settings_workspace.upgrade();
                 let settings = workspace.map(|workspace| {
@@ -2211,13 +2274,25 @@ impl Render for Workspace {
                             .items_center()
                             .gap_2()
                             .px_3()
-                            .child(Icon::new(IconName::SquareTerminal).size_4())
+                            .child(
+                                Icon::new(IconName::SquareTerminal)
+                                    .size(px(theme::ICON_TOOLBAR)),
+                            )
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(px(theme::text::SECTION))
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                     .child("SSHTerm"),
-                            ),
+                            )
+                            .id("title-brand")
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| {
+                                    gpui_kit::component::tooltip::Tooltip::new(i18n::tr(
+                                        "tray.tooltip",
+                                    ))
+                                })
+                                .into()
+                            }),
                     )
                     .child(
                         h_flex()
@@ -2228,7 +2303,7 @@ impl Render for Workspace {
                                 this.child(
                                     Button::new("title-find")
                                         .ghost()
-                                        .small()
+                                        .with_size(Size::Medium)
                                         .icon(IconName::Search)
                                         .label(i18n::tr("terminal.search"))
                                         .tooltip("Find in active terminal (Ctrl+F)")
@@ -2254,7 +2329,7 @@ impl Render for Workspace {
                                 this.child(
                                     Button::new("title-tunnels")
                                         .ghost()
-                                        .small()
+                                        .with_size(Size::Medium)
                                         .icon(IconName::SquareTerminal)
                                         .label(label)
                                         .tooltip(i18n::tr("workspace.open_tunnels_tooltip"))
@@ -2276,7 +2351,7 @@ impl Render for Workspace {
                                 this.child(
                                     Button::new("title-lock")
                                         .ghost()
-                                        .small()
+                                        .with_size(Size::Medium)
                                         .icon(Icon::new(gpui_kit::assets::IconName::Lock))
                                         .label(i18n::tr("workspace.lock"))
                                         .tooltip(i18n::tr("workspace.lock_tooltip"))
@@ -2294,7 +2369,7 @@ impl Render for Workspace {
                             .child(
                                 Button::new("theme-selector")
                                     .ghost()
-                                    .small()
+                                    .with_size(Size::Medium)
                                     .icon(IconName::Palette)
                                     .label(theme::theme_label(current_theme))
                                     .dropdown_menu(move |mut menu, _, _| {
@@ -2320,7 +2395,7 @@ impl Render for Workspace {
             return root.child(
                 div().flex_1().flex().items_center().justify_center().child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.muted_foreground)
                         .child(i18n::tr("workspace.locking")),
                 ),
@@ -2351,12 +2426,16 @@ impl Render for Workspace {
             .child(
                 Button::new("toggle-tree")
                     .ghost()
-                    .small()
-                    .icon(if tree_visible {
+                    .size(px(32.))
+                    .px_0()
+                    .selected(tree_visible)
+                    .tooltip(i18n::tr("tree.connections"))
+                    .child(Icon::new(if tree_visible {
                         IconName::PanelLeftClose
                     } else {
                         IconName::PanelLeftOpen
                     })
+                    .size(px(theme::ICON_TOOLBAR)))
                     .on_click(move |_, _, cx| {
                         let _ = toggle_workspace.update(cx, |ws, cx| ws.toggle_tree(cx));
                     }),
@@ -2364,14 +2443,16 @@ impl Render for Workspace {
             .child(
                 Button::new("toggle-properties")
                     .ghost()
-                    .small()
+                    .size(px(32.))
+                    .px_0()
                     .selected(properties_visible)
-                    .icon(if properties_visible {
+                    .tooltip(i18n::tr("workspace.properties"))
+                    .child(Icon::new(if properties_visible {
                         IconName::PanelRightOpen
                     } else {
                         IconName::PanelRight
                     })
-                    .tooltip(i18n::tr("workspace.properties"))
+                    .size(px(theme::ICON_TOOLBAR)))
                     .on_click(move |_, _, cx| {
                         let _ = properties_workspace.update(cx, |ws, cx| ws.toggle_properties(cx));
                     }),
@@ -2407,9 +2488,10 @@ impl Render for Workspace {
             toolbar = toolbar.child(
                 Button::new(id)
                     .ghost()
-                    .small()
-                    .icon(icon)
+                    .size(px(32.))
+                    .px_0()
                     .tooltip(tip)
+                    .child(Icon::new(icon).size(px(theme::ICON_TOOLBAR)))
                     .on_click(move |_, window, cx| {
                         let _ = workspace.update(cx, |ws, cx| ws.apply_layout(preset, window, cx));
                     }),
@@ -2421,9 +2503,13 @@ impl Render for Workspace {
             .child(
                 Button::new("split-right")
                     .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::SquareSplitHorizontal)
+                    .size(px(32.))
+                    .px_0()
                     .tooltip(i18n::tr("workspace.split_right"))
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::SquareSplitHorizontal)
+                            .size(px(theme::ICON_TOOLBAR)),
+                    )
                     .on_click(move |_, window, cx| {
                         let _ = split_right_workspace
                             .update(cx, |ws, cx| ws.split_active(Placement::Right, window, cx));
@@ -2432,9 +2518,13 @@ impl Render for Workspace {
             .child(
                 Button::new("split-down")
                     .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::SquareSplitVertical)
+                    .size(px(32.))
+                    .px_0()
                     .tooltip(i18n::tr("workspace.split_down"))
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::SquareSplitVertical)
+                            .size(px(theme::ICON_TOOLBAR)),
+                    )
                     .on_click(move |_, window, cx| {
                         let _ = split_down_workspace
                             .update(cx, |ws, cx| ws.split_active(Placement::Bottom, window, cx));
@@ -2444,13 +2534,16 @@ impl Render for Workspace {
             .child(
                 Button::new("toggle-console")
                     .ghost()
-                    .small()
+                    .size(px(32.))
+                    .px_0()
                     .selected(console_visible)
-                    .icon(if console_visible {
+                    .tooltip(i18n::tr("settings.keyboard.console"))
+                    .child(Icon::new(if console_visible {
                         IconName::PanelBottomOpen
                     } else {
                         IconName::PanelBottom
                     })
+                    .size(px(theme::ICON_TOOLBAR)))
                     .on_click(move |_, window, cx| {
                         let _ =
                             console_workspace.update(cx, |ws, cx| ws.toggle_console(window, cx));

@@ -4,7 +4,7 @@
 //! both frontends paint the same seven themes.
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, rgb};
+use gpui_kit::{App, Hsla, Pixels, Size, px, rgb};
 use sshterm_core::config::{AppTheme, AppearanceSettings, WindowBackdrop};
 use sshterm_terminal::ThemeChoice;
 
@@ -20,6 +20,30 @@ pub const ALL_THEMES: [AppTheme; 7] = [
     AppTheme::Frappe,
     AppTheme::Latte,
 ];
+
+/// Typography scale shared by every panel and dialog: the only allowed text
+/// sizes. Pick a role instead of a px literal.
+///
+/// * `HERO` — the lock screen wordmark, nothing else.
+/// * `SECTION` — panel and dialog titles, section headings.
+/// * `BODY` — descriptive copy and multi-line help text.
+/// * `CONTROL` — inputs, buttons, labels and dense rows.
+/// * `META` — hints and error lines; 11 px is the floor, never go below.
+#[allow(dead_code)] // panels adopt the shared scale as they are touched
+pub mod text {
+    pub const HERO: f32 = 28.0;
+    pub const SECTION: f32 = 14.0;
+    pub const BODY: f32 = 13.0;
+    pub const CONTROL: f32 = 12.0;
+    pub const META: f32 = 11.0;
+}
+
+/// Icon box for controls, rows and buttons (square, 1.7 px stroke).
+#[allow(dead_code)] // panels adopt the shared scale as they are touched
+pub const ICON_ROW: f32 = 16.0;
+/// Icon box for the title bar, toolbar and tab strip.
+#[allow(dead_code)] // panels adopt the shared scale as they are touched
+pub const ICON_TOOLBAR: f32 = 20.0;
 
 pub fn theme_label(theme: AppTheme) -> &'static str {
     match theme {
@@ -238,6 +262,23 @@ pub fn dialog_surface(theme: AppTheme) -> Hsla {
     opaque_surface(palette_for(theme).raised)
 }
 
+/// Proportional dialog size: 46 % of the viewport width and 74 % of its height,
+/// clamped to 380–820 px / 360–820 px and never larger than 96 % of the
+/// viewport, so a dialog stays inside a small window. Callers pin the head and
+/// the footer and scroll only the body.
+#[allow(dead_code)] // dialogs adopt the shared size as they are touched
+pub fn dialog_size(viewport: Size<Pixels>) -> (Pixels, Pixels) {
+    let viewport_width: f32 = viewport.width.into();
+    let viewport_height: f32 = viewport.height.into();
+    let width = (viewport_width * 0.46)
+        .clamp(380., 820.)
+        .min(viewport_width * 0.96);
+    let height = (viewport_height * 0.74)
+        .clamp(360., 820.)
+        .min(viewport_height * 0.96);
+    (px(width), px(height))
+}
+
 pub fn opaque_surface(surface: Hsla) -> Hsla {
     Hsla { a: 1.0, ..surface }
 }
@@ -446,6 +487,26 @@ mod tests {
         assert_eq!(opaque.h, surface.h);
         assert_eq!(opaque.s, surface.s);
         assert_eq!(opaque.l, surface.l);
+    }
+
+    #[test]
+    fn dialog_size_is_proportional_and_capped_by_the_viewport() {
+        // 1000x700 is inside both clamps, so the plain 46 % / 74 % share wins.
+        let (width, height) = dialog_size(Size {
+            width: px(1000.),
+            height: px(700.),
+        });
+        assert!((f32::from(width) - 460.).abs() < 0.01, "{width:?}");
+        assert!((f32::from(height) - 518.).abs() < 0.01, "{height:?}");
+
+        // A 380x300 viewport sits below both minimums, so the 96 % cap wins
+        // over the 380 / 360 floors.
+        let (width, height) = dialog_size(Size {
+            width: px(380.),
+            height: px(300.),
+        });
+        assert!((f32::from(width) - 364.8).abs() < 0.01, "{width:?}");
+        assert!((f32::from(height) - 288.).abs() < 0.01, "{height:?}");
     }
 
     #[test]

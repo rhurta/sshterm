@@ -29,7 +29,7 @@ use tokio::runtime::Handle;
 
 use crate::file_picker;
 use crate::i18n;
-use crate::theme::opaque_surface;
+use crate::theme::{self, opaque_surface};
 use crate::workspace::Workspace;
 
 const SOURCES: [(&str, &str); 4] = [
@@ -212,6 +212,7 @@ impl ImportDialog {
             self.path_input
                 .update(cx, |input, cx| input.focus(window, cx));
         }
+        let (width, height) = theme::dialog_size(window.viewport_size());
         let busy = self.busy;
         let has_preview = self.preview.is_some();
         let weak = cx.entity().downgrade();
@@ -220,7 +221,7 @@ impl ImportDialog {
         let weak_apply = cx.entity().downgrade();
         let weak_copy = cx.entity().downgrade();
 
-        let mut body = v_flex().gap_3().p_1();
+        let mut body = v_flex().flex_1().min_h_0().gap_3().p_1();
 
         body = body.child(
             h_flex()
@@ -228,7 +229,7 @@ impl ImportDialog {
                 .gap_2()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.muted_foreground)
                         .w(px(52.))
                         .child(i18n::tr("import.source")),
@@ -269,12 +270,17 @@ impl ImportDialog {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::CONTROL))
                             .text_color(theme.muted_foreground)
                             .w(px(52.))
                             .child(i18n::tr("import.path")),
                     )
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.path_input)))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.path_input)
+                                .text_size(px(theme::text::CONTROL)),
+                        ),
+                    )
                     .child(
                         Button::new("import-browse")
                             .small()
@@ -309,6 +315,7 @@ impl ImportDialog {
         body = body.child(
             Checkbox::new("import-copy")
                 .label(i18n::tr("import.copy"))
+                .text_size(px(theme::text::CONTROL))
                 .checked(self.copy_duplicates)
                 .on_click(move |checked, _, cx| {
                     let _ = weak_copy.update(cx, |this, cx| {
@@ -319,14 +326,19 @@ impl ImportDialog {
         );
 
         if let Some(error) = self.error.clone() {
-            body = body.child(div().text_size(px(12.)).text_color(theme.danger).child(error));
+            body = body.child(
+                div()
+                    .text_size(px(theme::text::META))
+                    .text_color(theme.danger)
+                    .child(error),
+            );
         }
 
         if let Some(report) = &self.result {
             body = body.child(
                 v_flex()
                     .gap_1()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::CONTROL))
                     .child(i18n::tr_with("import.result", "created", report.created).replace(
                         "%{skipped}",
                         &report.skipped.len().to_string(),
@@ -346,7 +358,7 @@ impl ImportDialog {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::CONTROL))
                             .text_color(theme.muted_foreground)
                             .child(
                                 i18n::tr_with("import.summary", "candidates", rows.len())
@@ -370,7 +382,7 @@ impl ImportDialog {
                                                 div()
                                                     .px_2()
                                                     .h(px(26.))
-                                                    .text_size(px(12.))
+                                                    .text_size(px(theme::text::CONTROL))
                                                     .whitespace_nowrap()
                                                     .child(rows[ix].clone())
                                                     .into_any_element()
@@ -385,7 +397,7 @@ impl ImportDialog {
         } else {
             body = body.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::META))
                     .text_color(theme.muted_foreground)
                     .child(i18n::tr("import.hint")),
             );
@@ -396,10 +408,15 @@ impl ImportDialog {
         dialog
             .title(i18n::tr("import.title"))
             .bg(opaque_surface(theme.popover))
-            .width(px(580.))
+            .width(width)
+            .h(height)
+            .centered()
+            .on_cancel(move |_, _, _| !busy)
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label(i18n::tr("import.close"))))
+                    .child(DialogClose::new().trigger(|button| {
+                        button.outline().small().label(i18n::tr("import.close"))
+                    }))
                     .child(
                         Button::new("import-preview-button")
                             .small()

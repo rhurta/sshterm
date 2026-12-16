@@ -12,8 +12,8 @@ use gpui_kit::component::dialog::{Dialog, DialogAction, DialogClose, DialogFoote
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme, Disableable as _, IconName, Sizable as _, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString, Styled,
-    WeakEntity, Window, div, px,
+    App, AppContext as _, Context, FocusHandle, IntoElement, ParentElement as _, Render,
+    SharedString, Styled, WeakEntity, Window, div, px,
 };
 use sshterm_core::store;
 use sshterm_core::vault_service::{self, VaultState};
@@ -21,7 +21,7 @@ use tokio::runtime::Handle;
 
 use crate::file_picker;
 use crate::i18n;
-use crate::theme::opaque_surface;
+use crate::theme::{self, opaque_surface};
 
 const FORMATS: [(&str, &str); 2] = [
     ("json", "export.format.json"),
@@ -49,11 +49,12 @@ struct ExportDialog {
     exported_format: Option<&'static str>,
     error: Option<SharedString>,
     busy: bool,
+    focus_handle: FocusHandle,
+    focused_once: bool,
 }
 
 impl ExportDialog {
     fn new(cx: &mut Context<Self>, vault: Arc<VaultState>, rt: Handle) -> Self {
-        let _ = cx;
         Self {
             vault,
             rt,
@@ -62,6 +63,8 @@ impl ExportDialog {
             exported_format: None,
             error: None,
             busy: false,
+            focus_handle: cx.focus_handle(),
+            focused_once: false,
         }
     }
 
@@ -144,8 +147,13 @@ impl ExportDialog {
         );
     }
 
-    fn view(&mut self, dialog: Dialog, _window: &mut Window, cx: &mut Context<Self>) -> Dialog {
+    fn view(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
         let theme = cx.theme().clone();
+        if !self.focused_once {
+            self.focused_once = true;
+            self.focus_handle.focus(window, cx);
+        }
+        let (width, height) = theme::dialog_size(window.viewport_size());
         let busy = self.busy;
         let weak_format = cx.entity().downgrade();
         let weak_export = cx.entity().downgrade();
@@ -156,13 +164,13 @@ impl ExportDialog {
             .map(|(_, label)| i18n::tr(label))
             .unwrap_or_else(|| i18n::tr("export.format.json"));
 
-        let mut body = v_flex().gap_3().p_1().child(
+        let mut body = v_flex().flex_1().min_h_0().gap_3().p_1().child(
             h_flex()
                 .items_center()
                 .gap_2()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(theme.muted_foreground)
                         .w(px(52.))
                         .child(i18n::tr("export.format")),
@@ -188,7 +196,7 @@ impl ExportDialog {
 
         body = body.child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::META))
                 .text_color(if self.format == "json" {
                     theme.warning
                 } else {
@@ -202,7 +210,12 @@ impl ExportDialog {
         );
 
         if let Some(error) = self.error.clone() {
-            body = body.child(div().text_size(px(12.)).text_color(theme.danger).child(error));
+            body = body.child(
+                div()
+                    .text_size(px(theme::text::META))
+                    .text_color(theme.danger)
+                    .child(error),
+            );
         }
 
         if let Some(report) = &self.result {
@@ -219,7 +232,7 @@ impl ExportDialog {
             body = body.child(
                 v_flex()
                     .gap_1()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::CONTROL))
                     .child(
                         i18n::tr_with("export.complete", "count", report.connections)
                             .replace("%{note}", &note)
@@ -231,15 +244,21 @@ impl ExportDialog {
         dialog
             .title(i18n::tr("export.title"))
             .bg(opaque_surface(theme.popover))
-            .width(px(560.))
+            .width(width)
+            .h(height)
+            .centered()
+            .on_cancel(move |_, _, _| !busy)
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label(i18n::tr("export.close"))))
+                    .child(DialogClose::new().trigger(|button| {
+                        button.outline().small().label(i18n::tr("export.close"))
+                    }))
                     .child(DialogAction::new().child(
                         Button::new("export-run")
                             .small()
                             .primary()
                             .icon(IconName::FolderOpen)
+                            .track_focus(&self.focus_handle)
                             .label(i18n::tr("export.choose_file"))
                             .disabled(busy)
                             .on_click(move |_, window, cx| {

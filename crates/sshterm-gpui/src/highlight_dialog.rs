@@ -17,7 +17,7 @@ use sshterm_core::highlight::{self, HighlightMatch, HighlightTestResult, RuleSet
 
 use crate::i18n;
 use crate::paths;
-use crate::theme::opaque_surface;
+use crate::theme::{self, opaque_surface};
 
 struct DialogState {
     search: Entity<InputState>,
@@ -63,6 +63,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             search.update(cx, |input, cx| input.focus(window, cx));
         }
         let query = search.read(cx).value().trim().to_lowercase();
+        let (width, height) = theme::dialog_size(window.viewport_size());
         let sample_value = sample.read(cx).value().to_string();
         let filter_state = state.clone();
         let test_state = state.clone();
@@ -71,7 +72,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         let matches = state.result.borrow();
         let error = state.error.borrow().clone();
 
-        let mut set_list = v_flex().gap_1().max_h(px(120.)).overflow_y_scrollbar();
+        let mut set_list = v_flex().gap_1();
         let mut visible_sets = 0;
         for (index, set) in state.sets.iter().enumerate() {
             if !query.is_empty()
@@ -108,7 +109,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             if let Some(error) = set_error {
                 row = row.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(theme::text::CONTROL))
                         .text_color(cx.theme().danger)
                         .child(error),
                 );
@@ -124,7 +125,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             results = results
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(theme::text::SECTION))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .child(i18n::tr("highlight.matches")),
                 )
@@ -149,15 +150,17 @@ pub fn open(window: &mut Window, cx: &mut App) {
         dialog
             .title(i18n::tr("highlight.title"))
             .bg(opaque_surface(cx.theme().popover))
-            .width(px(560.))
+            .width(width)
+            .h(height)
             .centered()
-            .footer(DialogFooter::new().child(
-                DialogClose::new().trigger(|button| button.label(i18n::tr("highlight.close"))),
-            ))
+            .footer(DialogFooter::new().child(DialogClose::new().trigger(|button| {
+                button.small().label(i18n::tr("highlight.close"))
+            })))
             .child(
                 v_flex()
                     .gap_2()
-                    .max_h(px(620.))
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scrollbar()
                     .child(hint(i18n::tr("highlight.hint"), cx))
                     .child(Input::new(&search).cleanable(true))
@@ -196,7 +199,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                     .when_some(error, |body, error| {
                         body.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(theme::text::CONTROL))
                                 .text_color(cx.theme().danger)
                                 .child(error),
                         )
@@ -222,7 +225,10 @@ fn match_row(found: &HighlightMatch, sample: &str, cx: &App) -> AnyElement {
         .as_deref()
         .and_then(parse_hex_color)
         .or_else(|| foreground.map(|color| color.opacity(0.2)));
-    let mut preview = div().px_1().text_size(px(12.)).child(snippet);
+    let mut preview = div()
+        .px_1()
+        .text_size(px(theme::text::CONTROL))
+        .child(snippet);
     if let Some(background) = background {
         preview = preview.bg(background);
     }
@@ -248,7 +254,7 @@ fn match_row(found: &HighlightMatch, sample: &str, cx: &App) -> AnyElement {
         .gap_2()
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(theme::text::CONTROL))
                 .child(format!("{} · {}", found.rule_name, found.scope)),
         )
         .child(preview_group)
@@ -267,7 +273,7 @@ fn parse_hex_color(value: &str) -> Option<gpui_kit::Hsla> {
 
 fn hint(text: impl Into<String>, cx: &App) -> AnyElement {
     div()
-        .text_size(px(12.))
+        .text_size(px(theme::text::META))
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
         .into_any_element()
