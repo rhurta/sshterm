@@ -63,7 +63,16 @@ description: UI/UX and implementation rules for the GPUI rewrite of SSHTerm (cra
 ## 3. Layout
 
 - Vertical toolbar: 48 px wide, full height, square 32 px hit targets, ghost
-  `Button::small()` with a tooltip; toggles use `.selected(...)`.
+  `Button::size(px(32.))` with a 20 px `theme::ICON_TOOLBAR` glyph passed as a
+  child and a tooltip; toggles use `.selected(...)`. Panel-header actions use the
+  same shape at `px(24.)` with a 16 px `theme::ICON_ROW` glyph.
+- Icon-only buttons: the kit takes its square layout only when the button has no
+  children; a glyph passed as a child gets the normal layout, which pads by
+  `size * 0.2` inside a `size_full().overflow_hidden()` content box and clips
+  the glyph (20 px in 32, 16 px in 24). Either pass the glyph with `.icon(...)`
+  (kit sizes it to `0.75 *`) or keep the explicit child and add `.px_0()` so the
+  glyph gets the full square. Never shrink the glyph or the hit area to fix a
+  clipped icon: the button size stays 32 / 24 and the icon keeps its token.
 - Panels sit in `h_resizable` / `v_resizable` slots: tree 200–400 px, properties
   250–450 px, console 110–400 px with `.flex_none()`.
 - Panel header: 32 px tall — the same height as the dock's tab strip and the
