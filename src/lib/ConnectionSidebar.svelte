@@ -18,6 +18,8 @@
   let {
     openIds,
     refreshToken,
+    activeConnectionId,
+    selectedId = $bindable(null),
     onopen,
     onlocalopen,
     onopensftp,
@@ -30,6 +32,8 @@
   }: {
     openIds: string[];
     refreshToken: number;
+    activeConnectionId: string | null;
+    selectedId?: string | null;
     expandedFolders: Record<string, boolean>;
     onexpandedchange: (next: Record<string, boolean>) => void;
     onopen: (c: ConnectionSummary) => void;
@@ -46,7 +50,6 @@
   let expanded = $state<Record<string, boolean>>({});
   let hits = $state<string[]>([]);
   let query = $state("");
-  let selectedId = $state<string | null>(null);
   let autoRename = $state<string | null>(null);
   let pendingDelete = $state<TreeNode | null>(null);
   let folderHighlightTarget = $state<Extract<TreeNode, { type: "folder" }> | null>(null);
@@ -57,6 +60,13 @@
 
   $effect(() => {
     expanded = { ...expandedFolders };
+  });
+
+  // Keep the tree in step with the connection of the focused pane's active tab
+  // (opening, switching, moving or closing a tab), unless the id is already shown.
+  $effect(() => {
+    const id = activeConnectionId;
+    if (id && untrack(() => selectedId) !== id) selectedId = id;
   });
 
   function errText(code: string): string {
@@ -268,6 +278,7 @@
     {query}
     {openIds}
     {selectedId}
+    {activeConnectionId}
     {autoRename}
     {onopen}
     {onlocalopen}
@@ -336,6 +347,7 @@
   .head .title { flex:1 1 auto; min-width:0; margin:0; }
   .head .icon-action { width:28px; height:28px; flex:0 0 28px; display:inline-flex; align-items:center; justify-content:center; padding:0; color:var(--muted); background:transparent; border:1px solid transparent; }
   .head .icon-action:hover { color:var(--accent); background:var(--surface-hover); border-color:var(--border); }
+  .head .icon-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .head .icon-action svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
   .title {
     font-size: var(--ui-font-section);
@@ -362,6 +374,10 @@
   }
   button:hover {
     border-color: var(--accent);
+  }
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .error {
     margin: 0;

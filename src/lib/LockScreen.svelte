@@ -139,13 +139,13 @@
     margin: 0;
     color: var(--muted);
     line-height: 1.5;
-    font-size: var(--ui-font-section);
+    font-size: var(--ui-font-body);
   }
   label {
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
-    font-size: var(--ui-font-section);
+    font-size: var(--ui-font-control);
     color: var(--text-secondary);
   }
   label {

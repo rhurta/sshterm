@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { hasMessage, t } from "$lib/i18n/index.svelte";
   import type { ImportPreview, ImportReport } from "$lib/types";
@@ -19,9 +20,26 @@
   let result = $state<ImportReport | null>(null);
   let error = $state("");
   let busy = $state(false);
+  let sourceEl: HTMLSelectElement | undefined = $state();
+
+  // Focus moves to the source field on open and returns to the opener on close.
+  let opener: HTMLElement | null = null;
+  onMount(() => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    sourceEl?.focus();
+  });
+  onDestroy(() => {
+    if (opener?.isConnected) opener.focus();
+  });
+
+  function close() {
+    if (busy) return;
+    onclose();
+  }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
+    // Escape never closes the dialog while an import is in flight.
+    if (e.key === "Escape" && !busy) {
       e.preventDefault();
       onclose();
     }
@@ -75,90 +93,92 @@
     class="scrim"
     tabindex="-1"
     aria-label={t("import.close")}
-    onclick={onclose}
+    onclick={close}
   ></button>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label={t("import.title")}>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="import-title">
     <div class="dialog-head">
-      <h2>{t("import.title")}</h2>
+      <h2 id="import-title">{t("import.title")}</h2>
       <button
         class="close"
-        onclick={onclose}
+        onclick={close}
         title={t("import.close")}
         aria-label={t("import.close")}
       >&times;</button>
     </div>
 
-    <label>
-      {t("import.source")}
-      <select bind:value={source} onchange={() => { preview = null; result = null; }}>
-        {#each sources as option}
-          <option value={option}>{lookup("import.source.", option)}</option>
-        {/each}
-      </select>
-    </label>
-
-    {#if source !== "putty"}
+    <div class="body">
       <label>
-        {t("import.path")}
-        <input bind:value={path} placeholder={t("import.pathHint")} autocomplete="off" spellcheck="false" />
+        {t("import.source")}
+        <select bind:this={sourceEl} bind:value={source} onchange={() => { preview = null; result = null; }}>
+          {#each sources as option}
+            <option value={option}>{lookup("import.source.", option)}</option>
+          {/each}
+        </select>
       </label>
-    {/if}
 
-    <label class="check">
-      <input type="checkbox" bind:checked={copyDuplicates} />
-      {t("import.copy")}
-    </label>
-
-    {#if error}
-      <p class="error" role="alert">{error}</p>
-    {/if}
-
-    {#if result}
-      <p class="result">{t("import.result", { created: result.created, skipped: result.skipped.length })}</p>
-      {#if result.folders_created > 0}
-        <p class="result">{t("import.folders", { count: result.folders_created })}</p>
+      {#if source !== "putty"}
+        <label>
+          {t("import.path")}
+          <input bind:value={path} placeholder={t("import.pathHint")} autocomplete="off" spellcheck="false" />
+        </label>
       {/if}
-    {/if}
 
-    {#if preview}
-      <div class="preview">
-        <h3>{t("import.candidates")} ({preview.candidates.length})</h3>
-        {#if preview.candidates.length === 0}
-          <p class="muted">{t("import.empty")}</p>
-        {:else}
-          <ul>
-            {#each preview.candidates as candidate}
-              <li>
-                {#if candidate.folder_path.length > 0}
-                  <span class="folder">{candidate.folder_path.join(" / ")} /</span>
-                {/if}
-                <span class="name">{candidate.name}</span>
-                <span class="detail">{candidate.user}@{candidate.host}:{candidate.port}</span>
-                {#each candidate.warnings as warning}
-                  <span class="warning">{lookup("import.warning.", warning)}</span>
-                {/each}
-              </li>
-            {/each}
-          </ul>
+      <label class="check">
+        <input type="checkbox" bind:checked={copyDuplicates} />
+        {t("import.copy")}
+      </label>
+
+      {#if error}
+        <p class="error" role="alert">{error}</p>
+      {/if}
+
+      {#if result}
+        <p class="result">{t("import.result", { created: result.created, skipped: result.skipped.length })}</p>
+        {#if result.folders_created > 0}
+          <p class="result">{t("import.folders", { count: result.folders_created })}</p>
         {/if}
-        {#if preview.skipped.length > 0}
-          <h3>{t("import.skipped")}</h3>
-          <ul>
-            {#each preview.skipped as skipped}
-              <li><span class="name">{skipped.label}</span> — {lookup("import.reason.", skipped.reason)}</li>
-            {/each}
-          </ul>
-        {/if}
-        {#if preview.notices.length > 0}
-          <h3>{t("import.warnings")}</h3>
-          <ul>
-            {#each preview.notices as notice}
-              <li>{lookup("import.notice.", notice)}</li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
-    {/if}
+      {/if}
+
+      {#if preview}
+        <div class="preview">
+          <h3>{t("import.candidates")} ({preview.candidates.length})</h3>
+          {#if preview.candidates.length === 0}
+            <p class="muted">{t("import.empty")}</p>
+          {:else}
+            <ul>
+              {#each preview.candidates as candidate}
+                <li>
+                  {#if candidate.folder_path.length > 0}
+                    <span class="folder">{candidate.folder_path.join(" / ")} /</span>
+                  {/if}
+                  <span class="name">{candidate.name}</span>
+                  <span class="detail">{candidate.user}@{candidate.host}:{candidate.port}</span>
+                  {#each candidate.warnings as warning}
+                    <span class="warning">{lookup("import.warning.", warning)}</span>
+                  {/each}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if preview.skipped.length > 0}
+            <h3>{t("import.skipped")}</h3>
+            <ul>
+              {#each preview.skipped as skipped}
+                <li><span class="name">{skipped.label}</span> — {lookup("import.reason.", skipped.reason)}</li>
+              {/each}
+            </ul>
+          {/if}
+          {#if preview.notices.length > 0}
+            <h3>{t("import.warnings")}</h3>
+            <ul>
+              {#each preview.notices as notice}
+                <li>{lookup("import.notice.", notice)}</li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
+    </div>
 
     <div class="buttons">
       <button class="ghost" onclick={runPreview} disabled={busy}>{t("import.preview")}</button>
@@ -168,7 +188,7 @@
       >
         {t("import.apply", { count: preview?.candidates.length ?? 0 })}
       </button>
-      <button class="ghost" onclick={onclose}>{t("import.close")}</button>
+      <button class="ghost" onclick={close}>{t("import.close")}</button>
     </div>
   </div>
 </div>
@@ -177,7 +197,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 11, 16, 0.7);
+    background: var(--overlay-scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -194,17 +214,27 @@
   .dialog {
     position: relative;
     z-index: 1;
-    width: min(30rem, 92vw);
-    max-height: 88vh;
-    overflow-y: auto;
+    width: clamp(380px, 46vw, 820px);
+    height: clamp(360px, 74vh, 820px);
+    max-width: 96vw;
+    max-height: 96vh;
+    overflow: hidden;
     background: var(--surface-raised);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 1.25rem;
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
     box-sizing: border-box;
+  }
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
   }
   .dialog-head {
     position: sticky;
@@ -220,14 +250,14 @@
   h2 {
     margin: 0;
     font-size: var(--ui-font-title);
-    font-weight: 500;
+    font-weight: 600;
   }
   button.close {
     font: inherit;
-    font-size: 1.15rem;
+    font-size: 16px;
     line-height: 1;
-    width: 1.65rem;
-    height: 1.65rem;
+    width: 28px;
+    height: 28px;
     flex: 0 0 auto;
     padding: 0;
     box-sizing: border-box;
@@ -247,15 +277,15 @@
   }
   h3 {
     margin: 0.5rem 0 0.3rem;
-    font-size: var(--ui-font-body);
-    font-weight: 500;
+    font-size: var(--ui-font-section);
+    font-weight: 600;
     color: var(--accent);
   }
   label {
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
     color: var(--text-secondary);
   }
   label.check {
@@ -266,7 +296,7 @@
   input,
   select {
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
     color: var(--text);
     background: var(--app-bg);
     border: 1px solid var(--border);
@@ -318,17 +348,19 @@
   .buttons {
     display: flex;
     gap: 0.5rem;
-    margin-top: 0.4rem;
+    flex: 0 0 auto;
   }
   button {
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
     font-weight: 500;
     color: var(--accent-contrast);
     background: var(--accent);
     border: 0;
     border-radius: 4px;
-    padding: 0.45rem 0.8rem;
+    height: 28px;
+    padding: 0 0.8rem;
+    box-sizing: border-box;
     cursor: pointer;
   }
   button.ghost {
@@ -339,5 +371,11 @@
   button:disabled {
     opacity: 0.5;
     cursor: default;
+  }
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 </style>

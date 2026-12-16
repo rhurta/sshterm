@@ -56,6 +56,13 @@
   let layoutTree = $state<SplitNode | null>({ type: "leaf", sessionId: crypto.randomUUID(), sessionIds: [] });
   let layoutGeometry = $derived(getLayoutGeometry(layoutTree));
   let paneActiveIds = $state<Record<string, string>>({});
+  /** The saved connection behind a session, or null for local shells and SFTP tabs without one. */
+  function connectionOfSession(sessionId: string | null): string | null {
+    if (!sessionId) return null;
+    const tab = tabs.find((item) => item.sessionId === sessionId);
+    if (tab) return tab.kind === "local" || !tab.connId ? null : tab.connId;
+    return sftpTabs.find((item) => item.id === sessionId)?.connectionId ?? null;
+  }
   // Pane body elements, by stable pane ID. Terminals are rendered once per
   // session (see the parking area in the markup) and attached to these.
   let paneEls = $state<Record<string, HTMLElement>>({});
@@ -74,6 +81,11 @@
   // shows the focus outline. Usually follows the active tab, but an empty pane
   // can be focused too. Always read it through currentPaneId().
   let focusedPaneId = $state<string | null>(null);
+  // Drives the connection-tree highlight while a terminal has focus.
+  let activeConnectionId = $derived.by(() => {
+    const paneId = currentPaneId();
+    return connectionOfSession(paneId ? (paneActiveIds[paneId] ?? null) : null);
+  });
   // Where a connection dragged from the tree would land (same zones as tab drags).
   let connDrop = $state<{ paneId: string; zone: DropZone } | null>(null);
   let pendingPaneId = $state<string | null>(null);
@@ -85,6 +97,8 @@
   let propertiesVisible = $state(DEFAULT_WORKSPACE_PANEL_SETTINGS.properties_visible);
   let treeExpandedFolders = $state<Record<string, boolean>>({ ...DEFAULT_WORKSPACE_PANEL_SETTINGS.expanded_folders });
   let selectedNode = $state<TreeNode | null>(null), propertiesFocusToken = $state(0), propertiesWidth = $state(320);
+  // The tree keeps its own "last selected" id; activation paths write it here.
+  let treeSelectionId = $state<string | null>(null);
   let workspacePanelSettingsDirty = false;
   let workspacePanelSaveQueue: Promise<void> = Promise.resolve();
   let propertiesResize: { startX: number; startWidth: number } | null = null;
@@ -97,6 +111,7 @@
   let wslDistros = $state<string[]>([]);
   let selectedWslDistro = $state("");
   let wslPickerError = $state("");
+  let wslSelect = $state<HTMLSelectElement | null>(null);
   let pickerList = $state<ConnectionSummary[]>([]);
   let pickerQuery = $state("");
   let filteredPickerList = $derived.by(() => {
@@ -387,6 +402,7 @@
       pendingPaneId = null;
       activeId = sessionId;
       focusedPaneId = paneOfSession(layoutTree, sessionId);
+      treeSelectionId = c.id;
       picker = false;
     } catch (e) {
       error = errorText(String(e));
@@ -445,6 +461,8 @@
     selectedWslDistro = "";
     wslPickerError = "";
     wslPickerOpen = true;
+    await tick();
+    wslSelect?.focus();
     try {
       wslDistros = await invoke<string[]>("local_terminal_wsl_distros");
     } catch (e) {
@@ -510,6 +528,7 @@
     pendingPaneId = null;
     activeId = id;
     focusedPaneId = paneOfSession(layoutTree, id);
+    if (connectionId) treeSelectionId = connectionId;
     picker = false;
   }
 
@@ -859,6 +878,9 @@
       && !settingsOpen
       && !tunnelPanelOpen
       && !picker
+      && !wslPickerOpen
+      && !editor
+      && !highlightPanelOpen
       && !multilinePaste
     ) {
       const key = e.key.toLowerCase();
@@ -917,11 +939,16 @@
     } else if (e.key === "Escape" && picker) {
       e.preventDefault();
       closePicker();
+    } else if (e.key === "Escape" && wslPickerOpen) {
+      e.preventDefault();
+      void closeWslPicker();
     }
   }
 
   function activateSession(sessionId: string) {
     activeId = sessionId;
+    const connectionId = connectionOfSession(sessionId);
+    if (connectionId) treeSelectionId = connectionId;
     const pane = layoutGeometry.leaves.find((item) => item.sessionIds.includes(sessionId));
     if (pane) {
       paneActiveIds = { ...paneActiveIds, [pane.sessionId]: sessionId };
@@ -1144,7 +1171,7 @@
   {/if}
 
   <div class="body">
-    {#if treeVisible}<ConnectionSidebar {openIds} {refreshToken} expandedFolders={treeExpandedFolders} onexpandedchange={persistTreeExpansion} onopen={connect} onlocalopen={(shell) => shell === "powershell" ? void openLocalTerminal("powershell") : void openWslPicker()} onopensftp={(connection) => void openSftpInPane(connection.id)} onedit={edit} onnewconn={(parentId) => (editor = { conn: blank(), isNew: true, parentId })} ontunnels={() => (tunnelPanelOpen = true)} onselectnode={(node) => (selectedNode = node)} />{/if}
+    {#if treeVisible}<ConnectionSidebar {openIds} {refreshToken} {activeConnectionId} bind:selectedId={treeSelectionId} expandedFolders={treeExpandedFolders} onexpandedchange={persistTreeExpansion} onopen={connect} onlocalopen={(shell) => shell === "powershell" ? void openLocalTerminal("powershell") : void openWslPicker()} onopensftp={(connection) => void openSftpInPane(connection.id)} onedit={edit} onnewconn={(parentId) => (editor = { conn: blank(), isNew: true, parentId })} ontunnels={() => (tunnelPanelOpen = true)} onselectnode={(node) => (selectedNode = node)} />{/if}
     {#if propertiesVisible}
       <ConnectionPropertiesPane selectedNode={selectedNode} focusToken={propertiesFocusToken} width={propertiesWidth} onsave={(connection) => save(connection, null)} oncolorschange={(connections) => { const colors = new Map(connections.map((item) => [item.id, { identity: item.identity_color ?? null, terminal: item.colors ?? null }])); tabs = tabs.map((tab) => ({ ...tab, identityColor: colors.get(tab.connId)?.identity ?? null, terminalColors: colors.get(tab.connId)?.terminal ?? null })); sftpTabs = sftpTabs.map((tab) => ({ ...tab, identityColor: tab.connectionId ? colors.get(tab.connectionId)?.identity ?? null : null, terminalColors: tab.connectionId ? colors.get(tab.connectionId)?.terminal ?? null : null })); refreshToken += 1; }} />
       <div class="properties-resizer" role="separator" aria-orientation="vertical" aria-label={t("properties.resize")} aria-valuemin="250" aria-valuemax="450" aria-valuenow={propertiesWidth} tabindex="0" onpointerdown={startPropertiesResize} onkeydown={(event) => { if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); propertiesWidth = Math.max(250, Math.min(450, propertiesWidth + (event.key === "ArrowLeft" ? -8 : 8))); } }}></div>
@@ -1395,15 +1422,15 @@
         onclick={closePicker}
       ></button>
       <div
-        class="dialog"
+        class="dialog picker-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={t("workspace.picker")}
+        aria-labelledby="picker-title"
         tabindex="-1"
         bind:this={pickerDialog}
       >
         <div class="dialog-head">
-          <h2>{t("workspace.picker")}</h2>
+          <h2 id="picker-title">{t("workspace.picker")}</h2>
           <button
             class="close"
             onclick={closePicker}
@@ -1443,13 +1470,13 @@
   {#if wslPickerOpen}
     <div class="backdrop">
       <button type="button" class="scrim" tabindex="-1" aria-label={t("workspace.close")} onclick={closeWslPicker}></button>
-      <div class="dialog" role="dialog" aria-modal="true" aria-label={t("workspace.wslTitle")}>
+      <div class="dialog wsl-dialog" role="dialog" aria-modal="true" aria-labelledby="wsl-title">
         <div class="dialog-head">
-          <h2>{t("workspace.wslTitle")}</h2>
+          <h2 id="wsl-title">{t("workspace.wslTitle")}</h2>
           <button type="button" class="close" onclick={closeWslPicker} title={t("workspace.close")} aria-label={t("workspace.close")}>&times;</button>
         </div>
         <label class="wsl-distro-label" for="wsl-distro-select">{t("workspace.wslDistribution")}</label>
-        <select id="wsl-distro-select" class="picker-search" bind:value={selectedWslDistro}>
+        <select id="wsl-distro-select" class="picker-search" bind:this={wslSelect} bind:value={selectedWslDistro}>
           <option value="">{t("workspace.wslDefault")}</option>
           {#each wslDistros as distro (distro)}
             <option value={distro}>{distro}</option>
@@ -1481,7 +1508,7 @@
     flex-direction: column;
     overflow: hidden;
   }
-  .wsl-distro-label { color: var(--text-secondary); font-size: var(--ui-font-body); }
+  .wsl-distro-label { color: var(--text-secondary); font-size: var(--ui-font-control); font-weight: 500; }
   .error {
     margin: 0;
     padding: 0.5rem 0.9rem;
@@ -1504,11 +1531,12 @@
   .workspace-layout { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
   .properties-resizer { flex: 0 0 4px; cursor: col-resize; background: var(--border); touch-action: none; }
   .properties-resizer:hover, .properties-resizer:focus-visible { background: var(--accent); }
+  .properties-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .layout-tools { display:flex; flex-direction:column; align-items:center; flex:0 0 48px; gap:var(--ui-space-1); padding:var(--ui-space-2) 7px; box-sizing:border-box; background:var(--surface); border-right:1px solid var(--border); }
   .layout-tools button { width:32px; height:32px; min-width:32px; min-height:32px; display:inline-flex; align-items:center; justify-content:center; padding:0; color:var(--muted); background:transparent; border:1px solid transparent; border-radius:4px; cursor:pointer; }
   .layout-tools button svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
   .layout-tools button:hover { color:var(--text); background:var(--surface-hover); border-color:var(--border); }
-  .layout-tools button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .layout-tools button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .layout-tools button:disabled { opacity:.4; cursor:default; }
   .layout-tools button.chosen { color:var(--accent); background:var(--surface-raised); border-color:var(--border); }
   .tool-spacer { flex:1 1 auto; }
@@ -1522,7 +1550,8 @@
   .pane-tab.terminal-colored.active { border-top-color: var(--terminal-fg); }
   .pane-tab.terminal-colored:not(.active) button { color: var(--terminal-fg); }
   .pane-tab.active { border-color:var(--border); border-top:2px solid var(--accent); border-bottom-color:var(--surface-raised); border-radius:4px 4px 0 0; margin-bottom:-1px; background:var(--surface-raised); }
-  .pane-tab button { min-width: 0; min-height: 28px; display: flex; align-items: center; gap: 0.35rem; overflow: hidden; padding: 0.18rem 0.35rem; color: var(--text-secondary); background: transparent; border: 0; font: inherit; font-size: var(--ui-font-meta); cursor: pointer; }
+  .pane-tab button { min-width: 0; min-height: 28px; display: flex; align-items: center; gap: 0.35rem; overflow: hidden; padding: 0.18rem 0.35rem; color: var(--text-secondary); background: transparent; border: 0; font: inherit; font-size: var(--ui-font-dense); cursor: pointer; }
+  .pane-tab button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .pane-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pane-tab-indicator {
     flex: 0 0 auto;
@@ -1532,12 +1561,12 @@
     white-space: nowrap;
     padding: 0.04rem 0.22rem;
     border-radius: 3px;
-    font-size: var(--ui-font-meta);
+    font-size: var(--ui-font-dense);
     line-height: 1.35;
   }
   .pane-tab-indicator.jump { color: var(--accent); background: var(--surface-hover); }
   .pane-tab-indicator.tunnels { color: #78bfa5; background: var(--surface-hover); }
-  .pane-tab-indicator.disconnected { color: var(--danger); background: var(--danger-bg); font-weight: 700; }
+  .pane-tab-indicator.disconnected { color: var(--danger); background: var(--danger-bg); font-weight: 600; }
   .pane-tab.disconnected { border-style: dashed; }
   .pane-tab.disconnected button { color: var(--text-secondary); }
   .pane-focus-dot { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 5px var(--accent); }
@@ -1545,18 +1574,22 @@
   .pane-tab .pane-tab-protect { flex: 0 0 28px; width:28px; min-height:28px; display:inline-flex; align-items:center; justify-content:center; padding:0; color:var(--muted); background:transparent; border:0; font-size:var(--ui-font-meta); line-height:1; cursor:pointer; }
   .pane-tab .pane-tab-protect.protected { color: var(--warning, #d6a85f); }
   .pane-tab .pane-tab-protect:disabled { opacity: 0.35; cursor: default; }
-  .pane-tab .pane-tab-close { flex: 0 0 28px; width:28px; min-height:28px; display:inline-flex; align-items:center; justify-content:center; padding:0; }
+  .pane-tab .pane-tab-close { flex: 0 0 28px; width:28px; min-height:28px; display:inline-flex; align-items:center; justify-content:center; padding:0; font-size:16px; line-height:1; }
+  .pane-tab .pane-tab-close:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .pane-add, .pane-remove { flex: 0 0 auto; align-self: center; border: 0; background: transparent; font: inherit; cursor: pointer; padding: 0 0.35rem; }
-  .pane-add { width:28px; height:28px; display:inline-flex; align-items:center; justify-content:center; color:var(--accent); font-size:18px; line-height:1; }
+  .pane-add { width:28px; height:28px; display:inline-flex; align-items:center; justify-content:center; color:var(--accent); font-size:16px; line-height:1; }
   .pane-add:hover { color:var(--text); background:var(--surface-hover); border-radius:4px; }
+  .pane-add:focus-visible, .pane-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .pane-remove { color: var(--text-secondary); }
   .pane-remove:hover { color: var(--danger, #e06c75); }
   .empty-pane { display: flex; flex-direction: column; gap: var(--ui-space-3); width: 100%; height: 100%; align-items: center; justify-content: center; text-align: center; }
   .empty-pane p { margin: 0; max-width: 18rem; font-size: var(--ui-font-dense); color: var(--muted); }
   .empty-pane button { font: inherit; font-size: var(--ui-font-control); color: var(--text-secondary); background: var(--surface-hover); border: 1px solid var(--border); border-radius: 4px; padding: 0.5rem 0.75rem; min-height:32px; cursor: pointer; }
+  .empty-pane button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .tool-separator { width:24px; height:1px; margin:3px 0; background:var(--border); }
-  .console-resizer { flex: 0 0 6px; cursor: row-resize; background: var(--border); touch-action: none; outline: none; }
+  .console-resizer { flex: 0 0 6px; cursor: row-resize; background: var(--border); touch-action: none; }
   .console-resizer:hover, .console-resizer:focus-visible { background: var(--accent); }
+  .console-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .pane-terminals { position: relative; flex: 1; min-height: 0; overflow: hidden; }
   /* Off-screen but laid out, so xterm can measure characters while parked. */
   .terminal-parking { position: fixed; left: -10000px; top: 0; width: 800px; height: 400px; overflow: hidden; visibility: hidden; pointer-events: none; }
@@ -1613,13 +1646,16 @@
     z-index: 4;
     background: var(--border);
     touch-action: none;
-    outline: none;
   }
   .layout-divider.vertical { cursor: col-resize; }
   .layout-divider.horizontal { cursor: row-resize; }
   .layout-divider:hover,
   .layout-divider:focus-visible {
     background: var(--accent);
+  }
+  .layout-divider:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .empty {
@@ -1631,12 +1667,12 @@
   .hint {
     margin: 0;
     color: var(--muted);
-    font-size: var(--ui-font-section);
+    font-size: var(--ui-font-body);
   }
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 11, 16, 0.7);
+    background: var(--overlay-scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1654,20 +1690,27 @@
     position: relative;
     z-index: 1;
     width: min(24rem, 92vw);
-    max-height: 80vh;
-    /* Only the list scrolls, so the close button stays reachable. */
+    max-height: 96vh;
+    /* Only the body scrolls, so the close button stays reachable. */
     overflow: hidden;
     background: var(--surface-raised);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 1.1rem;
     display: flex;
     flex-direction: column;
     gap: 0.6rem;
     box-sizing: border-box;
   }
-  .dialog:focus {
-    outline: none;
+  .dialog.picker-dialog,
+  .dialog.wsl-dialog {
+    width: clamp(380px, 46vw, 820px);
+    max-width: 96vw;
+    height: clamp(360px, 74vh, 820px);
+  }
+  .dialog:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .dialog-head {
     display: flex;
@@ -1678,14 +1721,14 @@
   .dialog h2 {
     margin: 0;
     font-size: var(--ui-font-title);
-    font-weight: 500;
+    font-weight: 600;
   }
   button.close {
     font: inherit;
-    font-size: 1.15rem;
+    font-size: 16px;
     line-height: 1;
-    width: 1.65rem;
-    height: 1.65rem;
+    width: 28px;
+    height: 28px;
     flex: 0 0 auto;
     display: flex;
     align-items: center;
@@ -1712,7 +1755,8 @@
   }
   .dialog button.confirm {
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
+    font-weight: 500;
     color: var(--accent-contrast);
     background: var(--accent);
     border: 1px solid var(--accent);
@@ -1724,25 +1768,26 @@
     width: 100%;
     box-sizing: border-box;
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
     color: var(--text);
     background: var(--app-bg);
     border: 1px solid var(--border);
     border-radius: 4px;
     padding: 0.4rem 0.5rem;
   }
-  .picker-search:focus { outline: none; border-color: var(--accent); }
+  .picker-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-color: var(--accent); }
   .picker-list {
     display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
     flex-direction: column;
     gap: 0.35rem;
-    max-height: 55vh;
     overflow-y: auto;
     padding-right: 0.3rem;
   }
   .picker-list button {
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-dense);
     text-align: left;
     color: var(--text);
     background: var(--surface-hover);
@@ -1757,13 +1802,18 @@
   .picker-list button:hover {
     border-color: var(--accent);
   }
+  .picker-list button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
   .detail {
     font-size: var(--ui-font-dense);
     color: var(--muted);
   }
   .dialog button.ghost {
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
+    font-weight: 500;
     align-self: flex-start;
     color: var(--text-secondary);
     background: transparent;
@@ -1771,5 +1821,14 @@
     border-radius: 4px;
     padding: 0.35rem 0.7rem;
     cursor: pointer;
+  }
+  .dialog button.confirm:focus-visible,
+  .dialog button.ghost:focus-visible,
+  .dialog button.close:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .wsl-dialog .confirm-actions {
+    margin-top: auto;
   }
 </style>

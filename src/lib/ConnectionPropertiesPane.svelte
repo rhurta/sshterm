@@ -610,7 +610,7 @@
     background: var(--surface);
     border-right: 1px solid var(--border);
     box-sizing: border-box;
-    font-family: var(--ui-font-family, "Segoe UI", system-ui, sans-serif);
+    font-family: var(--ui-font-family);
     font-size: var(--ui-font-body, 13px);
   }
   .properties-head { justify-content: space-between; }
@@ -657,7 +657,9 @@
   .identity-color-value { display: flex; flex-direction: column; gap: 0.4rem; }
   .color-swatches { display: grid; grid-template-columns: repeat(4, minmax(18px, 1fr)); gap: 6px; }
   .color-swatch { width: 20px; height: 20px; justify-self: center; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--text) 35%, transparent); background: var(--swatch); cursor: pointer; padding: 0; }
-  .color-swatch:hover, .color-swatch.selected { outline: 2px solid var(--text); outline-offset: 1px; }
+  .color-swatch:hover:not(:disabled) { background: color-mix(in srgb, var(--swatch) 78%, var(--surface-hover)); }
+  .color-swatch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .color-swatch.selected { outline: 1px solid var(--text); outline-offset: 1px; }
   .color-swatch:disabled { opacity: 0.5; cursor: default; }
   .custom-color-row { display: flex; align-items: center; gap: 0.4rem; }
   .custom-color-row input { width: 32px; height: 26px; padding: 1px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-deep); cursor: pointer; }
@@ -751,7 +753,7 @@
     height: 16px;
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.8;
+    stroke-width: 1.7;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
@@ -772,14 +774,17 @@
     font: inherit;
   }
   .cell-action {
-    flex: 0 0 20px;
-    width: 20px;
-    height: 24px;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
     padding: 0;
     color: var(--text-secondary);
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 3px;
+    border-radius: 4px;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1;
     cursor: pointer;
   }
   .cell-action:hover { color: var(--accent); background: var(--surface-hover); border-color: var(--border); }
@@ -792,4 +797,9 @@
   .boolean-value input { accent-color: var(--accent); }
   .state { margin: 0; padding: 0.75rem; color: var(--muted); font-size: var(--ui-font-meta, 11px); }
   .state.error { color: var(--danger); }
+  button:focus-visible,
+  input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 </style>

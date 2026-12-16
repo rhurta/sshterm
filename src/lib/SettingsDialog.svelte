@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { hasMessage, t, type MessageKey } from "$lib/i18n/index.svelte";
   import LanguageSelect from "./LanguageSelect.svelte";
   import { THEMES, type AppTheme } from "$lib/theme";
@@ -79,7 +79,15 @@
     !q || matches(SECTIONS[section].title) || SECTIONS[section].items.some(matches);
   const anyVisible = $derived(Object.keys(SECTIONS).some(showSection));
 
-  onMount(() => searchEl?.focus());
+  // Focus moves to the search field on open and returns to the opener on close.
+  let opener: HTMLElement | null = null;
+  onMount(() => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    searchEl?.focus();
+  });
+  onDestroy(() => {
+    if (opener?.isConnected) opener.focus();
+  });
 
   function onSearchKeydown(event: KeyboardEvent) {
     // Escape clears the search first and only closes the dialog when it is empty.
@@ -122,9 +130,9 @@
 
 <div class="backdrop">
   <button class="scrim" tabindex="-1" aria-label={t("workspace.close")} onclick={onclose}></button>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="dialog-head">
-      <h2>{t("settings.title")}</h2>
+      <h2 id="settings-title">{t("settings.title")}</h2>
       <button class="close" onclick={onclose} title={t("workspace.close")} aria-label={t("workspace.close")}>&times;</button>
     </div>
 
@@ -331,7 +339,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 11, 16, 0.7);
+    background: var(--overlay-scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -350,14 +358,14 @@
   .dialog {
     position: relative;
     z-index: 1;
-    width: clamp(380px, 46vw, 760px);
-    height: clamp(360px, 76vh, 820px);
+    width: clamp(380px, 46vw, 820px);
+    height: clamp(360px, 74vh, 820px);
     max-width: 96vw;
     max-height: 96vh;
     overflow: hidden;
     background: var(--surface-raised);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 1.1rem;
     display: flex;
     flex-direction: column;
@@ -374,7 +382,7 @@
   h2 {
     margin: 0;
     font-size: var(--ui-font-title);
-    font-weight: 500;
+    font-weight: 600;
   }
   h3 {
     margin: 0.5rem 0 0.1rem;
@@ -385,7 +393,7 @@
   .search {
     flex: 0 0 auto;
     font: inherit;
-    font-size: var(--ui-font-section);
+    font-size: var(--ui-font-control);
     color: var(--text);
     background: var(--app-bg);
     border: 1px solid var(--border);
@@ -470,7 +478,7 @@
   }
   .notice {
     margin: 0;
-    font-size: 0.78rem;
+    font-size: var(--ui-font-meta);
     color: var(--warning);
   }
   .error {
@@ -482,14 +490,16 @@
     margin: 1rem 0;
     text-align: center;
     color: var(--muted);
-    font-size: var(--ui-font-section);
+    font-size: var(--ui-font-body);
   }
   button.close {
     font: inherit;
-    font-size: 1.15rem;
+    font-size: 16px;
     line-height: 1;
-    width: 1.65rem;
-    height: 1.65rem;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    box-sizing: border-box;
     flex: 0 0 auto;
     display: flex;
     align-items: center;
