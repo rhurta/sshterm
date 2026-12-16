@@ -264,8 +264,13 @@ impl SftpPanel {
         let focus_handle = cx.focus_handle();
         let mut subscriptions = Vec::new();
         let focus_workspace = workspace.clone();
-        subscriptions.push(cx.on_focus_in(&focus_handle, window, move |_, _, cx| {
-            let _ = focus_workspace.update(cx, |ws, cx| ws.clear_active_panel(cx));
+        // Deferred: on_focus_in runs inside an SftpPanel update, and
+        // clear_active_panel reads the focused SFTP panel to sync the tree.
+        subscriptions.push(cx.on_focus_in(&focus_handle, window, move |_, window, cx| {
+            let workspace = focus_workspace.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = workspace.update(cx, |ws, cx| ws.clear_active_panel(cx));
+            });
         }));
 
         let local = PaneState::new(window, cx, &i18n::tr("sftp.local_path"));
