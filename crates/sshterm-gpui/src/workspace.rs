@@ -134,6 +134,13 @@ fn preset_groups(preset: u8, count: usize) -> Vec<Vec<usize>> {
     groups
 }
 
+/// A locally drawn tab close is needed only when the workspace has exactly one
+/// real tab: the dock then treats the tab group as its unclosable last group.
+/// Two or more tabs (same pane or split) already get the dock's per-tab close.
+fn shows_local_close(real_tab_count: usize) -> bool {
+    real_tab_count == 1
+}
+
 /// A dock tab of either kind, so layout presets move terminals and SFTP
 /// browsers together without dropping sessions.
 #[derive(Clone)]
@@ -1642,6 +1649,22 @@ impl Workspace {
         ordered
     }
 
+    /// True while the workspace holds exactly one live terminal/SFTP tab in
+    /// total, regardless of how many panes are laid out. The dock makes a lone
+    /// tab group unclosable (it refuses to close its last panel), so the tab
+    /// panels draw a local close control only in this case. With two or more
+    /// real tabs the dock already renders one close per tab; a per-pane local
+    /// close would duplicate it in split layouts.
+    pub fn has_single_real_tab(&self, cx: &App) -> bool {
+        shows_local_close(self.ordered_tabs(cx).len())
+    }
+
+    /// Close one terminal or SFTP tab by panel entity, used by the local close
+    /// control that stands in for the dock's hidden close on a lone tab.
+    pub fn close_tab(&mut self, panel: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_panels(&[PanelId::from(panel)], window, cx);
+    }
+
     /// Keep the Welcome (+) panel only while the workspace has no real tabs.
     /// Removing it while sessions exist lets the dock collapse its empty pane;
     /// restoring the single-tab layout after the last close also removes stale
@@ -2624,7 +2647,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{LockPlan, preset_groups, terminal_app_settings};
+    use super::{LockPlan, preset_groups, shows_local_close, terminal_app_settings};
     use sshterm_core::config::{AppBehaviorSettings, Config, WindowBackdrop};
 
     #[test]
@@ -2651,6 +2674,15 @@ mod tests {
         // Re-enabling the backdrop restores the saved preference, not 1.0.
         let restored = terminal_app_settings(&config, WindowBackdrop::Transparent);
         assert!((restored.background_opacity - 0.70).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn local_close_only_for_a_globally_single_real_tab() {
+        assert!(shows_local_close(1));
+        assert!(!shows_local_close(0));
+        assert!(!shows_local_close(2));
+        assert!(!shows_local_close(3));
+        assert!(!shows_local_close(4));
     }
 
     #[test]

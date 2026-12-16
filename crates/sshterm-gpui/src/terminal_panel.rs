@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName as AssetsIconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -350,6 +351,28 @@ impl Panel for TerminalPanel {
                         .update(cx, |ws, cx| ws.toggle_protection(connection_id.clone(), cx));
                 })
         });
+        // The dock omits its close for the workspace's last remaining tab
+        // group, so draw one here while this is the only real tab anywhere.
+        // With two or more tabs the dock's per-tab close is the only control,
+        // which keeps split layouts free of duplicate X buttons.
+        let local_close = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).has_single_real_tab(cx))
+            .then(|| {
+                let workspace = self.workspace.clone();
+                let entity = cx.entity_id();
+                let label = i18n::tr("settings.close");
+                Button::new(("tab-close", entity))
+                    .ghost()
+                    .xsmall()
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .icon(AssetsIconName::X)
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |ws, cx| ws.close_tab(entity, window, cx));
+                    })
+            });
         let title = gpui_kit::component::h_flex()
             .flex_1()
             .h_full()
@@ -369,10 +392,8 @@ impl Panel for TerminalPanel {
                     .child(self.name.clone()),
             )
             .when_some(jump_badge, |this, badge| this.child(badge))
-            .when_some(protect, |this, control| this.child(control));
-        // The dock draws one close control per closable tab in every layout,
-        // so the panel must not add a local close of its own: a per-pane one
-        // would duplicate it whenever a split holds one tab per pane.
+            .when_some(protect, |this, control| this.child(control))
+            .when_some(local_close, |this, control| this.child(control));
         // Svelte-style right-click menu. The Tab only stops propagation for
         // left clicks, so a right mouse-down bubbles to this ContextMenu.
         let close_workspace = self.workspace.clone();

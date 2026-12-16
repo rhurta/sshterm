@@ -1873,6 +1873,26 @@ impl gpui_kit::component::dock::Panel for SftpPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let close_workspace = self.workspace.clone();
         let entity = cx.entity_id();
+        // Mirrors the terminal title: the dock hides its close while this is
+        // the workspace's only real tab, so supply one locally. Splits and
+        // multi-tab panes keep only the dock's per-tab close.
+        let local_close = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).has_single_real_tab(cx))
+            .then(|| {
+                let workspace = self.workspace.clone();
+                let label = i18n::tr("settings.close");
+                Button::new(("sftp-tab-close", entity))
+                    .ghost()
+                    .xsmall()
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .icon(IconName::X)
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |ws, cx| ws.close_tab(entity, window, cx));
+                    })
+            });
         gpui_kit::component::h_flex()
             .id(("sftp-tab-context", entity))
             .items_center()
@@ -1881,6 +1901,7 @@ impl gpui_kit::component::dock::Panel for SftpPanel {
                 this.child(div().w(px(3.)).h(px(16.)).rounded_full().bg(color))
             })
             .child(self.name.clone())
+            .when_some(local_close, |this, control| this.child(control))
             .context_menu(move |menu, _, _| {
                 let close_others = close_workspace.clone();
                 let close_pane = close_workspace.clone();
