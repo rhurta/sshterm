@@ -1635,8 +1635,9 @@ impl SftpPanel {
                     // border only changes colour, never geometry).
                     .border_2()
                     .border_color(list_focus_color)
-                    // Type-ahead jumps to the filter; arrows walk the list and
-                    // Enter opens the selected folder.
+                    // Type-ahead jumps to the filter; up/down walk the list,
+                    // left goes to the parent folder, right opens the selected
+                    // folder and Enter does the same from the keyboard root.
                     .on_key_down(move |event, window, cx| {
                         let ks = &event.keystroke;
                         if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
@@ -1653,6 +1654,14 @@ impl SftpPanel {
                                 let _ = key_panel.update(cx, |panel, cx| {
                                     panel.move_selection(which, 1, extend, cx)
                                 });
+                            }
+                            "left" => {
+                                let _ = key_panel
+                                    .update(cx, |panel, cx| panel.go_up(which, cx));
+                            }
+                            "right" => {
+                                let _ = key_panel
+                                    .update(cx, |panel, cx| panel.open_selected(which, cx));
                             }
                             "enter" => {
                                 let search = key_search.clone();

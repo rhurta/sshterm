@@ -192,10 +192,11 @@ run-extend comparison; when spans overlap, later rules win
   explicit `.w_full()`. (Same reason the list itself needs `.h_full()` inside
   a sized flex container — `Auto` sizing has no intrinsic height.)
 - Selection: click, ctrl+click (toggle), shift+click (range), plus keyboard —
-  Up/Down move, Shift+Up/Down extend, Enter opens; typing jumps into the
-  filter, where Down selects and Enter opens the focused folder and clears
-  the filter. Upload / Download act on the source pane's selection and target
-  the other pane's current directory.
+  Up/Down move, Shift+Up/Down extend, Enter opens; Left goes to the parent
+  folder of that pane and Right opens the selected folder (no-op for files and
+  symlinks); typing jumps into the filter, where Down selects and Enter opens
+  the focused folder and clears the filter. Upload / Download act on the
+  source pane's selection and target the other pane's current directory.
 - Delete removes files and symlinks; directories only when **empty** (matching
   the Svelte app). Failures are reported in a dismissible panel-level notice
   banner, not the per-pane error field — a pane refresh (which every delete
