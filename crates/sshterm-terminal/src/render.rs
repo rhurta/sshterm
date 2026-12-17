@@ -576,10 +576,12 @@ impl Render for TerminalView {
         terminal_background.a *= self.settings.background_opacity.clamp(0.2, 1.0);
         let view = cx.entity();
 
-        let mut lines_view = v_flex()
-            .id("terminal-lines")
-            .w_full()
-            .when_some(self.error.clone(), |this, err| this.child(div().child(err)));
+        // Only terminal rows live in this column: the grid size and the mouse
+        // hit-testing assume row `k` sits at `k * cell_height` from the top of
+        // the terminal. The error line is an overlay (below) so it can never
+        // push the rows down, which clipped the last row and made selections
+        // land one line too low.
+        let mut lines_view = v_flex().id("terminal-lines").w_full();
 
         for (idx, segments) in buffer.segments_by_line.into_iter().enumerate() {
             let line = buffer.start_line + idx;
@@ -834,7 +836,19 @@ impl Render for TerminalView {
                 .absolute()
                 .size_full(),
             )
-            .child(lines_view);
+            .child(lines_view)
+            .children(self.error.clone().map(|err| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(cell_height))
+                    .overflow_hidden()
+                    .bg(palette.default_bg)
+                    .text_color(palette.default_fg)
+                    .child(err)
+            }));
 
         div()
             .id("terminal-view")
