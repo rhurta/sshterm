@@ -141,6 +141,15 @@ pub struct TerminalView {
     cell_height: f32,
     program_name: String,
     last_bounds: Option<Bounds<gpui_kit::Pixels>>,
+    /// Painted bounds of the rows column, recorded by a probe in the paint
+    /// pass (diagnostics: where the rows really are versus where we assume).
+    last_lines_bounds: Option<Bounds<gpui_kit::Pixels>>,
+    /// Last `terminal.layout` signature, so the Term lock is only taken when it changes.
+    last_logged_layout: Option<(u32, u32, u32, u32, usize, bool, bool, bool)>,
+    /// How many times the cell size was measured (diagnostics).
+    measure_count: u32,
+    /// Entity id, to tell panes apart in the debug log.
+    debug_id: u64,
     /// Last dimensions recorded in diagnostics; avoids taking the Term lock on every frame.
     last_logged_metrics: Option<(u32, u32, u32, u32, usize, usize, u32, u32, bool)>,
     title: Option<String>,
@@ -503,6 +512,10 @@ impl TerminalView {
             cell_height: render::DEFAULT_CELL_HEIGHT,
             program_name: program_name.into(),
             last_bounds: None,
+            last_lines_bounds: None,
+            last_logged_layout: None,
+            measure_count: 0,
+            debug_id: cx.entity_id().as_u64(),
             last_logged_metrics: None,
             title: None,
             error: None,
@@ -820,6 +833,23 @@ impl TerminalView {
                     self.cell_height = ((raw * scale).ceil() / scale).max(1.0);
                 }
 
+                self.measure_count += 1;
+                if debug_logging_on() {
+                    let _ = append_debug_event(DebugEvent::TerminalCellMeasure {
+                        pane: self.debug_id,
+                        count: self.measure_count,
+                        font_family: self.settings.font_family.to_string(),
+                        font_size: self.font_size,
+                        scale_factor: window.scale_factor(),
+                        measured_width,
+                        ascent,
+                        descent,
+                        line_height_setting: self.settings.line_height,
+                        cell_width: self.cell_width,
+                        cell_height: self.cell_height,
+                    });
+                }
+
                 self.cell_metrics_measured = true;
             }
         }
@@ -936,6 +966,12 @@ impl TerminalView {
     /// Show (or clear) an error line above the terminal content, e.g. the
     /// ssh failure text after a session dies.
     pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        if debug_logging_on() && self.error.is_some() != error.is_some() {
+            let _ = append_debug_event(DebugEvent::TerminalErrorLine {
+                pane: self.debug_id,
+                present: error.is_some(),
+            });
+        }
         self.error = error;
         cx.notify();
     }
@@ -1046,6 +1082,16 @@ impl TerminalView {
             return;
         }
 
+        if debug_logging_on() {
+            let _ = append_debug_event(DebugEvent::TerminalGridResize {
+                pane: self.debug_id,
+                old_cols: self.cols,
+                old_rows: self.rows,
+                cols,
+                rows,
+                cell_height: self.cell_height,
+            });
+        }
         self.cols = cols;
         self.rows = rows;
         {
@@ -1057,6 +1103,57 @@ impl TerminalView {
         }
 
         cx.notify();
+    }
+
+    /// Diagnostics: called from the paint pass with the painted bounds of the
+    /// rows column. Compares them with the terminal bounds the grid size and the
+    /// mouse mapping come from. The cheap checks run first; the `Term` lock is
+    /// taken only when the layout signature changed.
+    pub(crate) fn record_lines_bounds(
+        &mut self,
+        bounds: Bounds<gpui_kit::Pixels>,
+        scale_factor: f32,
+    ) {
+        self.last_lines_bounds = Some(bounds);
+        if !debug_logging_on() {
+            return;
+        }
+        let Some(terminal) = self.last_bounds else {
+            return;
+        };
+        let lines_offset_y: f32 = (bounds.origin.y - terminal.origin.y).into();
+        let lines_height: f32 = bounds.size.height.into();
+        let bounds_height: f32 = terminal.size.height.into();
+        let error_present = self.error.is_some();
+        let ime_preedit_active = !self.ime_preedit.is_empty();
+        let signature = (
+            lines_offset_y.to_bits(),
+            lines_height.to_bits(),
+            bounds_height.to_bits(),
+            scale_factor.to_bits(),
+            self.rows,
+            error_present,
+            self.search_open,
+            ime_preedit_active,
+        );
+        if self.last_logged_layout == Some(signature) {
+            return;
+        }
+        self.last_logged_layout = Some(signature);
+        let screen_lines = self.term.lock().grid().screen_lines();
+        let _ = append_debug_event(DebugEvent::TerminalLayout {
+            pane: self.debug_id,
+            lines_offset_y,
+            lines_height,
+            bounds_height,
+            cell_height: self.cell_height,
+            rows: self.rows,
+            screen_lines,
+            error_present,
+            search_open: self.search_open,
+            ime_preedit_active,
+            scale_factor,
+        });
     }
 
     fn current_window_size(&self) -> Option<WindowSize> {

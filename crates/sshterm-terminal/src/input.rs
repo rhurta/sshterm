@@ -354,6 +354,33 @@ impl TerminalView {
             .secondary(cx)
             .then_some(event.position);
         if let Some((point, side)) = self.grid_point(event.position) {
+            if debug_logging_on() {
+                if let (Some(bounds), Some((cell, _))) =
+                    (self.last_bounds, self.cell_at(event.position))
+                {
+                    let rel_x: f32 = (event.position.x - bounds.origin.x).into();
+                    let rel_y: f32 = (event.position.y - bounds.origin.y).into();
+                    let lines_offset_y = self
+                        .last_lines_bounds
+                        .map(|lines| {
+                            let offset: f32 = (lines.origin.y - bounds.origin.y).into();
+                            offset
+                        })
+                        .unwrap_or(f32::NAN);
+                    let display_offset = self.term.lock().grid().display_offset();
+                    let _ = append_debug_event(DebugEvent::TerminalSelectStart {
+                        pane: self.debug_id,
+                        rel_x,
+                        rel_y,
+                        cell_line: cell.line,
+                        cell_column: cell.column,
+                        display_offset,
+                        grid_line: point.line.0,
+                        cell_height: self.cell_height,
+                        lines_offset_y,
+                    });
+                }
+            }
             let mut term = self.term.lock();
             match term.selection.as_mut() {
                 Some(selection) if event.modifiers.shift => selection.update(point, side),

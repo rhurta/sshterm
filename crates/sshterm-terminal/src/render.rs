@@ -581,7 +581,22 @@ impl Render for TerminalView {
         // the terminal. The error line is an overlay (below) so it can never
         // push the rows down, which clipped the last row and made selections
         // land one line too low.
-        let mut lines_view = v_flex().id("terminal-lines").w_full();
+        // The probe is absolutely positioned, so it takes no space in the
+        // column. It records where the rows are really painted for the debug log.
+        let mut lines_view = v_flex().id("terminal-lines").w_full().child(
+            canvas(
+                {
+                    let view = view.clone();
+                    move |bounds, window, cx| {
+                        let scale_factor = window.scale_factor();
+                        view.update(cx, |view, _| view.record_lines_bounds(bounds, scale_factor));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
 
         for (idx, segments) in buffer.segments_by_line.into_iter().enumerate() {
             let line = buffer.start_line + idx;

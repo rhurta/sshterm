@@ -106,6 +106,68 @@ pub enum DebugEvent {
         width: f32,
         height: f32,
     },
+    /// Where the rows were actually painted compared with where the grid size
+    /// and the mouse mapping assume them (`terminal.layout`). A non-zero
+    /// `lines_offset_y` means the painted rows are shifted from the model, which
+    /// clips the last row and offsets selections. Numbers and flags only.
+    TerminalLayout {
+        pane: u64,
+        /// Painted top of the rows column minus the top of the terminal bounds.
+        lines_offset_y: f32,
+        /// Painted height of the rows column.
+        lines_height: f32,
+        /// Height of the terminal bounds the grid was sized from.
+        bounds_height: f32,
+        cell_height: f32,
+        /// Rows the view believes it has, and the rows the `Term` really has.
+        rows: usize,
+        screen_lines: usize,
+        error_present: bool,
+        search_open: bool,
+        ime_preedit_active: bool,
+        scale_factor: f32,
+    },
+    /// One real measurement of the cell size (`terminal.cell.measure`). Logged
+    /// every time the font is measured, not only when the result changes.
+    TerminalCellMeasure {
+        pane: u64,
+        /// 1 for the first measurement of this view, then 2, 3...
+        count: u32,
+        font_family: String,
+        font_size: f32,
+        scale_factor: f32,
+        measured_width: f32,
+        ascent: f32,
+        descent: f32,
+        line_height_setting: f32,
+        cell_width: f32,
+        cell_height: f32,
+    },
+    /// The grid dimensions changed (`terminal.grid.resize`).
+    TerminalGridResize {
+        pane: u64,
+        old_cols: usize,
+        old_rows: usize,
+        cols: usize,
+        rows: usize,
+        cell_height: f32,
+    },
+    /// The error line was shown or cleared. Only the state is recorded.
+    TerminalErrorLine { pane: u64, present: bool },
+    /// A left press that starts a selection: where the pointer was, and the
+    /// cell and grid line the code mapped it to (`terminal.select.start`).
+    TerminalSelectStart {
+        pane: u64,
+        rel_x: f32,
+        rel_y: f32,
+        cell_line: usize,
+        cell_column: usize,
+        display_offset: usize,
+        grid_line: i32,
+        cell_height: f32,
+        /// Offset of the painted rows from the terminal top; NaN if unknown.
+        lines_offset_y: f32,
+    },
     TerminalPrepaintSummary { interval_ms: u64, frames: u64, dimension_changes: u64 },
     TerminalLinkActivated { kind: &'static str },
     TerminalOpacityApplied { persisted_percent: u8, effective_percent: u8, backdrop_active: bool },
@@ -201,6 +263,59 @@ impl DebugEvent {
                 width,
                 height,
             } => format!("layout.bounds source={source} width={width:.1} height={height:.1}"),
+            Self::TerminalLayout {
+                pane,
+                lines_offset_y,
+                lines_height,
+                bounds_height,
+                cell_height,
+                rows,
+                screen_lines,
+                error_present,
+                search_open,
+                ime_preedit_active,
+                scale_factor,
+            } => format!(
+                "terminal.layout pane={pane} lines_offset_y={lines_offset_y:.2} lines_height={lines_height:.2} bounds_height={bounds_height:.2} expected_height={:.2} slack={:.2} cell_height={cell_height:.2} rows={rows} screen_lines={screen_lines} grid_stale={} error_present={error_present} search_open={search_open} ime_preedit={ime_preedit_active} scale_factor={scale_factor:.2}",
+                rows as f32 * cell_height,
+                bounds_height - rows as f32 * cell_height,
+                rows != screen_lines
+            ),
+            Self::TerminalCellMeasure {
+                pane,
+                count,
+                font_family,
+                font_size,
+                scale_factor,
+                measured_width,
+                ascent,
+                descent,
+                line_height_setting,
+                cell_width,
+                cell_height,
+            } => format!(
+                "terminal.cell.measure pane={pane} count={count} font={font_family:?} font_size={font_size:.1} scale_factor={scale_factor:.2} width={measured_width:.3} ascent={ascent:.3} descent={descent:.3} line_height_setting={line_height_setting:.2} raw_height={:.3} cell={cell_width:.3}x{cell_height:.3}",
+                (ascent + descent) * line_height_setting
+            ),
+            Self::TerminalGridResize { pane, old_cols, old_rows, cols, rows, cell_height } => format!(
+                "terminal.grid.resize pane={pane} from={old_cols}x{old_rows} to={cols}x{rows} cell_height={cell_height:.2}"
+            ),
+            Self::TerminalErrorLine { pane, present } => {
+                format!("terminal.error_line pane={pane} present={present}")
+            }
+            Self::TerminalSelectStart {
+                pane,
+                rel_x,
+                rel_y,
+                cell_line,
+                cell_column,
+                display_offset,
+                grid_line,
+                cell_height,
+                lines_offset_y,
+            } => format!(
+                "terminal.select.start pane={pane} rel={rel_x:.1},{rel_y:.1} cell_line={cell_line} cell_column={cell_column} display_offset={display_offset} grid_line={grid_line} cell_height={cell_height:.2} lines_offset_y={lines_offset_y:.2}"
+            ),
             Self::TerminalPrepaintSummary { interval_ms, frames, dimension_changes } => format!("terminal.prepaint.summary interval_ms={interval_ms} frames={frames} dimension_changes={dimension_changes}"),
             Self::TerminalLinkActivated { kind } => format!("terminal.link.activate kind={kind}"),
             Self::TerminalOpacityApplied { persisted_percent, effective_percent, backdrop_active } => format!("terminal.opacity.apply persisted_percent={persisted_percent} effective_percent={effective_percent} backdrop_active={backdrop_active}"),
@@ -700,6 +815,65 @@ mod tests {
                 height: 600.0
             })
         );
+    }
+
+    #[test]
+    fn layout_diagnostics_are_logged_without_deduplication() {
+        let dir = tempdir().unwrap();
+        let layout = || DebugEvent::TerminalLayout {
+            pane: 7,
+            lines_offset_y: 18.0,
+            lines_height: 612.0,
+            bounds_height: 600.0,
+            cell_height: 18.0,
+            rows: 33,
+            screen_lines: 34,
+            error_present: true,
+            search_open: false,
+            ime_preedit_active: false,
+            scale_factor: 1.25,
+        };
+        // Per-pane events are never deduplicated globally.
+        assert!(metrics_key(&layout()).is_none());
+        append_debug_event_in(dir.path(), layout()).unwrap();
+        append_debug_event_in(
+            dir.path(),
+            DebugEvent::TerminalCellMeasure {
+                pane: 7,
+                count: 1,
+                font_family: "Cascadia Mono".into(),
+                font_size: 14.0,
+                scale_factor: 1.25,
+                measured_width: 8.4,
+                ascent: 14.0,
+                descent: 3.5,
+                line_height_setting: 1.0,
+                cell_width: 8.4,
+                cell_height: 17.6,
+            },
+        )
+        .unwrap();
+        append_debug_event_in(
+            dir.path(),
+            DebugEvent::TerminalSelectStart {
+                pane: 7,
+                rel_x: 40.0,
+                rel_y: 100.0,
+                cell_line: 5,
+                cell_column: 4,
+                display_offset: 0,
+                grid_line: 5,
+                cell_height: 18.0,
+                lines_offset_y: f32::NAN,
+            },
+        )
+        .unwrap();
+        let log = fs::read_to_string(dir.path().join("debug.log")).unwrap();
+        assert!(log.contains("terminal.layout pane=7 lines_offset_y=18.00"));
+        assert!(log.contains("expected_height=594.00 slack=6.00"));
+        assert!(log.contains("grid_stale=true error_present=true"));
+        assert!(log.contains("terminal.cell.measure pane=7 count=1 font=\"Cascadia Mono\""));
+        assert!(log.contains("terminal.select.start pane=7 rel=40.0,100.0 cell_line=5"));
     }
 
     #[test]
