@@ -14,7 +14,7 @@ use alacritty_terminal::{
     vte::ansi,
 };
 use gpui_kit::component::{
-    ActiveTheme, Sizable, h_flex,
+    ActiveTheme, Icon, IconName, Sizable, h_flex,
     button::{Button, ButtonVariants as _},
     kbd::Kbd,
     menu::{ContextMenuExt, PopupMenuItem},
@@ -893,7 +893,7 @@ impl Render for TerminalView {
                         .w(px(420.0))
                         .gap_1()
                         .p_2()
-                        .bg(cx.theme().popover)
+                        .bg(cx.theme().popover.opacity(1.0))
                         .border_1()
                         .border_color(cx.theme().border)
                         .rounded_md()
@@ -913,15 +913,24 @@ impl Render for TerminalView {
                                         .ghost()
                                         .small()
                                         .selected(self.search_regex_mode)
-                                        .label(".*")
-                                        .tooltip("Regular expression (Alt+R)")
+                                        // .label(".*")
+                                        .icon(IconName::Regex)
+                                        .tooltip(crate::i18n::tr("search.regex_tooltip"))
+                                        .accessibility_label(crate::i18n::tr("search.regex_tooltip"))
                                         .on_click(move |_, window, cx| {
                                             view.update(cx, |view, cx| {
                                                 view.toggle_search_regex_mode(window, cx);
                                             });
                                         })
                                 })
-                                .child(Input::new(&self.search_input).small().flex_1())
+                                .child(
+                                    Input::new(&self.search_input)
+                                        .small()
+                                        .flex_1()
+                                        .prefix(Icon::new(IconName::Search).size(px(16.0)))
+                                        .cleanable(true)
+                                        .aria_label(crate::i18n::tr("search.aria_label")),
+                                )
                                 .when_some(match_status, |this, label| {
                                     this.child(
                                         div()
@@ -937,8 +946,9 @@ impl Render for TerminalView {
                                     Button::new("search-previous")
                                         .ghost()
                                         .small()
-                                        .label("↑")
-                                        .tooltip("Previous match (Shift+Enter)")
+                                        .icon(IconName::ChevronUp)
+                                        .tooltip(crate::i18n::tr("search.previous_tooltip"))
+                                        .accessibility_label(crate::i18n::tr("search.previous_tooltip"))
                                         .on_click(move |_, window, cx| {
                                             view.update(cx, |view, cx| {
                                                 view.navigate_search(Direction::Left, window, cx);
@@ -950,8 +960,9 @@ impl Render for TerminalView {
                                     Button::new("search-next")
                                         .ghost()
                                         .small()
-                                        .label("↓")
-                                        .tooltip("Next match (Enter)")
+                                        .icon(IconName::ChevronDown)
+                                        .tooltip(crate::i18n::tr("search.next_tooltip"))
+                                        .accessibility_label(crate::i18n::tr("search.next_tooltip"))
                                         .on_click(move |_, window, cx| {
                                             view.update(cx, |view, cx| {
                                                 view.navigate_search(Direction::Right, window, cx);
@@ -963,8 +974,9 @@ impl Render for TerminalView {
                                     Button::new("close-scrollback-search")
                                         .ghost()
                                         .small()
-                                        .label("×")
-                                        .tooltip("Close search (Esc)")
+                                        .icon(gpui_kit::assets::IconName::X)
+                                        .tooltip(crate::i18n::tr("search.close_tooltip"))
+                                        .accessibility_label(crate::i18n::tr("search.close_tooltip"))
                                         .on_click(move |_, window, cx| {
                                             view.update(cx, |view, cx| {
                                                 view.close_search(window, cx);
@@ -976,7 +988,7 @@ impl Render for TerminalView {
                             this.child(
                                 div()
                                     .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
+                                    .text_color(cx.theme().danger)
                                     .child(message),
                             )
                         }),

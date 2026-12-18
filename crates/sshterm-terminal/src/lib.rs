@@ -414,7 +414,7 @@ impl TerminalView {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search scrollback…")
+            InputState::new(window, cx).placeholder(crate::i18n::tr("search.placeholder"))
         });
         let search_subscription = cx.subscribe_in(
             &search_input,
@@ -1398,7 +1398,7 @@ impl TerminalView {
             self.search_match = None;
             self.search_match_index = None;
             self.search_match_count = Some(0);
-            self.search_error = Some("No matches".to_string());
+            self.search_error = Some(crate::i18n::tr("search.no_matches").to_string());
             cx.notify();
             return;
         }
@@ -1465,7 +1465,7 @@ impl TerminalView {
             self.search_match = None;
             self.search_match_index = None;
             self.search_match_count = Some(0);
-            self.search_error = Some("No matches".to_string());
+            self.search_error = Some(crate::i18n::tr("search.no_matches").to_string());
         }
         cx.notify();
     }

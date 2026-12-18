@@ -33,6 +33,13 @@ fn fallback(key: &str) -> &str {
         }
         "paste.confirm" => "Paste",
         "paste.cancel" => "Cancel",
+        "search.placeholder" => "Search scrollback…",
+        "search.aria_label" => "Search scrollback",
+        "search.regex_tooltip" => "Regular expression (Alt+R)",
+        "search.previous_tooltip" => "Previous match (Shift+Enter)",
+        "search.next_tooltip" => "Next match (Enter)",
+        "search.close_tooltip" => "Close search (Esc)",
+        "search.no_matches" => "No matches",
         other => other,
     }
 }
@@ -62,5 +69,12 @@ mod tests {
         assert_eq!(tr("paste.title").to_string(), "Paste multiple lines?");
         assert!(tr("paste.description").contains("%{lines}"));
         assert_eq!(link_open_hint("Ctrl"), "Ctrl+click to open");
+        assert_eq!(tr("search.placeholder").to_string(), "Search scrollback…");
+        assert_eq!(tr("search.aria_label").to_string(), "Search scrollback");
+        assert_eq!(tr("search.regex_tooltip").to_string(), "Regular expression (Alt+R)");
+        assert_eq!(tr("search.previous_tooltip").to_string(), "Previous match (Shift+Enter)");
+        assert_eq!(tr("search.next_tooltip").to_string(), "Next match (Enter)");
+        assert_eq!(tr("search.close_tooltip").to_string(), "Close search (Esc)");
+        assert_eq!(tr("search.no_matches").to_string(), "No matches");
     }
 }
