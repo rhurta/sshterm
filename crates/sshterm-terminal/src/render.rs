@@ -913,8 +913,7 @@ impl Render for TerminalView {
                                         .ghost()
                                         .small()
                                         .selected(self.search_regex_mode)
-                                        // .label(".*")
-                                        .icon(IconName::Regex)
+                                        .label(".*")
                                         .tooltip(crate::i18n::tr("search.regex_tooltip"))
                                         .accessibility_label(crate::i18n::tr("search.regex_tooltip"))
                                         .on_click(move |_, window, cx| {
@@ -923,6 +922,7 @@ impl Render for TerminalView {
                                             });
                                         })
                                 })
+                                .gap_1()
                                 .child(
                                     Input::new(&self.search_input)
                                         .small()
