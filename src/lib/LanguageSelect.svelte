@@ -16,7 +16,7 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    font-size: var(--ui-font-section);
+    font-size: var(--ui-font-control);
     color: var(--muted);
     white-space: nowrap;
   }

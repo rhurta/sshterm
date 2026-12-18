@@ -356,9 +356,9 @@
 
 <div class="backdrop" role="presentation" onkeydown={onDialogKeydown}>
   <button class="scrim" tabindex="-1" aria-label={t("scripts.close")} onclick={onclose}></button>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label={mode === "save" ? t("scripts.titleSave") : t("scripts.titleLoad")}>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="scripts-dialog-title">
     <div class="head">
-      <h2>{mode === "save" ? t("scripts.titleSave") : t("scripts.titleLoad")}</h2>
+      <h2 id="scripts-dialog-title">{mode === "save" ? t("scripts.titleSave") : t("scripts.titleLoad")}</h2>
       <button class="close" onclick={onclose} title={t("scripts.close")} aria-label={t("scripts.close")}>&times;</button>
     </div>
 
@@ -549,7 +549,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 11, 16, 0.7);
+    background: var(--overlay-scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -558,6 +558,7 @@
   .scrim {
     position: absolute;
     inset: 0;
+    height: auto;
     border: 0;
     padding: 0;
     background: transparent;
@@ -567,19 +568,19 @@
   .dialog {
     position: relative;
     z-index: 1;
-    width: clamp(560px, 64vw, 1000px);
-    height: clamp(420px, 76vh, 840px);
+    width: clamp(380px, 46vw, 820px);
+    height: clamp(360px, 74vh, 820px);
     max-width: 96vw;
     max-height: 96vh;
     overflow: hidden;
     box-sizing: border-box;
     background: var(--surface-raised);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 1.1rem;
+    border-radius: 6px;
+    padding: 16px;
     display: flex;
     flex-direction: column;
-    gap: 0.6rem;
+    gap: 8px;
     color: var(--text);
   }
   .head {
@@ -590,20 +591,21 @@
   }
   h2 {
     margin: 0;
-    font-size: 1rem;
-    font-weight: 500;
+    font-size: var(--ui-font-title);
+    font-weight: 600;
   }
   .search,
   .field input,
   .edit-row input,
   .edit-row select {
     font: inherit;
-    font-size: 0.82rem;
+    font-size: var(--ui-font-control);
     color: var(--text);
     background: var(--app-bg);
     border: 1px solid var(--border);
     border-radius: 4px;
-    padding: 0.4rem 0.55rem;
+    padding: 0 8px;
+    height: 28px;
     min-width: 0;
   }
   .search {
@@ -654,7 +656,7 @@
     gap: 0.35rem;
     width: 100%;
     font: inherit;
-    font-size: 0.82rem;
+    font-size: var(--ui-font-dense);
     text-align: left;
     color: var(--text);
     background: transparent;
@@ -679,13 +681,13 @@
   }
   .star {
     color: var(--warning);
-    font-size: 0.8rem;
+    font-size: var(--ui-font-dense);
   }
   .check {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    font-size: 0.82rem;
+    font-size: var(--ui-font-control);
     color: var(--text-secondary);
   }
   .check input {
@@ -703,12 +705,12 @@
     min-height: 0;
     resize: none;
     font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
-    font-size: 0.8rem;
+    font-size: var(--ui-font-dense);
     color: var(--text);
     background: var(--surface-deep);
     border: 1px solid var(--border);
     border-radius: 4px;
-    padding: 0.5rem;
+    padding: 8px;
     white-space: pre;
     overflow: auto;
   }
@@ -716,13 +718,13 @@
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
-    font-size: 0.82rem;
+    font-size: var(--ui-font-control);
     color: var(--text-secondary);
   }
   .meta,
   .hint {
     margin: 0;
-    font-size: 0.78rem;
+    font-size: var(--ui-font-meta);
     color: var(--text-secondary);
   }
   .hint {
@@ -730,7 +732,7 @@
   }
   .empty {
     margin: 0.8rem 0.6rem;
-    font-size: 0.8rem;
+    font-size: var(--ui-font-dense);
     color: var(--muted);
     text-align: center;
   }
@@ -746,7 +748,7 @@
   }
   .error {
     margin: 0;
-    font-size: 0.78rem;
+    font-size: var(--ui-font-meta);
     color: var(--danger);
     flex: 0 0 auto;
   }
@@ -763,7 +765,7 @@
     background: var(--warning-bg, var(--surface));
     border: 1px solid var(--warning-border, var(--border));
     border-radius: 4px;
-    font-size: 0.8rem;
+    font-size: var(--ui-font-dense);
     flex-wrap: wrap;
   }
   .confirm span {
@@ -771,9 +773,11 @@
   }
   button {
     font: inherit;
-    font-size: 0.8rem;
+    font-size: var(--ui-font-control);
     border-radius: 4px;
-    padding: 0.35rem 0.7rem;
+    height: 28px;
+    padding: 0 12px;
+    box-sizing: border-box;
     cursor: pointer;
   }
   button.ghost {
@@ -794,10 +798,10 @@
     font-weight: 600;
   }
   button.close {
-    font-size: 1.15rem;
+    font-size: 16px;
     line-height: 1;
-    width: 1.65rem;
-    height: 1.65rem;
+    width: 28px;
+    height: 28px;
     padding: 0;
     color: var(--text-secondary);
     background: transparent;

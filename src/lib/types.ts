@@ -12,6 +12,7 @@ export interface TerminalSettings {
   confirm_multiline_paste: boolean;
   confirm_multi_terminal_send: boolean;
   keep_disconnected_sessions: boolean;
+  scrollback_lines: number;
 }
 
 export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
@@ -24,6 +25,7 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   confirm_multiline_paste: true,
   confirm_multi_terminal_send: true,
   keep_disconnected_sessions: false,
+  scrollback_lines: 5000,
 }
 
 export interface AppBehaviorSettings {
@@ -64,9 +66,9 @@ export type Auth =
   | { type: "agent" };
 
 export type Tunnel =
-  | { kind: "local"; bind: string; dest: string; enabled: boolean }
-  | { kind: "remote"; bind: string; dest: string; enabled: boolean }
-  | { kind: "dynamic"; bind: string; enabled: boolean };
+  | { kind: "local"; bind: string; dest: string; description?: string; enabled: boolean }
+  | { kind: "remote"; bind: string; dest: string; description?: string; enabled: boolean }
+  | { kind: "dynamic"; bind: string; description?: string; enabled: boolean };
 
 /** Runtime-only tunnel status returned by tunnel_list and tunnel:status. */
 export type TunnelLifecycle = "starting" | "active" | "stopping" | "stopped" | "failed";
@@ -160,10 +162,13 @@ export interface ConnectionSummary {
   jump: string[];
   jump_disabled: string[];
   tunnel_count: number;
+  tunnels: Tunnel[];
   /** Whether the saved connection is protected from broadcast by default. */
   protected: boolean;
   /** Effective identity color, inherited from the nearest colored folder. */
   identity_color?: string | null;
+  /** Per-connection terminal foreground/background overrides. */
+  colors?: Colors | null;
 }
 
 export type TreeNode =
@@ -225,6 +230,8 @@ export interface Tab {
   /** Effective inherited/overridden syntax highlighting rule sets. */
   highlightSets: string[];
   identityColor?: string | null;
+  /** Per-connection terminal colors captured when the tab opened. */
+  terminalColors?: Colors | null;
 }
 
 /** How the window is drawn; changing it needs a restart. */
