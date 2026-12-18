@@ -56,7 +56,7 @@
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="folder-highlight-title" tabindex="-1" onkeydown={(event) => { if (event.key === "Escape") oncancel(); }}>
     <div class="head">
       <h2 id="folder-highlight-title">{t("folder.highlightTitle", { name: folder.name })}</h2>
-      <button class="close" aria-label={t("workspace.close")} onclick={oncancel}>×</button>
+      <button class="close" aria-label={t("workspace.close")} title={t("workspace.close")} onclick={oncancel}>×</button>
     </div>
     <p class="hint">{t("folder.highlightHint")}</p>
     <input bind:this={searchInput} bind:value={query} type="search" placeholder={t("editor.highlightSearch")} aria-label={t("editor.highlightSearch")} autocomplete="off" />
@@ -81,23 +81,24 @@
 </div>
 
 <style>
-  .backdrop { position:fixed; inset:0; z-index:40; display:grid; place-items:center; padding:1rem; background:rgba(8,11,16,.72); }
-  .dialog { width:min(28rem,94vw); max-height:82vh; display:flex; flex-direction:column; gap:.65rem; padding:1.1rem; box-sizing:border-box; overflow:hidden; background:var(--surface-raised); border:1px solid var(--border); border-radius:8px; color:var(--text); }
+  .backdrop { position:fixed; inset:0; z-index:40; display:grid; place-items:center; padding:16px; background:var(--overlay-scrim); }
+  .dialog { width:clamp(380px,46vw,820px); height:clamp(360px,74vh,820px); max-width:96vw; max-height:96vh; display:flex; flex-direction:column; gap:12px; padding:16px; box-sizing:border-box; overflow:hidden; background:var(--surface-raised); border:1px solid var(--border); border-radius:6px; color:var(--text); }
   .head,.actions { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
-  h2 { margin:0; font-size: var(--ui-font-title); font-weight:550; }
+  h2 { margin:0; font-size: var(--ui-font-title); font-weight:600; }
   .hint { margin:0; color:var(--muted); font-size: var(--ui-font-control); line-height:1.45; }
-  input[type="search"] { width:100%; box-sizing:border-box; padding:.45rem .55rem; color:var(--text); background:var(--app-bg); border:1px solid var(--border); border-radius:4px; font:inherit; font-size: var(--ui-font-body); }
-  input[type="search"]:focus { outline:none; border-color:var(--accent); }
-  .list { min-height:4rem; max-height:42vh; overflow-y:auto; display:flex; flex-direction:column; gap:.4rem; }
+  input[type="search"] { width:100%; height:28px; box-sizing:border-box; padding:0 8px; color:var(--text); background:var(--app-bg); border:1px solid var(--border); border-radius:4px; font:inherit; font-size: var(--ui-font-body); }
+  input[type="search"]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-color:var(--accent); }
+  .list { flex:1 1 auto; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:.4rem; }
   .choice { display:grid; grid-template-columns:auto 1fr; gap:.35rem .55rem; align-items:center; font-size: var(--ui-font-body); }
   .choice input { accent-color:var(--accent); }
   .rule-name small { color:var(--muted); }
   .choice .error { grid-column:2; }
   .error { margin:0; color:var(--danger); font-size: var(--ui-font-control); }
-  button { font:inherit; font-size: var(--ui-font-control); padding:.4rem .65rem; border-radius:4px; border:1px solid var(--border); background:var(--surface-hover); color:var(--text); cursor:pointer; }
+  button { font:inherit; font-size: var(--ui-font-control); height:28px; box-sizing:border-box; padding:0 12px; border-radius:4px; border:1px solid var(--border); background:var(--surface-hover); color:var(--text); cursor:pointer; }
   button:hover:not(:disabled) { border-color:var(--accent); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   button:disabled { opacity:.55; cursor:default; }
   button.primary { color:var(--accent-contrast); background:var(--accent); border-color:var(--accent); }
   button.ghost,button.close { background:transparent; }
-  button.close { border:0; font-size:1.15rem; padding:.1rem .35rem; }
+  button.close { border:0; font-size:16px; line-height:1; width:28px; padding:0; }
 </style>

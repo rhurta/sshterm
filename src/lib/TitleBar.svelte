@@ -214,7 +214,7 @@
         {/if}
       </button>
       <button type="button" class="window-button close-button" onclick={close} aria-label={t("window.close")} title={t("window.close")}>
-        <span aria-hidden="true">×</span>
+        <span class="close-glyph" aria-hidden="true">×</span>
       </button>
     </div>
   </div>
@@ -262,12 +262,15 @@
     color: inherit;
     text-align: left;
     cursor: default;
-    outline: none;
+  }
+  .drag-area:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .brand {
     color: var(--accent);
     font-size: var(--ui-font-section);
-    font-weight: 700;
+    font-weight: 600;
     letter-spacing: 0.015em;
   }
   .caption {
@@ -336,6 +339,12 @@
     padding: 0.2rem 0.35rem;
     cursor: pointer;
   }
+  .theme-select:focus-visible,
+  .tunnel-status-button:focus-visible,
+  .action-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .window-controls {
     gap: 0;
   }
@@ -354,16 +363,16 @@
   .action-button:hover { border-color: var(--accent); }
   .window-button {
     appearance: none;
-    width: 2.85rem;
-    min-width: 2.85rem;
-    height: 100%;
-    flex: 0 0 2.85rem;
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     padding: 0;
     border: 0;
-    border-radius: 0;
+    border-radius: 4px;
     background: transparent;
     color: var(--text-secondary);
     cursor: default;
@@ -384,21 +393,27 @@
     box-shadow: inset 0 -3px 0 var(--accent);
   }
   .window-button svg {
-    width: 0.72rem;
-    height: 0.72rem;
+    width: 20px;
+    height: 20px;
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.1;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   .minimize-icon {
     display: block;
-    width: 0.65rem;
-    height: 1px;
-    background: currentColor;
-    transform: translateY(0.22rem);
+    width: 20px;
+    height: 20px;
+    background: linear-gradient(currentColor, currentColor) center / 16px 2px no-repeat;
   }
-  .close-button {
-    font-size: 1.25rem;
+  .close-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    font-size: 20px;
     line-height: 1;
   }
   .window-button.close-button:is(:hover, :focus-visible) {

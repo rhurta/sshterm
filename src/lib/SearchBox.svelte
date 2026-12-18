@@ -59,13 +59,24 @@
     outline-offset: 2px;
   }
   .clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
     font: inherit;
-    font-size: var(--ui-font-section);
+    font-size: 16px;
+    line-height: 1;
     color: var(--muted);
     background: transparent;
     border: 0;
+    border-radius: 4px;
     cursor: pointer;
-    padding: 0 0.15rem;
+    padding: 0;
+  }
+  .clear:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .count {
     font-size: var(--ui-font-meta);

@@ -527,9 +527,9 @@
   .console-heading { flex: 0 0 auto; }
   .console-heading .panel-title { flex: 0 0 auto; }
   .shortcut-help {
-    flex: 0 0 20px;
-    width: 20px;
-    height: 20px;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -539,15 +539,19 @@
     border: 1px solid var(--border);
     border-radius: 50%;
     font: inherit;
-    font-size: var(--ui-font-meta);
+    font-size: 16px;
     line-height: 1;
     cursor: help;
   }
-  .shortcut-help:hover,
+  .shortcut-help:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
   .shortcut-help:focus-visible {
     color: var(--accent);
     border-color: var(--accent);
-    outline: none;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .confirmation-banner {
     display: flex; flex: 1 1 auto; align-items: center; gap: 0.5rem; min-width: 0;
@@ -582,11 +586,14 @@
     cursor: col-resize;
     background: var(--border);
     touch-action: none;
-    outline: none;
   }
-  .target-resizer:hover,
+  .target-resizer:hover {
+    background: var(--accent);
+  }
   .target-resizer:focus-visible {
     background: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .session-picker-heading {
     display: flex;
@@ -613,7 +620,7 @@
     border-radius: 3px;
     font: inherit;
   }
-  .target-mode select:focus { outline: none; border-color: var(--accent); }
+  .target-mode select:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
   .session-search {
     flex: 0 0 auto;
     width: 100%;
@@ -627,7 +634,7 @@
     font: inherit;
     font-size: var(--ui-font-meta);
   }
-  .session-search:focus { outline: none; border-color: var(--accent); }
+  .session-search:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
   .session-choices {
     display: flex;
     flex-direction: column;
@@ -689,10 +696,12 @@
     background: var(--app-bg);
     border: 1px solid var(--border);
     border-radius: 4px;
-    font: 0.78rem/1.45 Consolas, "Cascadia Mono", monospace;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: var(--ui-font-control);
+    line-height: 1.45;
     tab-size: 4;
   }
-  textarea:focus { outline: none; border-color: var(--accent); }
+  textarea:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
   textarea:disabled { opacity: 0.55; }
   .console-actions {
     display: flex;
@@ -706,7 +715,7 @@
   .status.error { color: var(--danger); }
   /* One line that scrolls sideways, so a short console keeps its editor. */
   .favorites { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.3rem; overflow-x: auto; overflow-y: hidden; padding-bottom: 0.15rem; flex: 0 0 auto; }
-  .favorites-label { color: var(--warning); font-size: var(--ui-font-meta); }
+  .favorites-label { display: inline-flex; align-items: center; color: var(--warning); font-size: 16px; line-height: 1; }
   .favorite { flex: 0 0 auto; font: inherit; font-size: var(--ui-font-meta); max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 0.2rem 0.55rem; cursor: pointer; }
   .favorite:hover { color: var(--text); background: var(--surface-hover); }
   .favorite:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -725,6 +734,12 @@
   button.send { color: var(--accent-contrast); background: var(--accent); border-color: var(--accent); }
   button.secondary { color: var(--text-secondary); background: transparent; }
   button:disabled { opacity: 0.45; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .session-row input[type="checkbox"]:focus-visible,
+  .protected-opt-in input[type="checkbox"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   @media (max-width: 720px) {
     .console-heading { gap: 8px; }
     .confirmation-banner { min-width: 0; padding: 2px 6px; }

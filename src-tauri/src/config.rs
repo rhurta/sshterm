@@ -58,6 +58,8 @@ pub struct TerminalSettings {
     pub confirm_multi_terminal_send: bool,
     /// Keep a terminal tab visible after its SSH process exits, so final output can be inspected.
     pub keep_disconnected_sessions: bool,
+    /// Lines of output kept above the visible screen (0 disables scrollback).
+    pub scrollback_lines: usize,
 }
 
 impl Default for TerminalSettings {
@@ -72,9 +74,21 @@ impl Default for TerminalSettings {
             confirm_multiline_paste: true,
             confirm_multi_terminal_send: true,
             keep_disconnected_sessions: false,
+            scrollback_lines: 5000,
         }
     }
 }
+
+impl TerminalSettings {
+    /// Keep hand-edited scrollback values within the supported range.
+    pub fn normalized(mut self) -> Self {
+        self.scrollback_lines = self.scrollback_lines.clamp(0, MAX_SCROLLBACK_LINES);
+        self
+    }
+}
+
+/// Largest scrollback the terminal widgets accept (xterm.js and alacritty).
+pub const MAX_SCROLLBACK_LINES: usize = 50_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -122,14 +136,33 @@ impl Default for WorkspacePanelSettings {
 #[serde(default)]
 pub struct AppBehaviorSettings {
     /// Stop independent SSH tunnel processes before locking the vault.
+    /// This stays the canonical persisted flag so both apps share one config key;
+    /// the settings UI offers it as "keep tunnels running on lock".
     pub stop_tunnels_on_lock: bool,
     /// Hide the main window instead of exiting when its close button is used.
     pub close_to_tray: bool,
+    /// Keep interactive terminal sessions running while the vault is locked.
+    pub keep_sessions_open_on_lock: bool,
+    /// Keep SFTP sessions running while the vault is locked.
+    pub keep_sftp_sessions_open_on_lock: bool,
 }
 
 impl Default for AppBehaviorSettings {
     fn default() -> Self {
-        Self { stop_tunnels_on_lock: true, close_to_tray: false }
+        Self {
+            stop_tunnels_on_lock: true,
+            close_to_tray: false,
+            keep_sessions_open_on_lock: false,
+            keep_sftp_sessions_open_on_lock: false,
+        }
+    }
+}
+
+impl AppBehaviorSettings {
+    /// Whether independent tunnels should survive a vault lock. The inverse of
+    /// the persisted `stop_tunnels_on_lock` flag.
+    pub fn keep_tunnels_on_lock(&self) -> bool {
+        !self.stop_tunnels_on_lock
     }
 }
 
@@ -179,6 +212,43 @@ impl AppearanceSettings {
     }
 }
 
+/// Last known GPUI main-window geometry, mirrored here so a Tauri save keeps the
+/// section. The Tauri shell persists its own window state; GPUI reads this one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// The window was maximized; the bounds above keep its restore geometry.
+    pub maximized: bool,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self { x: 0.0, y: 0.0, width: 0.0, height: 0.0, maximized: false }
+    }
+}
+
+impl WindowGeometry {
+    /// True once a real window size has been captured.
+    pub fn is_valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width >= 1.0
+            && self.height >= 1.0
+    }
+
+    /// Drop non-finite or degenerate values so a hand-edited config cannot
+    /// place the window off-screen or at zero size.
+    pub fn normalized(self) -> Self {
+        if self.is_valid() { self } else { Self::default() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)] // missing fields take their default value
 pub struct Config {
@@ -201,6 +271,8 @@ pub struct Config {
     pub app_behavior: AppBehaviorSettings,
     /// Background image and transparency; stored outside the encrypted vault.
     pub appearance: AppearanceSettings,
+    /// Last GPUI main-window size and position; kept so a Tauri save does not drop it.
+    pub window: WindowGeometry,
     /// Scripts library file (absolute, or relative to config/). Empty = `scripts.vault`.
     pub scripts_vault: String,
 }
@@ -218,6 +290,7 @@ impl Default for Config {
             workspace_panels: WorkspacePanelSettings::default(),
             app_behavior: AppBehaviorSettings::default(),
             appearance: AppearanceSettings::default(),
+            window: WindowGeometry::default(),
             scripts_vault: String::new(),
         }
     }
@@ -376,6 +449,20 @@ mod tests {
         assert!(cfg.terminal.confirm_multiline_paste);
         assert!(cfg.terminal.confirm_multi_terminal_send);
         assert!(!cfg.terminal.keep_disconnected_sessions);
+        assert_eq!(cfg.terminal.scrollback_lines, 5000);
+    }
+
+    #[test]
+    fn terminal_scrollback_is_normalized() {
+        assert_eq!(
+            TerminalSettings {
+                scrollback_lines: 90_000,
+                ..TerminalSettings::default()
+            }
+            .normalized()
+            .scrollback_lines,
+            MAX_SCROLLBACK_LINES
+        );
     }
 
     #[test]
@@ -388,6 +475,7 @@ mod tests {
         cfg.terminal.confirm_multiline_paste = false;
         cfg.terminal.confirm_multi_terminal_send = false;
         cfg.terminal.keep_disconnected_sessions = true;
+        cfg.terminal.scrollback_lines = 1234;
         cfg.save(&path).unwrap();
         let loaded = Config::load(&path);
         assert!(!loaded.terminal.copy_on_selection);
@@ -397,6 +485,7 @@ mod tests {
         assert!(!loaded.terminal.confirm_multiline_paste);
         assert!(!loaded.terminal.confirm_multi_terminal_send);
         assert!(loaded.terminal.keep_disconnected_sessions);
+        assert_eq!(loaded.terminal.scrollback_lines, 1234);
     }
 
     #[test]
@@ -450,16 +539,29 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("config.toml");
         fs::write(&path, "language = \"es\"\n").unwrap();
-        assert_eq!(Config::load(&path).app_behavior, AppBehaviorSettings::default());
+        assert_eq!(
+            Config::load(&path).app_behavior,
+            AppBehaviorSettings::default()
+        );
 
         let mut cfg = Config::load(&path);
         cfg.app_behavior.stop_tunnels_on_lock = false;
         cfg.app_behavior.close_to_tray = true;
+        cfg.app_behavior.keep_sessions_open_on_lock = true;
+        cfg.app_behavior.keep_sftp_sessions_open_on_lock = true;
         cfg.save(&path).unwrap();
-        assert_eq!(Config::load(&path).app_behavior, AppBehaviorSettings {
-            stop_tunnels_on_lock: false,
-            close_to_tray: true,
-        });
+        let loaded = Config::load(&path).app_behavior;
+        assert_eq!(
+            loaded,
+            AppBehaviorSettings {
+                stop_tunnels_on_lock: false,
+                close_to_tray: true,
+                keep_sessions_open_on_lock: true,
+                keep_sftp_sessions_open_on_lock: true,
+            }
+        );
+        assert!(loaded.keep_tunnels_on_lock());
+        assert!(!AppBehaviorSettings::default().keep_tunnels_on_lock());
     }
 
     #[test]

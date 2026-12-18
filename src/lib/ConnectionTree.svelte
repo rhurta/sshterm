@@ -13,6 +13,7 @@
     query,
     openIds,
     selectedId,
+    activeConnectionId,
     autoRename,
     onopen,
     onsftp,
@@ -35,6 +36,7 @@
     query: string;
     openIds: string[];
     selectedId: string | null;
+    activeConnectionId: string | null;
     autoRename: string | null;
     onopen: (c: ConnectionSummary) => void;
     onsftp: (c: ConnectionSummary) => void;
@@ -113,6 +115,14 @@
     }
     return null;
   }
+
+  /** The last explicit selection while it exists, else the focused pane's connection. */
+  let highlightedId = $derived.by(() => {
+    const selected = selectedId ? findNode(tree, selectedId) : null;
+    if (selected) return selected.id;
+    const active = activeConnectionId ? findNode(tree, activeConnectionId) : null;
+    return active?.type === "connection" ? active.id : null;
+  });
 
   function findLocation(
     nodes: TreeNode[],
@@ -280,7 +290,7 @@
   <div
     class="line"
     role="treeitem"
-    aria-selected={selectedId === node.id}
+    aria-selected={highlightedId === node.id}
     tabindex="-1"
     style="padding-left: {depth * 14 + 8}px; --tree-depth: {depth}"
     draggable={!query.trim() && renaming !== node.id}
@@ -307,7 +317,7 @@
         style={node.type === "folder" ? (node.color ? `--identity-color: ${node.color}` : undefined) : (summary(node)?.identity_color ? `--identity-color: ${summary(node)?.identity_color}` : undefined)}
         class:colored={node.type === "folder" ? !!node.color : !!summary(node)?.identity_color}
         class:folder={node.type === "folder"}
-        class:selected={selectedId === node.id}
+        class:selected={highlightedId === node.id}
         class:into={drop?.id === node.id && drop.position === "into"}
         onclick={() => {
           onselect(node);
@@ -438,7 +448,7 @@
     gap: 0.4rem;
     min-height: 1.85rem;
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-dense);
     text-align: left;
     color: var(--text);
     background: transparent;
@@ -450,17 +460,21 @@
   }
   .local-row { padding-left: 0.38rem; }
   .local-icon { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
-  .local-lock { color: var(--muted); font-size: .55rem; padding: 0 .25rem; }
+  .local-lock { color: var(--muted); font-size: var(--ui-font-meta); padding: 0 .25rem; }
   .row.colored { background: color-mix(in srgb, var(--identity-color) 14%, transparent); }
   .row.colored:hover { background: color-mix(in srgb, var(--identity-color) 22%, var(--surface-hover)); }
-  .row.colored.selected { background: color-mix(in srgb, var(--identity-color) 25%, var(--surface-raised)); }
   .row:hover {
     background: var(--surface-hover);
   }
-  .row.selected {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-    background: color-mix(in srgb, var(--accent) 12%, var(--surface-raised));
+  .row.selected,
+  .row.selected:hover {
+    border-color: color-mix(in srgb, var(--accent) 70%, var(--border));
+    background: color-mix(in srgb, var(--accent) 22%, var(--surface-raised));
     box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .row.colored.selected,
+  .row.colored.selected:hover {
+    background: color-mix(in srgb, var(--identity-color) 30%, var(--surface-raised));
   }
   .row:focus-visible {
     outline: 2px solid var(--accent);
@@ -471,7 +485,7 @@
     border-style: dashed;
   }
   .row.folder {
-    font-weight: 550;
+    font-weight: 600;
     letter-spacing: .005em;
   }
   .chevron {
@@ -481,7 +495,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: .9rem;
+    font-size: 16px;
     transition: color .12s ease;
   }
   .row.folder:hover .chevron { color: var(--text); }
@@ -627,6 +641,10 @@
   }
   .menu button:hover {
     background: var(--border);
+  }
+  .menu button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .menu button.danger {
     color: var(--danger);

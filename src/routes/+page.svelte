@@ -190,6 +190,8 @@
     --surface-deep: color-mix(in srgb, var(--c-surface-deep) var(--panel-alpha), transparent);
     --surface-raised: color-mix(in srgb, var(--c-surface-raised) var(--raised-alpha), transparent);
     --surface-hover: color-mix(in srgb, var(--c-surface-hover) var(--raised-alpha), transparent);
+    /* Shared modal scrim, so overlays dim the same way in every theme. */
+    --overlay-scrim: color-mix(in srgb, var(--c-app-bg) 70%, transparent);
     position: relative;
     height: 100vh;
     width: 100vw;
@@ -388,55 +390,6 @@
     display: flex;
     flex-direction: column;
   }
-  .workspace-tabs {
-    display: flex;
-    flex: 0 0 34px;
-    align-items: stretch;
-    gap: 3px;
-    padding: 3px 8px 0;
-    overflow-x: auto;
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
-  }
-  .workspace-tab {
-    display: flex;
-    align-items: center;
-    min-width: 96px;
-    max-width: 220px;
-    border: 1px solid var(--border);
-    border-bottom: 0;
-    border-radius: 5px 5px 0 0;
-    background: var(--surface-hover);
-  }
-  .workspace-tab.active { background: var(--surface-raised); border-top: 2px solid var(--accent); }
-  .workspace-tab > button:first-child {
-    min-width: 0;
-    flex: 1;
-    height: 28px;
-    padding: 0 10px;
-    overflow: hidden;
-    color: var(--text-secondary);
-    background: transparent;
-    border: 0;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--ui-font-dense);
-  }
-  .workspace-tab.active > button:first-child { color: var(--text); }
-  .workspace-tab-close {
-    width: 24px;
-    height: 24px;
-    margin-right: 3px;
-    color: var(--muted);
-    background: transparent;
-    border: 0;
-    border-radius: 4px;
-    cursor: pointer;
-  }
-  .workspace-tab-close:hover { color: var(--danger); background: var(--surface-hover); }
-  .workspace-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
   .screen {
     position: relative;
     flex: 1;

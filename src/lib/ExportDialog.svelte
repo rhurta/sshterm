@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { homeDir, join } from "@tauri-apps/api/path";
   import { save } from "@tauri-apps/plugin-dialog";
@@ -12,6 +13,17 @@
   let exportedCount = $state<number | null>(null);
   let skippedCount = $state(0);
   let completedFormat = $state<"json" | "ssh_config" | null>(null);
+  let formatEl: HTMLSelectElement | undefined = $state();
+
+  // Focus moves to the format field on open and returns to the opener on close.
+  let opener: HTMLElement | null = null;
+  onMount(() => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    formatEl?.focus();
+  });
+  onDestroy(() => {
+    if (opener?.isConnected) opener.focus();
+  });
 
   function onKeydown(event: KeyboardEvent) {
     if (event.key === "Escape" && !busy) {
@@ -68,31 +80,36 @@
     </header>
 
     {#if exportedCount === null}
-      <label class="format">
-        <span>{t("export.format")}</span>
-        <select bind:value={format} disabled={busy}>
-          <option value="json">{t("export.json")}</option>
-          <option value="ssh_config">{t("export.sshConfig")}</option>
-        </select>
-      </label>
-      <p class="warning">{format === "json" ? t("export.warning") : t("export.sshConfigWarning")}</p>
-      {#if error}
-        <p class="error" role="alert">{error}</p>
-      {/if}
-      <div class="actions">
-        <button class="secondary" onclick={onclose} disabled={busy}>{t("export.cancel")}</button>
-        <button onclick={runExport} disabled={busy}>{busy ? t("console.sending") : t("export.save")}</button>
+      <div class="body">
+        <label class="format">
+          <span>{t("export.format")}</span>
+          <select bind:this={formatEl} bind:value={format} disabled={busy}>
+            <option value="json">{t("export.json")}</option>
+            <option value="ssh_config">{t("export.sshConfig")}</option>
+          </select>
+        </label>
+        <p class="warning">{format === "json" ? t("export.warning") : t("export.sshConfigWarning")}</p>
+        {#if error}
+          <p class="error" role="alert">{error}</p>
+        {/if}
       </div>
     {:else}
-      <p class="success" role="status">
-        {completedFormat === "json"
-          ? t("export.complete", { count: exportedCount })
-          : t("export.sshConfigComplete", { count: exportedCount, skipped: skippedCount })}
-      </p>
-      <div class="actions">
-        <button onclick={onclose}>{t("export.done")}</button>
+      <div class="body">
+        <p class="success" role="status">
+          {completedFormat === "json"
+            ? t("export.complete", { count: exportedCount })
+            : t("export.sshConfigComplete", { count: exportedCount, skipped: skippedCount })}
+        </p>
       </div>
     {/if}
+    <div class="actions">
+      {#if exportedCount === null}
+        <button class="secondary" onclick={onclose} disabled={busy}>{t("export.cancel")}</button>
+        <button onclick={runExport} disabled={busy}>{busy ? t("console.sending") : t("export.save")}</button>
+      {:else}
+        <button onclick={onclose}>{t("export.done")}</button>
+      {/if}
+    </div>
   </section>
 </div>
 
@@ -104,7 +121,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(8, 11, 16, 0.7);
+    background: var(--overlay-scrim);
   }
   .scrim {
     position: absolute;
@@ -120,14 +137,26 @@
     display: flex;
     flex-direction: column;
     gap: 0.8rem;
-    width: min(34rem, 92vw);
+    width: clamp(380px, 46vw, 820px);
+    height: clamp(360px, 74vh, 820px);
+    max-width: 96vw;
+    max-height: 96vh;
+    overflow: hidden;
     padding: 1.25rem;
     box-sizing: border-box;
     color: var(--text);
     background: var(--surface-raised);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
+    border-radius: 6px;
     box-shadow: 0 12px 42px color-mix(in srgb, var(--c-app-bg) 45%, transparent);
+  }
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
   }
   h2 {
     margin: 0;
@@ -168,11 +197,14 @@
     display: flex;
     justify-content: flex-end;
     gap: 0.5rem;
+    flex: 0 0 auto;
   }
   button {
-    padding: 0.45rem 0.8rem;
+    height: 28px;
+    padding: 0 0.8rem;
+    box-sizing: border-box;
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
     font-weight: 500;
     color: var(--accent-contrast);
     background: var(--accent);
@@ -186,4 +218,9 @@
     border: 1px solid var(--border);
   }
   button:disabled { opacity: 0.5; cursor: default; }
+  button:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 </style>

@@ -33,6 +33,7 @@
   let section = $state<Section>("general");
   let connections = $state<ConnectionSummary[]>([]);
   let connectionsError = $state("");
+  let nameInput = $state<HTMLInputElement | null>(null);
   let highlightRuleSets = $state<HighlightRuleSetStatus[]>([]);
   let highlightQuery = $state("");
   let highlightSearchInput = $state<HTMLInputElement | null>(null);
@@ -58,7 +59,20 @@
     void invoke<HighlightRuleSetStatus[]>("highlight_list")
       .then((items) => (highlightRuleSets = items))
       .catch((error) => (connectionsError = errorText(String(error))));
+    if (inline) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    void tick().then(() => nameInput?.focus());
+    return () => {
+      if (opener?.isConnected) opener.focus();
+    };
   });
+
+  function onKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && !saving) {
+      event.preventDefault();
+      oncancel();
+    }
+  }
 
   async function openHighlightSection() {
     section = "highlight";
@@ -107,6 +121,7 @@
   let newTunnelKind = $state<"local" | "remote" | "dynamic">("local");
   let tunnelBind = $state("127.0.0.1:15432");
   let tunnelDestination = $state("127.0.0.1:5432");
+  let tunnelDescription = $state("");
 
   /** Suggested listen/destination endpoints for each forward type. */
   function tunnelDefaults(kind: "local" | "remote" | "dynamic") {
@@ -128,9 +143,10 @@
       return;
     }
     const tunnel: Tunnel = dynamic
-      ? { kind: "dynamic", bind: tunnelBind.trim(), enabled: true }
-      : { kind: newTunnelKind as "local" | "remote", bind: tunnelBind.trim(), dest: tunnelDestination.trim(), enabled: true };
+      ? { kind: "dynamic", bind: tunnelBind.trim(), description: tunnelDescription.trim(), enabled: true }
+      : { kind: newTunnelKind as "local" | "remote", bind: tunnelBind.trim(), dest: tunnelDestination.trim(), description: tunnelDescription.trim(), enabled: true };
     form.tunnels = [...form.tunnels, tunnel];
+    tunnelDescription = "";
     resetTunnelDefaults();
     validation = "";
   }
@@ -147,6 +163,12 @@
   function toggleTunnel(index: number) {
     form.tunnels = form.tunnels.map((tunnel, i) =>
       i === index ? { ...tunnel, enabled: !tunnel.enabled } : tunnel,
+    );
+  }
+
+  function setTunnelDescription(index: number, description: string) {
+    form.tunnels = form.tunnels.map((tunnel, i) =>
+      i === index ? { ...tunnel, description } : tunnel,
     );
   }
 
@@ -241,8 +263,14 @@
 </script>
 
 <div class="backdrop" class:inline>
-  <form onsubmit={submit}>
-    <h2>{isNew ? t("editor.title.new") : t("editor.title.edit")}</h2>
+  <form
+    role={inline ? undefined : "dialog"}
+    aria-modal={inline ? undefined : "true"}
+    aria-labelledby={inline ? undefined : "editor-title"}
+    onsubmit={submit}
+    onkeydown={onKeydown}
+  >
+    <h2 id="editor-title">{isNew ? t("editor.title.new") : t("editor.title.edit")}</h2>
 
     <div class="sections">
       <button type="button" class:current={section === "general"} onclick={() => (section = "general")}>
@@ -272,7 +300,7 @@
     {#if section === "general"}
       <label>
         {t("editor.name")}
-        <input bind:value={form.name} autocomplete="off" />
+        <input bind:this={nameInput} bind:value={form.name} autocomplete="off" />
       </label>
       <label>
         {t("editor.host")}
@@ -479,6 +507,12 @@
                   <span class="hint">{t("editor.tunnel.bind")}: {tunnel.bind}</span>
                   <span class="hint">{t("editor.tunnel.destination")}: {tunnel.dest}</span>
                 {/if}
+                <input
+                  value={tunnel.description ?? ""}
+                  aria-label={t("editor.tunnel.description")}
+                  placeholder={t("editor.tunnel.description")}
+                  oninput={(event) => setTunnelDescription(index, event.currentTarget.value)}
+                />
               </div>
               <button
                 type="button"
@@ -514,6 +548,10 @@
           <input bind:value={tunnelDestination} placeholder="127.0.0.1:5432" autocomplete="off" spellcheck="false" />
         </label>
       {/if}
+      <label>
+        {t("editor.tunnel.description")}
+        <input bind:value={tunnelDescription} autocomplete="off" />
+      </label>
       <p class="hint">{tunnelHint(newTunnelKind)}</p>
       <button type="button" class="add-tunnel" onclick={addTunnel}>{t("editor.tunnel.add")}</button>
     {/if}
@@ -524,8 +562,8 @@
     {/if}
 
     <div class="buttons">
-      <button type="submit" disabled={saving}>{t("editor.save")}</button>
       <button type="button" class="ghost" onclick={oncancel}>{t("editor.cancel")}</button>
+      <button type="submit" disabled={saving}>{t("editor.save")}</button>
     </div>
   </form>
 </div>
@@ -575,7 +613,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 11, 16, 0.7);
+    background: var(--overlay-scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -585,13 +623,13 @@
      Only the section content scrolls; title, section tabs and buttons stay put. */
   form {
     width: clamp(380px, 46vw, 820px);
-    height: clamp(360px, 72vh, 780px);
+    height: clamp(360px, 74vh, 820px);
     max-width: 96vw;
     max-height: 96vh;
     overflow: hidden;
     background: var(--surface-raised);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 1.35rem;
     display: flex;
     flex-direction: column;
@@ -601,7 +639,7 @@
   h2 {
     margin: 0;
     font-size: var(--ui-font-title);
-    font-weight: 500;
+    font-weight: 600;
     flex: 0 0 auto;
   }
   .body {
@@ -640,7 +678,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
     color: var(--text-secondary);
   }
   label.check {
@@ -651,7 +689,7 @@
   input,
   select {
     font: inherit;
-    font-size: var(--ui-font-body);
+    font-size: var(--ui-font-control);
     color: var(--text);
     background: var(--app-bg);
     border: 1px solid var(--border);
@@ -720,8 +758,8 @@
   }
   .jump-heading {
     margin: 0.35rem 0 0;
-    font-size: var(--ui-font-body);
-    font-weight: 500;
+    font-size: var(--ui-font-section);
+    font-weight: 600;
     color: var(--text-secondary);
   }
   .jump-chain {
@@ -753,11 +791,17 @@
     font-size: var(--ui-font-body);
   }
   .icon-button {
-    flex: 0 0 auto;
-    padding: 0.2rem 0.4rem !important;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    font-size: 16px;
+    line-height: 1;
     color: var(--text-secondary) !important;
     background: var(--surface-hover) !important;
     border: 1px solid var(--border) !important;
+    border-radius: 4px;
+    cursor: pointer;
   }
   .icon-button:disabled {
     opacity: 0.35;
@@ -836,19 +880,33 @@
     flex: 0 0 auto;
   }
   .buttons button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
     font: inherit;
-    font-size: var(--ui-font-body);
-    font-weight: 600;
+    font-size: var(--ui-font-control);
+    font-weight: 500;
     color: var(--accent-contrast);
     background: var(--accent);
     border: 0;
     border-radius: 4px;
-    padding: 0.5rem 0.9rem;
+    padding: 0 0.9rem;
     cursor: pointer;
+  }
+  .buttons button:disabled {
+    opacity: 0.6;
+    cursor: progress;
   }
   .buttons button.ghost {
     background: transparent;
     color: var(--text-secondary);
     border: 1px solid var(--border);
+  }
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 </style>

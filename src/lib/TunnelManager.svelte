@@ -23,7 +23,7 @@
   let loading = $state(true);
   let statusEventVersions: Record<string, number> = {};
 
-  const configured = $derived(connections.filter((connection) => connection.tunnel_count > 0));
+  const configured = $derived(connections.filter((connection) => connection.tunnels.length > 0));
   const filtered = $derived.by(() => {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return configured;
@@ -36,6 +36,7 @@
     item.status === "starting" || item.status === "active" || item.status === "stopping",
   ));
   const canStartAll = $derived(configured.some((connection) => {
+    if (connection.tunnel_count === 0) return false;
     const status = statuses[connection.id]?.status;
     return status !== "starting" && status !== "active" && status !== "stopping";
   }));
@@ -138,7 +139,7 @@
     bulkBusy = true;
     error = "";
     try {
-      for (const connection of configured) {
+      for (const connection of configured.filter((item) => item.tunnel_count > 0)) {
         const status = statuses[connection.id]?.status;
         if (status === "starting" || status === "active" || status === "stopping") continue;
         try {
@@ -187,7 +188,7 @@
 
 <div class="backdrop">
   <button class="scrim" type="button" tabindex="-1" aria-label={t("workspace.close")} onclick={onclose}></button>
-  <section
+  <div
     class="dialog"
     role="dialog"
     aria-modal="true"
@@ -248,7 +249,7 @@
                 {statusLabel(connection.id)}
               </span>
               <div class="actions">
-                <button class="primary" disabled={busy[connection.id] || bulkBusy || isRunning(connection.id)} onclick={() => start(connection)}>
+                <button class="primary" title={connection.tunnel_count === 0 ? t("tunnels.noEnabled") : undefined} disabled={busy[connection.id] || bulkBusy || isRunning(connection.id) || connection.tunnel_count === 0} onclick={() => start(connection)}>
                   {t("tunnels.start")}
                 </button>
                 <button class="ghost" disabled={busy[connection.id] || bulkBusy || !isRunning(connection.id)} onclick={() => stop(connection)}>
@@ -261,22 +262,26 @@
             </div>
 
             <div class="forwards">
-              {#if tunnel}
-                {#each tunnel.forwards as forward (forward.index)}
+              {#each connection.tunnels as forward, index (index)}
+                {@const runtimeForward = tunnel?.forwards.find((item) => item.index === index)}
+                {@const kind = forward.kind}
+                {@const destination = forward.kind === "dynamic" ? null : forward.dest}
                   <div class="forward">
-                    <span class="kind">{t(`editor.tunnel.${forward.kind}`)}</span>
-                    <code>{forward.bind}{forward.destination ? ` → ${forward.destination}` : ""}</code>
-                    <span class="forward-status" class:active={forward.status === "active"} class:failed={forward.status === "failed"}>
-                      {t(`tunnels.forwardStatus.${forward.status}`)}
+                    <span class="kind">{t(`editor.tunnel.${kind}`)}</span>
+                    <code>{forward.bind}{destination ? ` → ${destination}` : ""}</code>
+                    <span class="forward-status" class:active={runtimeForward?.status === "active"} class:failed={runtimeForward?.status === "failed"}>
+                      {forward.enabled
+                        ? runtimeForward
+                          ? t(`tunnels.forwardStatus.${runtimeForward.status}`)
+                          : t("tunnels.forwardStatus.stopped")
+                        : t("editor.disabled")}
                     </span>
-                    {#if forward.error}<span class="forward-error">{forward.error}</span>{/if}
+                    {#if forward.description}<span class="forward-description">{forward.description}</span>{/if}
+                    {#if runtimeForward?.error}<span class="forward-error">{runtimeForward.error}</span>{/if}
                   </div>
-                {/each}
-                {#if tunnel.error}
-                  <p class="tunnel-error">{tunnel.error}</p>
-                {/if}
-              {:else}
-                <p class="hint">{t("tunnels.notStarted", { count: connection.tunnel_count })}</p>
+              {/each}
+              {#if tunnel?.error}
+                <p class="tunnel-error">{tunnel.error}</p>
               {/if}
             </div>
           </article>
@@ -288,34 +293,35 @@
       <span class="hint">{t("tunnels.activeNote")}</span>
       <button class="ghost" onclick={onclose}>{t("editor.cancel")}</button>
     </div>
-  </section>
+  </div>
 </div>
 
 <style>
-  .backdrop { position:fixed; inset:0; z-index:36; display:grid; place-items:center; padding:1rem; background:rgba(8,11,16,.72); }
-  .scrim { position:absolute; inset:0; border:0; padding:0; background:transparent; cursor:default; }
-  .dialog { position:relative; z-index:1; width:min(58rem,96vw); max-height:90vh; display:flex; flex-direction:column; gap:.7rem; padding:1.1rem; box-sizing:border-box; overflow:hidden; background:var(--surface-raised); border:1px solid var(--border); border-radius:8px; color:var(--text); }
+  .backdrop { position:fixed; inset:0; z-index:36; display:grid; place-items:center; padding:16px; background:var(--overlay-scrim); }
+  .scrim { position:absolute; inset:0; height:auto; border:0; padding:0; background:transparent; cursor:default; }
+  .dialog { position:relative; z-index:1; width:clamp(380px,46vw,820px); height:clamp(360px,74vh,820px); max-width:96vw; max-height:96vh; display:flex; flex-direction:column; gap:12px; padding:16px; box-sizing:border-box; overflow:hidden; background:var(--surface-raised); border:1px solid var(--border); border-radius:6px; color:var(--text); }
   .head,.toolbar,.connection-head,.actions,.foot { display:flex; align-items:center; gap:.55rem; }
   .head { justify-content:space-between; }
   h2 { margin:0 0 .2rem; font-size: var(--ui-font-title); font-weight:600; }
   .hint { margin:0; color:var(--muted); font-size: var(--ui-font-control); line-height:1.45; }
-  .toolbar input { flex:1; min-width:8rem; box-sizing:border-box; padding:.45rem .55rem; color:var(--text); background:var(--app-bg); border:1px solid var(--border); border-radius:4px; font:inherit; font-size: var(--ui-font-body); }
-  input:focus { outline:none; border-color:var(--accent); }
-  button { flex:0 0 auto; font:inherit; font-size: var(--ui-font-control); padding:.38rem .62rem; border-radius:4px; border:1px solid var(--border); background:var(--surface-hover); color:var(--text); cursor:pointer; }
+  .toolbar input { flex:1; min-width:8rem; height:28px; box-sizing:border-box; padding:0 8px; color:var(--text); background:var(--app-bg); border:1px solid var(--border); border-radius:4px; font:inherit; font-size: var(--ui-font-body); }
+  input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-color:var(--accent); }
+  button { flex:0 0 auto; height:28px; box-sizing:border-box; font:inherit; font-size: var(--ui-font-control); padding:0 12px; border-radius:4px; border:1px solid var(--border); background:var(--surface-hover); color:var(--text); cursor:pointer; }
   button:hover:not(:disabled) { border-color:var(--accent); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   button:disabled { opacity:.45; cursor:default; }
   button.primary { color:var(--accent-contrast); background:var(--accent); border-color:var(--accent); }
   button.ghost,button.close { background:transparent; }
-  button.close { font-size:1.25rem; line-height:1; padding:.15rem .45rem; }
-  .list { min-height:5rem; overflow-y:auto; display:flex; flex-direction:column; gap:.55rem; padding-right:.2rem; }
-  .connection { padding:.7rem; border:1px solid var(--border); border-radius:5px; background:var(--surface); }
+  button.close { font-size:16px; line-height:1; width:28px; padding:0; }
+  .list { flex:1 1 auto; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:.55rem; padding-right:.2rem; }
+  .connection { padding:.7rem; border:1px solid var(--border); border-radius:6px; background:var(--surface); }
   .connection-head { align-items:flex-start; flex-wrap:wrap; }
   .identity { min-width:12rem; flex:1 1 14rem; display:flex; flex-direction:column; gap:.15rem; }
   .identity strong { font-size: var(--ui-font-body); }
   .detail,.route { color:var(--muted); font-size: var(--ui-font-meta); overflow-wrap:anywhere; }
   .route { color:var(--accent); }
-  .status { flex:0 0 auto; padding:.16rem .38rem; border-radius:3px; border:1px solid var(--border); color:var(--text-secondary); font-size: var(--ui-font-meta); text-transform:uppercase; letter-spacing:.03em; }
-  .status.active { color:#78bfa5; border-color:#397b65; }
+  .status { flex:0 0 auto; padding:.16rem .38rem; border-radius:3px; border:1px solid var(--border); color:var(--text-secondary); font-size: var(--ui-font-meta); }
+  .status.active { color:var(--success); border-color:var(--success-border); }
   .status.failed { color:var(--danger); border-color:var(--danger); background:var(--danger-bg); }
   .status.starting,.status.stopping { color:var(--warning,#d6a85f); }
   .actions { margin-left:auto; flex-wrap:wrap; }
@@ -324,9 +330,10 @@
   .kind { color:var(--muted); }
   code { min-width:0; color:var(--text); overflow-wrap:anywhere; font-size: var(--ui-font-meta); }
   .forward-status { color:var(--muted); font-size: var(--ui-font-meta); }
-  .forward-status.active { color:#78bfa5; }
+  .forward-status.active { color:var(--success); }
   .forward-status.failed,.forward-error,.tunnel-error { color:var(--danger); }
   .forward-error { grid-column:2 / -1; overflow-wrap:anywhere; font-size: var(--ui-font-meta); }
+  .forward-description { grid-column:2 / -1; color:var(--muted); overflow-wrap:anywhere; }
   .tunnel-error { margin:0; padding-top:.2rem; overflow-wrap:anywhere; font-size: var(--ui-font-meta); }
   .error { margin:0; padding:.5rem .6rem; color:var(--danger); background:var(--danger-bg); border-radius:4px; font-size: var(--ui-font-control); white-space:pre-wrap; overflow-wrap:anywhere; }
   .foot { justify-content:space-between; padding-top:.45rem; border-top:1px solid var(--border); }

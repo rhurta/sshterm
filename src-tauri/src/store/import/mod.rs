@@ -111,6 +111,7 @@ pub fn preview(source: &str, path: Option<&str>) -> Result<ImportPreview, &'stat
         "ssh_config" => ssh_config::parse(path),
         "putty" => putty_parse(),
         "winsshterm" => winsshterm::parse(path),
+        "json" => json_parse(path),
         _ => Err("unknown_import_source"),
     }
 }
@@ -123,6 +124,31 @@ fn putty_parse() -> Result<ImportPreview, &'static str> {
 #[cfg(not(windows))]
 fn putty_parse() -> Result<ImportPreview, &'static str> {
     Err("platform_unsupported")
+}
+
+/// Reads a vault JSON export produced by [`crate::store::conn_export`].
+/// The file is the decrypted vault payload, so it may contain plaintext
+/// passwords; the caller is responsible for the confirmation prompt.
+fn json_parse(path: Option<&str>) -> Result<ImportPreview, &'static str> {
+    let path = path.ok_or("no_path")?;
+    let text = std::fs::read_to_string(path).map_err(|_| "read_error")?;
+    let data: VaultData = serde_json::from_str(&text).map_err(|_| "parse_error")?;
+    let paths = tree::paths(&data.tree);
+    let mut preview = ImportPreview::new("json");
+    preview.notices.push("json_plaintext_secrets".into());
+    for (id, connection) in &data.connections {
+        preview.candidates.push(ImportCandidate {
+            name: connection.name.clone(),
+            host: connection.host.clone(),
+            port: connection.port,
+            user: connection.user.clone(),
+            auth: connection.auth.clone(),
+            label: connection.name.clone(),
+            folder_path: paths.get(id).cloned().unwrap_or_default(),
+            warnings: Vec::new(),
+        });
+    }
+    Ok(preview)
 }
 
 /// Writes the candidates into the vault. `policy` is `"skip"` (default) or
@@ -313,5 +339,66 @@ mod tests {
         assert!(relative.ends_with(".ssh/keys/id"), "got {relative}");
         assert_eq!(expand_path("C:/keys/id", base), "C:/keys/id");
         assert!(expand_path("~/.ssh/id_ed25519", base).contains("id_ed25519"));
+    }
+
+    #[test]
+    fn json_import_reads_an_export_and_preserves_folders_and_auth() {
+        let mut exported = VaultData::default();
+        exported.connections.insert(
+            "c1".into(),
+            Connection {
+                id: "c1".into(),
+                name: "db-01".into(),
+                host: "10.0.0.5".into(),
+                user: "admin".into(),
+                auth: Auth::Password { password: "secret".into() },
+                ..Connection::default()
+            },
+        );
+        let (leaf, _) = tree::ensure_path(
+            &mut exported.tree,
+            None,
+            &["Production".to_string(), "Edge".to_string()],
+        );
+        tree::link(&mut exported.tree, "c1", leaf.as_deref());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(&exported).unwrap()).unwrap();
+
+        let parsed = preview("json", Some(path.to_str().unwrap())).unwrap();
+        assert_eq!(parsed.source, "json");
+        assert_eq!(parsed.candidates.len(), 1);
+        assert_eq!(
+            parsed.candidates[0].folder_path,
+            vec!["Production".to_string(), "Edge".to_string()]
+        );
+        assert_eq!(
+            parsed.candidates[0].auth,
+            Auth::Password { password: "secret".into() }
+        );
+        assert!(parsed.notices.iter().any(|n| n == "json_plaintext_secrets"));
+
+        let mut target = VaultData::default();
+        let report = apply(&mut target, parsed, None, "skip").unwrap();
+        assert_eq!(report.created, 1);
+        assert_eq!(report.folders_created, 2);
+        let id = target.connections.keys().next().unwrap().clone();
+        assert_eq!(
+            tree::paths(&target.tree)[&id],
+            vec!["Production".to_string(), "Edge".to_string()]
+        );
+    }
+
+    #[test]
+    fn json_import_rejects_missing_and_malformed_files() {
+        assert_eq!(preview("json", None).unwrap_err(), "no_path");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.json");
+        std::fs::write(&path, b"not json").unwrap();
+        assert_eq!(
+            preview("json", Some(path.to_str().unwrap())).unwrap_err(),
+            "parse_error"
+        );
     }
 }
